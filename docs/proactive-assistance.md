@@ -1,7 +1,6 @@
 # Proactive assistance
 
-Status: accepted for version 1.0. Combine Guardian Angel and Cognitive Amplifier
-behaviors in scoped, human-enabled standing assignments. Prepared briefings are
+Status: accepted for version 1.0. Combine proactive observation and preparation in scoped, human-enabled standing assignments. Prepared briefings are
 the default. Optional bot mail is the first concrete intake use case; existing
 authorized Radhouse work/status signals can use the same pattern. Implementation,
 adapter support, notification defaults, and evaluation still require qualification.
@@ -18,7 +17,7 @@ record for current qualification and rollout status. See the [Hermes and UX rese
 
 | Behavior | Responsibility | Useful result |
 | --- | --- | --- |
-| Guardian Angel | Notice relevant changes, approaching deadlines, emerging risks, missing information, and opportunities in authorized sources | Explain why attention may be warranted, with evidence, timing, and uncertainty |
+| Proactive observation | Notice relevant changes, approaching deadlines, emerging risks, missing information, and opportunities in authorized sources | Explain why attention may be warranted, with evidence, timing, and uncertainty |
 | Cognitive Amplifier | Relate the finding to the person's stated purpose, connect permitted context, compare options, and prepare useful work | A concise briefing, local draft, checklist, or proposed task brief that makes the next decision easier |
 
 These are complementary behaviors an existing bot can perform within its grants.
@@ -141,7 +140,7 @@ An optional Chief of Staff may consolidate explicitly released summaries and
 authorized project status. It does not automatically receive other bots' private
 inboxes or findings. The security supervisor retains scoped security evidence,
 optional private-review findings, and its separately authorized maintenance
-responsibility. Guardian Angel behavior does not add automatic incident response,
+responsibility. Proactive observation adds no automatic incident response,
 quarantine, private-content inspection, or root access to either role.
 
 ## Deterministic controls around agent judgment

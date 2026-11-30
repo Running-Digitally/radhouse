@@ -184,8 +184,8 @@ A person can give an eligible bot a standing assignment to notice meaningful
 changes and opportunities and bring prepared briefings to an authorized audience.
 The bot exercises judgment within that assignment; the controller enforces its
 scope and limits. A mail or work event can wake an admitted occurrence without
-the person creating each occurrence manually. Guardian Angel and Cognitive
-Amplifier behaviors can belong to the same bot; role labels add no grants.
+the person creating each occurrence manually. The same bot can notice changes and prepare briefings. Those
+behaviors confer no additional grants.
 
 The work home includes these scoped briefings in needs-attention items, linked
 to evidence, prepared material, and assignment controls. Reviewing a draft or

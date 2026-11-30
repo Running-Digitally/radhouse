@@ -78,8 +78,7 @@ The source candidate adds **Responsibilities → Commitment suggestions** on web
 and mobile. The owner enables recent-conversation review and confirms or dismisses
 cited suggestions. Confirmation saves a commitment; automatic follow-up on that
 commitment is not implemented. This recurring discovery responsibility is an
-initial slice of the always-on design, not completion of the Guardian Angel and
-Cognitive Amplifier roadmap. Bot mail remains an optional later source.
+initial slice of the always-on design, not completion of the proactive observation and preparation roadmap. Bot mail remains an optional later source.
 
 Hermes checks once per hour using one native script job. The application performs
 cheap unchanged-input and in-flight checks before inference. Model reviews are
