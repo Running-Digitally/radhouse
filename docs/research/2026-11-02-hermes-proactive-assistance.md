@@ -114,8 +114,8 @@ must state the resulting follow-up scope; rejection must prevent the same
 evidence from immediately generating another suggestion. Follow-up authority
 must not be inferred merely from delivery, reading or silence.
 
-The full direction remains a Guardian Angel that notices and a Cognitive
-Amplifier that prepares useful work within granted scope. Commitment discovery
+The full direction combines noticing relevant changes and preparing useful
+work within granted scope. Commitment discovery
 is its first testable responsibility, not a replacement definition of the agent.
 
 

@@ -1,5 +1,23 @@
 # Bounded Codex capabilities for Radhouse
 
+## Engineering boundaries and checks
+
+Radhouse owns its public site, private application contracts, and product design,
+tests, and release evidence. Under ADR-0085, link changes to shared hosts, routes,
+database roles, runners, inference, backup, or security custody to the owning
+infrastructure record. Preserve owner authority, scoped grants, and private-data
+boundaries. Use synthetic evidence in public development and follow
+[ADR-0007](decisions/0007-public-engineering-private-commercial-strategy.md)
+for documentation placement.
+
+- **Offline** — run `git diff --check` and the nearest local tests. Use the
+  [site checks](../site/README.md) for public changes and the
+  [application checks](../README.md#verify-locally) for private application changes.
+- **Online** — confirm the exact PR's checks. Public-site promotion follows
+  [the site hosting contract](../site/HOSTING.md). Private application releases
+  follow [the repeatable release workflow](deployment/repeatable-releases.md).
+  Each action requires current authorization for its specific target and revision.
+
 ## SonarQube scan on request
 
 Owner: Satish. Authorized destination: `https://sonarqube.satishsurath.com`.

@@ -50,7 +50,7 @@ The remaining sequence is proposed; a standing fleet is not required. See the
 ## Always-on assistance: first standing responsibility
 
 The accepted [proactive assistance design](docs/proactive-assistance.md) combines
-Guardian Angel observation with Cognitive Amplifier preparation. The first
+proactive observation with preparation of useful next steps. The first
 [implementation](docs/plans/2026-11-02-native-proactive-assistance.md) uses native
 Hermes scheduling to suggest commitments from explicitly authorized recent
 conversation, prepare a next step and ask the owner to confirm. It adds visible
