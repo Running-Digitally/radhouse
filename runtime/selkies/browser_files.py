@@ -33,7 +33,7 @@ def filename(value):
 
 def validate(value):
     fields = {
-        "list": set(), "read": {"id", "offset"}, "ack": {"id", "sha256"},
+        "list": set(), "read": {"id", "offset"}, "ack": {"id", "sha256"}, "discard": {"id"},
         "begin": {"id", "chooser", "destination", "name", "size", "sha256"},
         "write": {"id", "offset", "data"}, "commit": {"id"}, "cancel": {"chooser"},
     }
@@ -69,7 +69,16 @@ def regular(path, mode=os.O_RDONLY):
 
 class Files:
     """A launch-local CDP observer and durable, acknowledgement-driven outbox."""
-    def __init__(self, root, launch_id):
+    def __init__(self, root, launch_id, *, clock=time.monotonic):
+        self.max_bytes = int(os.environ.get("RADHOUSE_BROWSER_DOWNLOAD_MAX_BYTES", 128 * 1024**2))
+        self.rate = int(os.environ.get("RADHOUSE_BROWSER_DOWNLOAD_RATE_BYTES", 64 * 1024**2))
+        self.idle = int(os.environ.get("RADHOUSE_BROWSER_DOWNLOAD_IDLE_SECONDS", 20))
+        if self.max_bytes < 1 or self.rate < CHUNK or self.idle < 2:
+            raise ValueError("invalid_browser_download_limits")
+        self.clock = clock
+        self.progress = {}
+        self.cancelling = {}
+        self.burst = self.rate  # Allow one second of bytes for batched Chrome events.
         self.root = Path(root)
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
         info = self.root.lstat()
@@ -96,6 +105,8 @@ class Files:
             id TEXT PRIMARY KEY, guid TEXT UNIQUE NOT NULL, name TEXT NOT NULL,
             private INTEGER NOT NULL, producer TEXT NOT NULL, state TEXT NOT NULL,
             size INTEGER, sha256 TEXT, created_at REAL NOT NULL)""")
+        self.db.execute("""CREATE TABLE IF NOT EXISTS download_read_deadlines (
+            guid TEXT PRIMARY KEY, expires_at REAL NOT NULL)""")
         self.db.commit()
         self.private = True
         self.producer = "user"
@@ -106,20 +117,22 @@ class Files:
         self.pending = {}
         self.sequence = 0
         self.tasks = set()
-        self.socket = self.http = self.listener = None
+        self.socket = self.http = self.listener = self.watchdog = None
         self.faulted = False
         self.operation_lock = asyncio.Lock()
 
-    async def start(self, endpoint):
+    async def start(self, endpoint, *, intercept_chooser=True):
         from aiohttp import ClientSession
         self.http = ClientSession(trust_env=False)
         self.socket = await self.http.ws_connect(endpoint, max_msg_size=1024 * 1024)
         self.listener = asyncio.create_task(self.listen())
         await self.call("Browser.setDownloadBehavior", {"behavior": "allowAndName", "downloadPath": str(self.downloads), "eventsEnabled": True})
-        await self.call("Target.setAutoAttach", {"autoAttach": True, "waitForDebuggerOnStart": True, "flatten": True})
-        await asyncio.gather(*list(self.tasks))
+        if intercept_chooser:
+            await self.call("Target.setAutoAttach", {"autoAttach": True, "waitForDebuggerOnStart": True, "flatten": True})
+            await asyncio.gather(*list(self.tasks))
         if self.faulted:
             raise ValueError("browser_file_observer_unavailable")
+        self.watchdog = asyncio.create_task(self.watch_downloads())
 
     async def call(self, method, params=None, session=None):
         self.sequence += 1
@@ -178,6 +191,8 @@ class Files:
             for future in self.pending.values():
                 if not future.done():
                     future.set_exception(ValueError("browser_file_connection_closed"))
+            for guid in tuple(self.progress):
+                self.discard(guid)
 
     async def event(self, value):
         method, data, session = value.get("method"), value.get("params", {}), value.get("sessionId")
@@ -198,42 +213,148 @@ class Files:
             self.chooser = {"id": uuid4().hex, "session": session, "frame": data["frameId"],
                             "node": data["backendNodeId"], "multiple": data.get("mode") == "selectMultiple"}
         elif method == "Browser.downloadWillBegin":
-            guid = data.get("guid", "")
-            if not GUID.fullmatch(guid):
-                raise ValueError("invalid_download_identity")
-            try:
-                name = filename(data.get("suggestedFilename"))
-            except ValueError:
-                name = "download.bin"
-            with self.db:
-                self.db.execute("INSERT OR IGNORE INTO downloads VALUES (?,?,?,?,?,'pending',NULL,NULL,?)",
-                    (guid.replace("-", ""), guid, name, int(self.private), self.producer, time.time()))
+            self.begin_download(data)
         elif method == "Browser.downloadProgress":
-            guid = data.get("guid")
-            if data.get("state") == "completed":
-                await self.complete(guid)
-            elif data.get("state") == "canceled":
-                with self.db:
-                    self.db.execute("UPDATE downloads SET state='cancelled' WHERE guid=? AND state='pending'", (guid,))
+            await self.download_progress(data)
 
-    async def complete(self, guid):
+    def begin_download(self, data):
+        guid = data.get("guid")
+        if not isinstance(guid, str) or not GUID.fullmatch(guid):
+            raise ValueError("invalid_download_identity")
+        try:
+            name = filename(data.get("suggestedFilename"))
+        except ValueError:
+            name = "download.bin"
+        with self.db:
+            inserted = self.db.execute("INSERT OR IGNORE INTO downloads VALUES (?,?,?,?,?,'pending',NULL,NULL,?)",
+                (guid.replace("-", ""), guid, name, int(self.private), self.producer, time.time())).rowcount
+        if inserted:
+            self.progress[guid] = (0, self.clock(), self.burst)
+
+    def unlink_download(self, guid):
+        (self.downloads / guid).unlink(missing_ok=True)
+        (self.downloads / (guid + ".crdownload")).unlink(missing_ok=True)
+
+    def discard(self, guid):
+        if not isinstance(guid, str) or not GUID.fullmatch(guid):
+            raise ValueError("invalid_download_identity")
+        self.progress.pop(guid, None)
+        with self.db:
+            self.db.execute("UPDATE downloads SET state='cancelled' WHERE guid=? AND state IN ('pending','completed')", (guid,))
+            self.db.execute("DELETE FROM download_read_deadlines WHERE guid=?", (guid,))
+        self.unlink_download(guid)
+
+    def reject_download(self, guid):
+        # Fence admission before requesting cancellation. The observer must
+        # keep consuming CDP messages so it can receive the cancellation reply.
+        self.discard(guid)
+        if self.socket is not None and guid not in self.cancelling:
+            terminal = self.cancelling[guid] = asyncio.Event()
+            task = asyncio.create_task(self.cancel_download(guid, terminal))
+            self.tasks.add(task)
+            task.add_done_callback(self.tasks.discard)
+
+    async def cancel_download(self, guid, terminal):
+        try:
+            await self.call("Browser.cancelDownload", {"guid": guid})
+        except (ValueError, TimeoutError, OSError):
+            # A completed/cancelled event can race the cancel reply. Either
+            # terminal observation suffices because the outbox is fenced.
+            try:
+                await asyncio.wait_for(terminal.wait(), 0.5)
+            except TimeoutError:
+                await self.fail_observer()
+        finally:
+            self.cancelling.pop(guid, None)
+            try:
+                self.unlink_download(guid)
+            except OSError:
+                await self.fail_observer()
+
+    async def fail_observer(self):
+        self.faulted = True
+        if self.socket is not None:
+            await self.socket.close()
+
+    async def watch_downloads(self):
+        try:
+            while not self.faulted:
+                await asyncio.sleep(min(1, self.idle / 4))
+                now = self.clock()
+                for guid, (_, last, _) in tuple(self.progress.items()):
+                    if now - last >= self.idle:
+                        self.reject_download(guid)
+                self.sweep_read_deadlines()
+        except (OSError, ValueError, sqlite3.Error):
+            await self.fail_observer()
+
+    def sweep_read_deadlines(self):
+        # This lease starts only when collection reads the outbox. A completed
+        # download can wait for its collector to reconnect before their first read.
+        for row in self.db.execute("SELECT guid FROM download_read_deadlines WHERE expires_at<=?", (time.time(),)).fetchall():
+            self.discard(row["guid"])
+        return self.db.execute("SELECT MIN(expires_at) FROM download_read_deadlines").fetchone()[0]
+
+    async def download_progress(self, data):
+        guid, state = data.get("guid"), data.get("state")
+        if not isinstance(guid, str) or not GUID.fullmatch(guid):
+            raise ValueError("invalid_download_identity")
+        if guid not in self.progress:
+            terminal = self.cancelling.get(guid)
+            if terminal is not None and state in {"completed", "canceled"}:
+                terminal.set()
+            row = self.db.execute("SELECT state FROM downloads WHERE guid=?", (guid,)).fetchone()
+            if row is not None and row["state"] == "cancelled":
+                self.unlink_download(guid)
+            return
+        if state == "canceled":
+            self.discard(guid)
+            return
+        previous, last, budget = self.progress[guid]
+        received, total = data.get("receivedBytes"), data.get("totalBytes")
+        now = self.clock()
+        budget = min(self.burst, budget + self.rate * (now - last))
+        if (type(received) is not int or not previous <= received <= self.max_bytes
+                or type(total) is not int or total > self.max_bytes
+                or received - previous > budget or now - last >= self.idle):
+            if state == "completed":
+                self.discard(guid)
+            else:
+                self.reject_download(guid)
+        elif state == "completed":
+            self.progress.pop(guid)
+            await self.complete(guid, received)
+        elif received > previous:
+            self.progress[guid] = (received, now, budget - (received - previous))
+
+    async def complete(self, guid, received):
         row = self.db.execute("SELECT * FROM downloads WHERE guid=? AND state='pending'", (guid,)).fetchone()
         if row is None:
             return
         def digest():
             with os.fdopen(regular(self.downloads / row["guid"]), "rb") as stream:
                 size = os.fstat(stream.fileno()).st_size
+                if size != received or size > self.max_bytes:
+                    raise ValueError("browser_download_size_changed")
                 value = hashlib.file_digest(stream, "sha256").hexdigest()
                 os.fsync(stream.fileno())
             return size, value
-        size, sha = await asyncio.to_thread(digest)
+        try:
+            size, sha = await asyncio.wait_for(asyncio.to_thread(digest), self.idle)
+        except asyncio.CancelledError:
+            self.discard(guid)
+            raise
+        except (OSError, ValueError):
+            self.discard(guid)
+            return
         directory = os.open(self.downloads, os.O_RDONLY)
         try:
             os.fsync(directory)
         finally:
             os.close(directory)
         with self.db:
-            self.db.execute("UPDATE downloads SET state='completed',size=?,sha256=? WHERE guid=?", (size, sha, guid))
+            self.db.execute("UPDATE downloads SET state='completed',size=?,sha256=? WHERE guid=? AND state='pending'",
+                (size, sha, guid))
 
     def visibility(self, private, producer):
         if type(private) is not bool or producer not in {"user", "assistant"}:
@@ -266,11 +387,17 @@ class Files:
     async def _execute(self, value):
         value = validate(value)
         action = value["action"]
+        self.sweep_read_deadlines()
         if action == "list":
             rows = self.db.execute("SELECT id,name,private,producer,state,size,sha256,created_at FROM downloads WHERE state IN ('completed','pending') ORDER BY state,created_at LIMIT 16").fetchall()
             return {"chooser": await self.chooser_state(), "downloads": [dict(row) for row in rows], "faulted": self.faulted}
-        if action in {"read", "ack"}:
-            return self.download(value)
+        if action in {"read", "ack", "discard"}:
+            result = self.download(value)
+            if action == "read":
+                # Collector reads are sequential. Pace each chunk at the
+                # outbox boundary, separate from Chromium's progress guard.
+                await asyncio.sleep((len(result["data"]) * 3 / 4) / self.rate)
+            return result
         if action == "cancel":
             if self.chooser and self.chooser["id"] == value["chooser"]:
                 self.chooser = None
@@ -331,6 +458,12 @@ class Files:
 
     def download(self, value):
         row = self.db.execute("SELECT * FROM downloads WHERE id=?", (value["id"],)).fetchone()
+        if value["action"] == "discard":
+            if row is not None and row["state"] == "pending":
+                self.reject_download(row["guid"])
+            elif row is not None and row["state"] != "saved":
+                self.discard(row["guid"])
+            return {"discarded": True}
         if row is None or row["state"] not in {"completed", "saved"}:
             raise ValueError("download_incomplete")
         path = self.downloads / row["guid"]
@@ -339,18 +472,29 @@ class Files:
                 raise ValueError("download_digest_mismatch")
             with self.db:
                 self.db.execute("UPDATE downloads SET state='saved' WHERE id=?", (value["id"],))
+                self.db.execute("DELETE FROM download_read_deadlines WHERE guid=?", (row["guid"],))
             path.unlink(missing_ok=True)
             return {"saved": True}
         if row["state"] != "completed" or value["offset"] > row["size"]:
             raise ValueError("invalid_file_offset")
+        if row["size"] > self.max_bytes:
+            self.discard(row["guid"])
+            raise ValueError("browser_download_too_large")
         with os.fdopen(regular(path), "rb") as stream:
             if os.fstat(stream.fileno()).st_size != row["size"]:
                 raise ValueError("download_changed")
             stream.seek(value["offset"])
             data = stream.read(CHUNK)
+        with self.db:
+            self.db.execute("""INSERT INTO download_read_deadlines VALUES (?,?)
+                ON CONFLICT(guid) DO UPDATE SET expires_at=excluded.expires_at""",
+                (row["guid"], time.time() + self.idle))
         return {"data": base64.b64encode(data).decode(), "offset": value["offset"], "size": row["size"], "sha256": row["sha256"]}
 
     async def close(self):
+        if self.watchdog is not None:
+            self.watchdog.cancel()
+            await asyncio.gather(self.watchdog, return_exceptions=True)
         if self.socket is not None:
             await self.socket.close()
         if self.listener is not None:
@@ -363,23 +507,14 @@ class Files:
         self.db.close()
 
     async def recover_downloads(self):
-        """Only after the launch is gone: Chrome's final rename is durable evidence.
-
-        Incomplete .crdownload files are never promoted to originals. They remain
-        failed transfers and can be removed with retired staging.
-        """
+        """Retain only files with a completed, budget-checked receipt."""
         rows = self.db.execute("SELECT guid FROM downloads WHERE state='pending'").fetchall()
         for row in rows:
-            try:
-                await self.complete(row["guid"])
-            except (OSError, ValueError):
-                with self.db:
-                    self.db.execute("UPDATE downloads SET state='cancelled' WHERE guid=?", (row["guid"],))
+            self.discard(row["guid"])
         for row in self.db.execute("SELECT guid FROM downloads WHERE state IN ('saved','cancelled')"):
             if GUID.fullmatch(row["guid"]) is None:
                 raise ValueError("invalid_download_identity")
-            (self.downloads / row["guid"]).unlink(missing_ok=True)
-            (self.downloads / (row["guid"] + ".crdownload")).unlink(missing_ok=True)
+            self.unlink_download(row["guid"])
         # Chrome is gone; uploaded originals need no second retained copy here.
         if self.uploads.exists():
             shutil.rmtree(self.uploads)

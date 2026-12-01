@@ -83,6 +83,7 @@ class Guest:
         self.faulted = False
         self.started_at = None
         self.files = None
+        self.file_sweeps = {}
 
     def record(self, identity, state):
         self.database.execute("INSERT INTO launches VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET state=excluded.state", (identity, state))
@@ -279,7 +280,11 @@ class Guest:
                         reason = "process_gone"
                     logging.getLogger(__name__).warning("Browser execution revoked: reason=%s", reason)
                     self.faulted = True
-                    await self.revoke()
+                    try:
+                        await self.revoke()
+                    finally:
+                        if self.files is not None and self.files.faulted:
+                            await self.retire_file_observer()
                     return
                 if time.monotonic() - pressure_checked >= 2 and resources.pressure():
                     pressure_checked = time.monotonic()
@@ -292,6 +297,17 @@ class Guest:
             self.grants.revoke()
             for pipe in list(self.pipes):
                 await pipe.close(code=1011)
+
+    async def retire_file_observer(self):
+        if self.running():
+            with contextlib.suppress(ProcessLookupError):
+                self.child.terminate()
+            try:
+                await asyncio.to_thread(self.child.wait, 8)
+            except subprocess.TimeoutExpired:
+                return  # Explicit stop retains ownership of an unconfirmed child.
+        async with self.files.operation_lock:
+            await self.files.recover_downloads()
 
     async def stop(self):
         if self.watcher is not None:
@@ -326,6 +342,7 @@ class Guest:
         if self.files is not None:
             async with self.files.operation_lock:
                 await self.files.recover_downloads()
+                self.schedule_file_sweep(self.launch_id, self.files.sweep_read_deadlines())
                 await self.files.close()
                 self.files = None
         if self.launch_id is not None:
@@ -344,22 +361,49 @@ class Guest:
         self.sequence = 0
         return {"state": "retired", "connected": []}
 
+    def schedule_file_sweep(self, identity, deadline):
+        previous = self.file_sweeps.pop(identity, None)
+        if previous is not None:
+            previous.cancel()
+        if deadline is not None:
+            self.file_sweeps[identity] = asyncio.get_running_loop().call_later(
+                max(0.01, deadline - time.time()), self.sweep_retired_files, identity)
+
+    def sweep_retired_files(self, identity):
+        self.file_sweeps.pop(identity, None)
+        try:
+            files = file_bridge.Files(self.state / "outbox" / identity, identity)
+            try:
+                self.schedule_file_sweep(identity, files.sweep_read_deadlines())
+            finally:
+                files.db.close()
+        except (OSError, ValueError, sqlite3.Error) as error:
+            logging.getLogger(__name__).warning("Browser outbox sweep failed: kind=%s", type(error).__name__)
+
+    def restore_file_sweeps(self):
+        outbox = self.state / "outbox"
+        for row in self.database.execute("SELECT id FROM launches WHERE state='retired'"):
+            identity = file_bridge.identifier(row[0])
+            if (outbox / identity / "files.sqlite3").is_file():
+                self.sweep_retired_files(identity)
+
     async def execute(self, value):
         operation, body, identity = value["op"], value["body"], value["launch_id"]
         if operation == "files":
             if not self.database.execute("SELECT 1 FROM launches WHERE id=?", (identity,)).fetchone():
                 raise protocol.Rejected("stale_browser_request")
             if identity == self.launch_id and self.files is not None:
-                if body["action"] not in {"list", "read", "ack"} and (not self.grants.live() or self.faulted):
+                if body["action"] not in {"list", "read", "ack", "discard"} and (not self.grants.live() or self.faulted):
                     raise protocol.Rejected("browser_unavailable")
                 return await self.files.execute(body)
-            if body["action"] not in {"list", "read", "ack"}:
+            if body["action"] not in {"list", "read", "ack", "discard"}:
                 raise protocol.Rejected("stale_browser_request")
             retired = file_bridge.Files(self.state / "outbox" / identity, identity)
             try:
                 await retired.recover_downloads()
                 return await retired.execute(body)
             finally:
+                self.schedule_file_sweep(identity, retired.sweep_read_deadlines())
                 await retired.close()
         async with self.command_lock:
             if operation == "start":
@@ -543,6 +587,7 @@ async def run(args):
     from aiohttp import web
     os.umask(0o077)
     guest = Guest(args.state, args.proxy, Path(args.credential_file).read_text().strip())
+    guest.restore_file_sweeps()
     runner = web.AppRunner(guest.application(), access_log=None)
     await runner.setup()
     await web.TCPSite(runner, args.bind, args.port).start()

@@ -37,7 +37,7 @@ async def collect(bridge, session_id, body):
         raise ValueError("invalid_file_collector")
     files = file_module(bridge)
     files.validate(body["file"])
-    if body["file"]["action"] not in {"list", "read", "ack"}:
+    if body["file"]["action"] not in {"list", "read", "ack", "discard"}:
         raise ValueError("invalid_file_collector")
     initialize(bridge._controller)
     with bridge._controller._transaction() as db:
@@ -85,7 +85,7 @@ async def collect(bridge, session_id, body):
 async def human(bridge, runtime, owned, owner, expiry, body):
     files = file_module(bridge)
     value = files.validate(body.get("file"))
-    if value["action"] in {"read", "ack"}:
+    if value["action"] in {"read", "ack", "discard"}:
         raise ValueError("invalid_human_file_operation")
     if body.get("generation") != owned.identity.generation:
         raise ValueError("stale_browser")

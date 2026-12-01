@@ -3,6 +3,8 @@ import base64
 import hashlib
 import os
 import re
+import time
+from contextlib import suppress
 from threading import Lock
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
@@ -10,6 +12,13 @@ from radhouse.domain.tasks import Rejected
 from .attachments import classify, validate_name
 
 CHUNK = 32768
+
+
+def download_idle_seconds():
+    seconds = int(os.environ.get("RADHOUSE_BROWSER_DOWNLOAD_IDLE_SECONDS", 20))
+    if seconds < 2:
+        raise ValueError("invalid_browser_download_limits")
+    return seconds
 
 
 class BrowserFiles:
@@ -21,6 +30,10 @@ class BrowserFiles:
         self.pending_count = 0
         self.unavailable = False
         self.previous_unavailable = False
+        self.max_download_bytes = int(os.environ.get("RADHOUSE_BROWSER_DOWNLOAD_MAX_BYTES", 128 * 1024**2))
+        if self.max_download_bytes < 1:
+            raise ValueError("invalid_browser_download_limits")
+        self.download_idle = download_idle_seconds()
 
     def human(self, session, tab, binding, value):
         return self.browser._call(session, tab, "files", {**binding, "file": value})
@@ -89,21 +102,25 @@ class BrowserFiles:
                 or type(download.get("private")) not in {int, bool} or download["private"] not in (0, 1)
                 or download.get("producer") not in {"user", "assistant"}):
             raise Rejected("browser_download_unconfirmed", 503)
+        if size > self.max_download_bytes:
+            self.discard(session, launch, identity)
+            raise Rejected("browser_download_too_large", 413)
         name = download["name"]
         validate_name(name)
         file_id = str(uuid5(NAMESPACE_URL, "radhouse-browser:" + self.owner + ":" + launch + ":" + identity))
         stream, path = self.store.begin_upload(self.owner, file_id, name)
+        committed = False
         try:
             digest, offset, prefix = hashlib.sha256(), 0, bytearray()
             with stream:
                 while offset < size:
-                    value = self.remote(session, launch, {"action": "read", "id": identity, "offset": offset})
+                    value = self.read_chunk(session, launch, identity, offset)
                     encoded = value.get("data")
                     if (value.get("offset") != offset or value.get("size") != size or value.get("sha256") != sha
                             or type(encoded) is not str or len(encoded) > 4 * ((CHUNK + 2) // 3)):
                         raise Rejected("browser_download_unconfirmed", 503)
                     chunk = base64.b64decode(encoded, validate=True)
-                    if not 0 < len(chunk) <= min(CHUNK, size - offset):
+                    if not 0 < len(chunk) <= min(CHUNK, size - offset, self.max_download_bytes - offset):
                         raise Rejected("browser_download_unconfirmed", 503)
                     stream.write(chunk)
                     digest.update(chunk)
@@ -123,7 +140,24 @@ class BrowserFiles:
             self.store.commit_upload(self.owner, file_id, name, path, media, kind, sha, size,
                 browser={"private": private, "producer": download["producer"], "run_id": run_id,
                     "origin": "browser", "created_at": self.browser.clock()})
+            committed = True
             if self.remote(session, launch, {"action": "ack", "id": identity, "sha256": sha}).get("saved") is not True:
                 raise Rejected("browser_download_ack_unconfirmed", 503)
+        except Exception:
+            path.unlink(missing_ok=True)
+            if not committed:
+                self.discard(session, launch, identity)
+            raise
         finally:
             path.unlink(missing_ok=True)
+
+    def read_chunk(self, session, launch, identity, offset):
+        start = time.monotonic()
+        value = self.remote(session, launch, {"action": "read", "id": identity, "offset": offset})
+        if time.monotonic() - start >= self.download_idle:
+            raise Rejected("browser_download_stalled", 503)
+        return value
+
+    def discard(self, session, launch, identity):
+        with suppress(Exception):
+            self.remote(session, launch, {"action": "discard", "id": identity})
