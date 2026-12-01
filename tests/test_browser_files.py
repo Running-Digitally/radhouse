@@ -96,6 +96,8 @@ def test_private_file_is_owner_visible_and_requires_share_for_future_grant(tmp_p
 class DownloadRelay:
     def __init__(self, data):
         self.data = data; self.acked = False; self.fail_ack = False; self.bad_chunk = False; self.offsets = []
+        self.discarded = False
+        self.fail_read_at = None
         self.item = {"id": "b" * 32, "name": "example.bin", "private": 1, "producer": "user",
             "state": "completed", "size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
 
@@ -105,7 +107,10 @@ class DownloadRelay:
         if body["launch_id"] is None:
             return {"launches": [{"launch_id": "a" * 32, "generation": "generation"}]}
         if value["action"] == "list":
-            return {"downloads": [] if self.acked else [self.item]}
+            return {"downloads": [] if self.acked or self.discarded else [self.item]}
+        if value["action"] == "discard":
+            self.discarded = True
+            return {"discarded": True}
         if value["action"] == "ack":
             if self.fail_ack:
                 self.fail_ack = False
@@ -113,6 +118,8 @@ class DownloadRelay:
             assert value["sha256"] == self.item["sha256"]
             self.acked = True; return {"saved": True}
         offset = value["offset"]; self.offsets.append(offset)
+        if offset == self.fail_read_at:
+            raise TimeoutError("synthetic collector disconnect")
         data = self.data[offset:offset + 32768]
         if self.bad_chunk:
             data = b"x" * len(data)
@@ -147,8 +154,22 @@ def test_digest_failure_never_publishes_or_acknowledges(tmp_path):
     relay.bad_chunk = True
     with pytest.raises(Rejected, match="browser_download_digest_mismatch"):
         files.collect()
-    assert not relay.acked and not files.store.library("alice")["files"]
+    assert relay.discarded and not relay.acked and not files.store.library("alice")["files"]
     assert not list(files.store.files_path.iterdir())
+
+
+@pytest.mark.parametrize("over_limit", [False, True])
+def test_collector_discards_oversize_or_disconnected_download_without_admission(tmp_path, monkeypatch, over_limit):
+    if over_limit:
+        monkeypatch.setenv("RADHOUSE_BROWSER_DOWNLOAD_MAX_BYTES", "1024")
+    files, relay = collector(tmp_path, b"x" * 65536)
+    relay.fail_read_at = 32768
+    with pytest.raises(Rejected if over_limit else TimeoutError):
+        files.collect()
+    assert relay.offsets == ([] if over_limit else [0, 32768])
+    assert relay.discarded and not relay.acked
+    assert not list(files.store.files_path.iterdir())
+    assert not files.store.library("alice")["files"]
 
 
 @pytest.mark.parametrize("revoke", [False, True])
@@ -241,7 +262,7 @@ def test_guest_download_outbox_survives_close_and_refuses_symlinks(tmp_path):
         await files.event({"method": "Browser.downloadWillBegin", "params": {"guid": guid, "suggestedFilename": "../../secret"}})
         path = files.downloads / guid
         path.write_bytes(data)
-        await files.event({"method": "Browser.downloadProgress", "params": {"guid": guid, "state": "completed"}})
+        await progress(files, guid, "completed", len(data), len(data))
         await files.close()
         files = guest.Files(root, "a" * 32)
         listing = await files.execute({"action": "list"})
@@ -261,20 +282,143 @@ def test_guest_download_outbox_survives_close_and_refuses_symlinks(tmp_path):
     asyncio.run(scenario())
 
 
-def test_retired_guest_recovers_final_rename_but_never_partial_download(tmp_path):
+async def progress(files, guid, state, received, total=0):
+    await files.event({"method": "Browser.downloadProgress",
+        "params": {"guid": guid, "state": state, "receivedBytes": received, "totalBytes": total}})
+
+
+@pytest.mark.parametrize("failure", [
+    "declared_size", "cumulative_size", "fractional", "boolean", "idle", "cancel", "disconnect",
+])
+def test_browser_discards_partial_and_late_final_after_failed_download(tmp_path, monkeypatch, failure):
+    async def scenario():
+        now = [10]
+        monkeypatch.setenv("RADHOUSE_BROWSER_DOWNLOAD_MAX_BYTES", "65536")
+        monkeypatch.setenv("RADHOUSE_BROWSER_DOWNLOAD_RATE_BYTES", "32768")
+        monkeypatch.setenv("RADHOUSE_BROWSER_DOWNLOAD_IDLE_SECONDS", "2")
+        files = guest.Files(tmp_path / "outbox", "a" * 32, clock=lambda: now[0])
+        guid = str(uuid4())
+        files.begin_download({"guid": guid, "suggestedFilename": "fixture.bin"})
+        partial = files.downloads / (guid + ".crdownload")
+        partial.write_bytes(b"partial")
+        if failure == "declared_size":
+            await progress(files, guid, "inProgress", 1, 65537)
+        elif failure == "cumulative_size":
+            await progress(files, guid, "inProgress", 65537)
+        elif failure == "fractional":
+            await progress(files, guid, "inProgress", 1, 2.5)
+        elif failure == "boolean":
+            await progress(files, guid, "inProgress", True, 2)
+        elif failure == "idle":
+            await progress(files, guid, "inProgress", 1)
+            now[0] += 1
+            await progress(files, guid, "inProgress", 1)
+            now[0] += 1
+            watchdog = asyncio.create_task(files.watch_downloads())
+            try:
+                for _ in range(20):
+                    if not partial.exists():
+                        break
+                    await asyncio.sleep(0.05)
+            finally:
+                watchdog.cancel()
+                await asyncio.gather(watchdog, return_exceptions=True)
+        elif failure == "cancel":
+            await progress(files, guid, "canceled", 1)
+        else:
+            class ClosedSocket:
+                async def __aiter__(self):
+                    if False:
+                        yield None
+            files.socket = ClosedSocket()
+            await files.listen()
+            files.socket = None
+        assert not partial.exists()
+        final = files.downloads / guid
+        final.write_bytes(b"late")
+        await progress(files, guid, "completed", 4, 4)
+        assert not final.exists()
+        assert not (await files.execute({"action": "list"}))["downloads"]
+        await files.close()
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(("size_mib", "total"), [(96, -1.0), (129, 0.0)])
+def test_single_tick_download_checks_bytes_without_rejecting_speed(tmp_path, size_mib, total):
+    async def scenario():
+        now = [10.0]
+        files = guest.Files(tmp_path / "outbox", "a" * 32, clock=lambda: now[0])
+        try:
+            guid = str(uuid4())
+            size = size_mib * 1024**2
+            files.begin_download({"guid": guid, "suggestedFilename": "synthetic.bin"})
+            final = files.downloads / guid
+            with final.open("wb") as stream:
+                stream.truncate(size)
+            now[0] += 0.05
+            await progress(files, guid, "completed", float(size), total)
+            rows = (await files.execute({"action": "list"}))["downloads"]
+            if size_mib == 96:
+                assert [(row["state"], row["size"]) for row in rows] == [("completed", size)]
+                assert final.stat().st_size == size
+            else:
+                assert not rows
+                assert not list(files.downloads.iterdir())
+        finally:
+            await files.close()
+    asyncio.run(scenario())
+
+
+def test_pacing_does_not_hold_outbox_operation_lock(tmp_path, monkeypatch):
+    async def scenario():
+        monkeypatch.setenv("RADHOUSE_BROWSER_DOWNLOAD_RATE_BYTES", str(guest.CHUNK))
+        files = guest.Files(tmp_path / "outbox", "a" * 32)
+        guid = str(uuid4())
+        files.begin_download({"guid": guid, "suggestedFilename": "synthetic.bin"})
+        (files.downloads / guid).write_bytes(b"x" * guest.CHUNK)
+        await progress(files, guid, "completed", guest.CHUNK, float(guest.CHUNK))
+        sleeping, release = asyncio.Event(), asyncio.Event()
+
+        async def pace(seconds):
+            assert 1 <= seconds < 1.01
+            sleeping.set()
+            await release.wait()
+
+        monkeypatch.setattr(guest.asyncio, "sleep", pace)
+        reading = asyncio.create_task(files.execute({"action": "read", "id": guid.replace("-", ""), "offset": 0}))
+        try:
+            await asyncio.wait_for(sleeping.wait(), 1)
+            listing = await asyncio.wait_for(files.execute({"action": "list"}), 1)
+            assert len(listing["downloads"]) == 1 and not reading.done()
+        finally:
+            release.set()
+            await reading
+            await files.close()
+    asyncio.run(scenario())
+
+
+def test_retired_guest_keeps_completed_receipt_and_discards_unconfirmed_rename(tmp_path):
     async def scenario():
         files = guest.Files(tmp_path / "files", "a" * 32)
         completed, partial = str(uuid4()), str(uuid4())
         for guid in (completed, partial):
             await files.event({"method": "Browser.downloadWillBegin", "params": {"guid": guid, "suggestedFilename": "example.bin"}})
         (files.downloads / completed).write_bytes(b"final bytes")
+        await progress(files, completed, "completed", 11, 11)
+        (files.downloads / partial).write_bytes(b"unconfirmed final")
         (files.downloads / (partial + ".crdownload")).write_bytes(b"partial bytes")
         (files.uploads / "retired-staging").write_bytes(b"unneeded original copy")
         await files.recover_downloads()
         listing = await files.execute({"action": "list"})
         assert len(listing["downloads"]) == 1 and listing["downloads"][0]["id"] == completed.replace("-", "")
         assert not list(files.uploads.iterdir()) and not (files.downloads / (partial + ".crdownload")).exists()
+        assert not (files.downloads / partial).exists()
         assert files.db.execute("SELECT state FROM downloads WHERE guid=?", (partial,)).fetchone()[0] == "cancelled"
+        await files.execute({"action": "read", "id": completed.replace("-", ""), "offset": 0})
+        with files.db:
+            files.db.execute("UPDATE download_read_deadlines SET expires_at=0")
+        assert files.sweep_read_deadlines() is None
+        assert not list(files.downloads.iterdir())
         await files.close()
     asyncio.run(scenario())
 

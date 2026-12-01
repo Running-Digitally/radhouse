@@ -40,6 +40,7 @@ def load(name, path):
 protocol = load('radhouse_browser_worker_protocol', HERE / 'network_protocol.py')
 sandbox = load('radhouse_isolated_browser_sandbox', HERE / 'sandbox.py')
 resources = load('radhouse_isolated_browser_resources', HERE / 'resources.py')
+file_bridge = load('radhouse_isolated_browser_files', HERE / 'browser_files.py')
 
 
 def root_bytes(path, maximum):
@@ -116,6 +117,7 @@ class Worker:
         self.retired = set()
         self.retired_order = deque()
         self.cdp = None
+        self.files = self.file_observer = None
         self.cdp_connections = set()
         self.cdp_tasks = set()
         self.profile = None
@@ -225,9 +227,14 @@ class Worker:
                     version = await sandbox._rpc(ws, 'Browser.getVersion')
                     if not version.get('product'):
                         raise ValueError('worker_browser_unverified')
+            self.files = file_bridge.Files(self.profile / 'files', identity)
+            await self.files.start(endpoint, intercept_chooser=False)
+            self.file_observer = asyncio.create_task(self.watch_files(self.chrome, self.files))
             cdp_path = RUN / ('cdp-' + identity + '.sock')
             self.cdp = await asyncio.start_unix_server(lambda r, w: self.cdp_connection(r, w, port), str(cdp_path))
             cdp_path.chmod(0o660)
+            if self.files.faulted or self.chrome.poll() is not None:
+                raise ValueError('browser_file_observer_unavailable')
             self.reply = {'state': 'running', 'launch_id': identity, 'pid': self.chrome.pid,
                           'browser_path': lines[1], 'cdp_socket': str(cdp_path), 'sandbox': proof,
                           'isolated_public_network': True}
@@ -243,6 +250,18 @@ class Worker:
             if not isinstance(error, Exception):
                 raise
             return {'state': 'rejected'}
+
+    async def watch_files(self, chrome, files):
+        try:
+            await asyncio.shield(files.listener)
+        finally:
+            # A Chrome process without its download observer cannot continue.
+            if chrome.poll() is None:
+                with contextlib.suppress(ProcessLookupError):
+                    chrome.terminate()
+                async with self.lock:
+                    if self.chrome is chrome:
+                        await self.stop(self.launch_id)
 
     async def stop(self, identity):
         if identity in self.retired:
@@ -271,6 +290,12 @@ class Worker:
             await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), 5)
         cdp_path = RUN / ('cdp-' + identity + '.sock')
         cdp_path.unlink(missing_ok=True)
+        if self.files is not None:
+            if self.file_observer is not None and self.file_observer is not asyncio.current_task():
+                self.file_observer.cancel()
+                await asyncio.gather(self.file_observer, return_exceptions=True)
+            await self.files.close()
+            self.files = self.file_observer = None
         if self.profile is not None:
             shutil.rmtree(self.profile)
         self.retired.add(identity)

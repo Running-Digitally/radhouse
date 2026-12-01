@@ -145,7 +145,10 @@ def test_expired_control_closes_existing_transports(tmp_path):
             async def close(self, code):
                 closed.append(code)
         service.pipes.add(Pipe())
-        await publish(service, ttl=.01)
+        now = [0.0]
+        service.grants.clock = lambda: now[0]
+        await publish(service)
+        now[0] = service.grants.deadline
         await asyncio.wait_for(service.watch(), 1)
         assert service.faulted and closed == [1008]
         assert not service.grants.allowed(TOKEN)

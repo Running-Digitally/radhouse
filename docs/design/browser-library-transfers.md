@@ -60,6 +60,35 @@ included in public documentation or diagnostics.
 
 ## Delivery and validation
 
+### Download budgets
+
+Both browser backends check each download against a cumulative byte limit and
+an idle deadline measured from the last increase in received bytes. Fast Chrome
+downloads are accepted within the byte limit. The worker cancels downloads
+that exceed the limit or stall and removes their partial files. Only a checked
+completion can enter the SPACE outbox. The local
+fallback keeps files inside its disposable browser profile. Library transfers
+remain scoped to SPACE.
+
+| Runtime setting | Default |
+| --- | ---: |
+| `RADHOUSE_BROWSER_DOWNLOAD_MAX_BYTES` | 128 MiB |
+| `RADHOUSE_BROWSER_DOWNLOAD_RATE_BYTES` | 64 MiB/s |
+| `RADHOUSE_BROWSER_DOWNLOAD_IDLE_SECONDS` | 20 seconds |
+
+Set positive integer quantities in bytes, bytes per second, or seconds. The
+rate must allow at least one 32 KiB chunk per second and the idle minimum is two
+seconds. Apply the byte and idle settings to the browser workers and web
+collector. Set the rate on the SPACE guest to pace sequential outbox reads
+after releasing the file-operation lock. Chrome's progress cadence determines
+when the worker detects a byte overrun. A completed file's actual size is
+checked before hashing and again by the web collector before Library admission.
+
+An interrupted collector deletes its staging file and asks the outbox to
+discard its copy.
+An idle read lease also clears an interrupted transfer at the outbox. Files
+already committed to Library remain idempotent across a lost acknowledgement.
+
 Deliver three slices: durable metadata and visibility; guest/native transfer
 boundary; simple picker, collection and agent integration. Use synthetic tests
 for ownership, stale generations/destinations, revoked leases, private grant

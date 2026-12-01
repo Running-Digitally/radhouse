@@ -123,6 +123,15 @@ def test_real_chooser_original_upload_download_and_private_outbox(tmp_path):
                 await asyncio.gather(*list(files.tasks))
                 assert not files.faulted
                 assert (await eval_js("document.title"))["result"]["value"] == "File bridge fixture"
+                files.max_bytes = len(content) - 1
+                await eval_js("document.getElementById('download').click()")
+                async def rejected():
+                    return files.db.execute("SELECT 1 FROM downloads WHERE state='cancelled'").fetchone()
+                await eventually(rejected)
+                await asyncio.gather(*list(files.tasks))
+                assert not files.faulted
+                assert not list(files.downloads.iterdir())
+                assert not (await files.execute({"action": "list"}))["downloads"]
             finally:
                 await files.close()
                 process.terminate()
