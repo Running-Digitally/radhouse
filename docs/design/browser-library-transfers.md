@@ -62,11 +62,11 @@ included in public documentation or diagnostics.
 
 ### Download budgets
 
-Both browser backends check each download against a cumulative byte limit, a
-rate budget with one second of burst allowance for Chrome's batched progress
-events, and an idle deadline measured from the last increase in received bytes.
-The worker cancels in-progress downloads that exceed a budget and removes their
-partial files. Only a checked completion can enter the SPACE outbox. The local
+Both browser backends check each download against a cumulative byte limit and
+an idle deadline measured from the last increase in received bytes. Fast Chrome
+downloads are accepted within the byte limit. The worker cancels downloads
+that exceed the limit or stall and removes their partial files. Only a checked
+completion can enter the SPACE outbox. The local
 fallback keeps files inside its disposable browser profile. Library transfers
 remain scoped to SPACE.
 
@@ -79,13 +79,13 @@ remain scoped to SPACE.
 Set positive integer quantities in bytes, bytes per second, or seconds. The
 rate must allow at least one 32 KiB chunk per second and the idle minimum is two
 seconds. Apply the byte and idle settings to the browser workers and web
-collector. Apply the rate setting to the browser workers. Chrome's progress
-cadence determines when the worker detects a burst or byte overrun. A
-completed file's actual size is checked before hashing and again by the web
-collector before Library admission.
+collector. Set the rate on the SPACE guest to pace sequential outbox reads
+after releasing the file-operation lock. Chrome's progress cadence determines
+when the worker detects a byte overrun. A completed file's actual size is
+checked before hashing and again by the web collector before Library admission.
 
-SPACE paces sequential outbox reads at the configured rate. An interrupted
-collector deletes its staging file and asks the outbox to discard its copy.
+An interrupted collector deletes its staging file and asks the outbox to
+discard its copy.
 An idle read lease also clears an interrupted transfer at the outbox. Files
 already committed to Library remain idempotent across a lost acknowledgement.
 

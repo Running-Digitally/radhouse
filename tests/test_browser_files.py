@@ -287,7 +287,9 @@ async def progress(files, guid, state, received, total=0):
         "params": {"guid": guid, "state": state, "receivedBytes": received, "totalBytes": total}})
 
 
-@pytest.mark.parametrize("failure", ["declared_size", "cumulative_size", "rate", "idle", "cancel", "disconnect"])
+@pytest.mark.parametrize("failure", [
+    "declared_size", "cumulative_size", "fractional", "boolean", "idle", "cancel", "disconnect",
+])
 def test_browser_discards_partial_and_late_final_after_failed_download(tmp_path, monkeypatch, failure):
     async def scenario():
         now = [10]
@@ -303,8 +305,10 @@ def test_browser_discards_partial_and_late_final_after_failed_download(tmp_path,
             await progress(files, guid, "inProgress", 1, 65537)
         elif failure == "cumulative_size":
             await progress(files, guid, "inProgress", 65537)
-        elif failure == "rate":
-            await progress(files, guid, "inProgress", 32769)
+        elif failure == "fractional":
+            await progress(files, guid, "inProgress", 1, 2.5)
+        elif failure == "boolean":
+            await progress(files, guid, "inProgress", True, 2)
         elif failure == "idle":
             await progress(files, guid, "inProgress", 1)
             now[0] += 1
@@ -336,6 +340,60 @@ def test_browser_discards_partial_and_late_final_after_failed_download(tmp_path,
         assert not final.exists()
         assert not (await files.execute({"action": "list"}))["downloads"]
         await files.close()
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(("size_mib", "total"), [(96, -1.0), (129, 0.0)])
+def test_single_tick_download_checks_bytes_without_rejecting_speed(tmp_path, size_mib, total):
+    async def scenario():
+        now = [10.0]
+        files = guest.Files(tmp_path / "outbox", "a" * 32, clock=lambda: now[0])
+        try:
+            guid = str(uuid4())
+            size = size_mib * 1024**2
+            files.begin_download({"guid": guid, "suggestedFilename": "synthetic.bin"})
+            final = files.downloads / guid
+            with final.open("wb") as stream:
+                stream.truncate(size)
+            now[0] += 0.05
+            await progress(files, guid, "completed", float(size), total)
+            rows = (await files.execute({"action": "list"}))["downloads"]
+            if size_mib == 96:
+                assert [(row["state"], row["size"]) for row in rows] == [("completed", size)]
+                assert final.stat().st_size == size
+            else:
+                assert not rows
+                assert not list(files.downloads.iterdir())
+        finally:
+            await files.close()
+    asyncio.run(scenario())
+
+
+def test_pacing_does_not_hold_outbox_operation_lock(tmp_path, monkeypatch):
+    async def scenario():
+        monkeypatch.setenv("RADHOUSE_BROWSER_DOWNLOAD_RATE_BYTES", str(guest.CHUNK))
+        files = guest.Files(tmp_path / "outbox", "a" * 32)
+        guid = str(uuid4())
+        files.begin_download({"guid": guid, "suggestedFilename": "synthetic.bin"})
+        (files.downloads / guid).write_bytes(b"x" * guest.CHUNK)
+        await progress(files, guid, "completed", guest.CHUNK, float(guest.CHUNK))
+        sleeping, release = asyncio.Event(), asyncio.Event()
+
+        async def pace(seconds):
+            assert 1 <= seconds < 1.01
+            sleeping.set()
+            await release.wait()
+
+        monkeypatch.setattr(guest.asyncio, "sleep", pace)
+        reading = asyncio.create_task(files.execute({"action": "read", "id": guid.replace("-", ""), "offset": 0}))
+        try:
+            await asyncio.wait_for(sleeping.wait(), 1)
+            listing = await asyncio.wait_for(files.execute({"action": "list"}), 1)
+            assert len(listing["downloads"]) == 1 and not reading.done()
+        finally:
+            release.set()
+            await reading
+            await files.close()
     asyncio.run(scenario())
 
 

@@ -67,6 +67,12 @@ def regular(path, mode=os.O_RDONLY):
     return descriptor
 
 
+def integral_number(value):
+    if type(value) is int or type(value) is float and value.is_integer():
+        return int(value)
+    return None
+
+
 class Files:
     """A launch-local CDP observer and durable, acknowledgement-driven outbox."""
     def __init__(self, root, launch_id, *, clock=time.monotonic):
@@ -78,7 +84,6 @@ class Files:
         self.clock = clock
         self.progress = {}
         self.cancelling = {}
-        self.burst = self.rate  # Allow one second of bytes for batched Chrome events.
         self.root = Path(root)
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
         info = self.root.lstat()
@@ -229,7 +234,7 @@ class Files:
             inserted = self.db.execute("INSERT OR IGNORE INTO downloads VALUES (?,?,?,?,?,'pending',NULL,NULL,?)",
                 (guid.replace("-", ""), guid, name, int(self.private), self.producer, time.time())).rowcount
         if inserted:
-            self.progress[guid] = (0, self.clock(), self.burst)
+            self.progress[guid] = (0, self.clock())
 
     def unlink_download(self, guid):
         (self.downloads / guid).unlink(missing_ok=True)
@@ -281,7 +286,7 @@ class Files:
             while not self.faulted:
                 await asyncio.sleep(min(1, self.idle / 4))
                 now = self.clock()
-                for guid, (_, last, _) in tuple(self.progress.items()):
+                for guid, (_, last) in tuple(self.progress.items()):
                     if now - last >= self.idle:
                         self.reject_download(guid)
                 self.sweep_read_deadlines()
@@ -310,13 +315,13 @@ class Files:
         if state == "canceled":
             self.discard(guid)
             return
-        previous, last, budget = self.progress[guid]
-        received, total = data.get("receivedBytes"), data.get("totalBytes")
+        previous, last = self.progress[guid]
+        received = integral_number(data.get("receivedBytes"))
+        total = integral_number(data.get("totalBytes"))
         now = self.clock()
-        budget = min(self.burst, budget + self.rate * (now - last))
-        if (type(received) is not int or not previous <= received <= self.max_bytes
-                or type(total) is not int or total > self.max_bytes
-                or received - previous > budget or now - last >= self.idle):
+        if (received is None or not previous <= received <= self.max_bytes
+                or total is None or not -1 <= total <= self.max_bytes
+                or now - last >= self.idle):
             if state == "completed":
                 self.discard(guid)
             else:
@@ -325,7 +330,7 @@ class Files:
             self.progress.pop(guid)
             await self.complete(guid, received)
         elif received > previous:
-            self.progress[guid] = (received, now, budget - (received - previous))
+            self.progress[guid] = (received, now)
 
     async def complete(self, guid, received):
         row = self.db.execute("SELECT * FROM downloads WHERE guid=? AND state='pending'", (guid,)).fetchone()
@@ -382,7 +387,11 @@ class Files:
 
     async def execute(self, value):
         async with self.operation_lock:
-            return await self._execute(value)
+            result = await self._execute(value)
+        if value["action"] == "read":
+            # Pace sequential collector reads without holding the chooser lock.
+            await asyncio.sleep((len(result["data"]) * 3 / 4) / self.rate)
+        return result
 
     async def _execute(self, value):
         value = validate(value)
@@ -392,12 +401,7 @@ class Files:
             rows = self.db.execute("SELECT id,name,private,producer,state,size,sha256,created_at FROM downloads WHERE state IN ('completed','pending') ORDER BY state,created_at LIMIT 16").fetchall()
             return {"chooser": await self.chooser_state(), "downloads": [dict(row) for row in rows], "faulted": self.faulted}
         if action in {"read", "ack", "discard"}:
-            result = self.download(value)
-            if action == "read":
-                # Collector reads are sequential. Pace each chunk at the
-                # outbox boundary, separate from Chromium's progress guard.
-                await asyncio.sleep((len(result["data"]) * 3 / 4) / self.rate)
-            return result
+            return self.download(value)
         if action == "cancel":
             if self.chooser and self.chooser["id"] == value["chooser"]:
                 self.chooser = None
