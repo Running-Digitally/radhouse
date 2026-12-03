@@ -133,7 +133,13 @@ try {
   await expect(link("Responsibilities")).toBeVisible(); await expect(link("Library")).toBeVisible(); await expect(link("Browser")).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollHeight > innerHeight)).toBe(true);
   await page.setViewportSize({width: 390, height: 844}); await expect(panel()).toBeHidden(); await noOverflow();
-  await menu().click(); await link("Infrastructure").click();
+  await menu().click();
+  await page.evaluate(() => { document.documentElement.dataset.rhSurface = "night"; document.documentElement.dataset.rhAccent = "clay"; });
+  await page.locator(".navigation-backdrop").hover({position: {x: 370, y: 400}});
+  const backdropBg = await page.locator(".navigation-backdrop").evaluate(node => getComputedStyle(node).backgroundColor);
+  expect(backdropBg).toBe("rgba(36, 51, 45, 0.333)");
+  await page.evaluate(() => { delete document.documentElement.dataset.rhSurface; delete document.documentElement.dataset.rhAccent; });
+  await link("Infrastructure").click();
   await expect(page.locator("#content")).toBeVisible(); await expect(panel()).toBeHidden();
   await menu().click(); await expect(link("Infrastructure")).toHaveAttribute("aria-current", "page");
   await page.keyboard.press("Escape");

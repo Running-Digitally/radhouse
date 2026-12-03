@@ -417,3 +417,21 @@ def test_needs_attention_tracks_notices_completion_checks_and_owner_resets(pilot
     # Stopping clears attention.
     review.followup_action(second_id, {'action': 'stop', 'revision': 1})
     assert review.item(second_id)['followup']['needs_attention'] is False
+
+    # Legacy completion_check row missing revision preserves fallback comparison without crashing.
+    clock[0] += DAY
+    third_source = message(chat, clock, 'I will file the legacy tax form tomorrow.')
+    claim = review.claim()
+    assert claim['status'] == 'claimed'
+    review.complete(claim['review_id'], suggestion(third_source, quote='file the legacy tax form'))
+    third_id = next(s['id'] for s in review.status()['suggestions'] if s['source_request_id'] == third_source)
+    review.decide(third_id, 'confirmed_followup')
+    claim, snapshot = claim_followup(review)
+    third_data = json.loads(output(snapshot, 'completion_check'))
+    assert review.complete(claim['review_id'], json.dumps(third_data)) == {'status': 'ready'}
+    with review.connection() as db:
+        row = db.execute('SELECT latest_note FROM followups WHERE id=?', (third_id,)).fetchone()
+        legacy_note = json.loads(row['latest_note'])
+        legacy_note.pop('revision', None)
+        db.execute('UPDATE followups SET latest_note=? WHERE id=?', (json.dumps(legacy_note), third_id))
+    assert review.item(third_id)['followup']['needs_attention'] is True

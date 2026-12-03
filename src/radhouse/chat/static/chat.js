@@ -382,10 +382,10 @@ function showPage(path, push=false, focus=false) {
   agentProfile?.setVisible(Boolean(session && currentPage==="/agent"));
   $("message-options").open=false;
   const pageTitles={"/agent":"Your Agent","/responsibilities":"Responsibilities","/library":"Library","/browser":"Browser","/terminal":"Terminal","/about-you":"About You"};
-  document.title=currentPage==="/" ? "Radhouse" : pageTitles[currentPage]+" · Radhouse";
+  document.title=!session || currentPage==="/" ? "Radhouse" : pageTitles[currentPage]+" · Radhouse";
   managementNavigation();
   if (currentPage!=="/responsibilities" || !session || openingHistory) { responsibilities?.cancel(); }
-  else if (session?.features?.responsibilities===false) { responsibilities?.renderDisabled(); }
+  else if (session?.features?.responsibilities!==true) { responsibilities?.renderDisabled(); }
   else { void responsibilities?.load(typeof location!=="undefined" ? location.hash : ""); }
   if (currentPage!=="/library") { library?.cancel(); }
   else if (session && !openingHistory) { void library?.load(); }
@@ -417,8 +417,9 @@ async function openMessage(requestId, push=true) {
   } catch (error) { if (session===readingSession && workspaceEpoch===pageEpoch && currentPage==="/") { tell(error.message,refreshHistory); } }
 }
 window.addEventListener("popstate",()=>{
+  if (!session) return;
   if (location.pathname===currentPage && currentPage==="/responsibilities") {
-    if (session) responsibilities?.focusHash(location.hash);
+    responsibilities?.focusHash(location.hash);
     return;
   }
   showPage(location.pathname,false);

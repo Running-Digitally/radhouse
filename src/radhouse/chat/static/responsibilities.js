@@ -13,6 +13,8 @@
   const ERROR_MESSAGES = {
     followup_capacity_reached: "You already have the maximum active commitments (10). Complete or stop one before starting another.",
     followup_changed: "This commitment changed before your update saved. Showing the latest state.",
+    followup_already_started: "Follow-up already started for this commitment. Showing the latest state.",
+    followup_requires_current_confirmation: "This saved commitment belongs to an earlier conversation scope. Showing the latest state.",
     commitment_already_decided: "A decision was already recorded for this commitment. Showing the latest state.",
     responsibility_paused: "Checks are paused. Resume checks before updating progress, snoozing, or starting public research.",
     invalid_public_research_question: "Enter a public research question (5 to 300 characters) without control characters.",
@@ -21,7 +23,12 @@
     responsibility_authority_revoked: "Follow-up permission is paused or revoked.",
     network_error: "Network error while contacting Radhouse. Check your connection and try again.",
   };
-  const REFRESH_ON_ERROR = new Set(["followup_changed", "commitment_already_decided"]);
+  const REFRESH_ON_ERROR = new Set([
+    "followup_changed",
+    "commitment_already_decided",
+    "followup_already_started",
+    "followup_requires_current_confirmation",
+  ]);
   const UNHEALTHY_STATES = new Set([
     "budget_wait",
     "worker_upgrade_required",
@@ -66,7 +73,7 @@
     if (isArchived(item)) return false;
     if (item.state === "suggested") return true;
     if (item.state === "confirmed" && !item.followup) return true;
-    return item.followup?.state === "scope_changed" || item.followup?.needs_attention === true;
+    return item.followup?.needs_attention === true;
   }
 
   function classifySuggestions(items) {
@@ -132,7 +139,7 @@
       this.expandedIds = new Set();
       this.archiveOpen = false;
       this.pendingFocusId = null;
-      this.mutating = false;
+      this.mutationToken = null;
       this.cleared = false;
 
       this.banner = el("p", null, "resp-error-banner");
@@ -155,7 +162,7 @@
     clear() {
       this.cancel();
       this.cleared = true;
-      this.mutating = false;
+      this.mutationToken = null;
       this.data = null;
       this.expandedIds.clear();
       this.archiveOpen = false;
@@ -228,7 +235,10 @@
     }
 
     focusHash(hash) {
-      if (!hash || !hash.startsWith("#commitment-")) return;
+      if (!hash || !hash.startsWith("#commitment-")) {
+        this.pendingFocusId = null;
+        return;
+      }
       const id = hash.slice("#commitment-".length);
       this.pendingFocusId = id;
       if (this.data) this.focusCommitment(id);
@@ -265,22 +275,27 @@
     }
 
     async mutate(path, body, button = null) {
-      if (this.mutating) return;
-      this.mutating = true;
+      if (this.mutationToken) return;
+      const token = Symbol("mutation");
+      this.mutationToken = token;
       this.cleared = false;
       if (button) button.disabled = true;
       const myEpoch = this.epoch;
       try {
         await this.request(path, body);
-        if (this.cleared) return;
+        if (this.cleared || this.mutationToken !== token) return;
+        this.mutationToken = null;
         if (myEpoch !== this.epoch) {
-          void this.refreshAttention();
+          const visible = !document.getElementById("responsibilities-page")?.hidden;
+          if (visible) void this.load(typeof location !== "undefined" ? location.hash : "");
+          else void this.refreshAttention();
           return;
         }
         this.hideError();
         await this.load();
       } catch (error) {
-        if (this.cleared) return;
+        if (this.cleared || this.mutationToken !== token) return;
+        this.mutationToken = null;
         if (error?.status === 401) { this.onAuthRequired?.(); return; }
         if (myEpoch !== this.epoch) return;
         const errorCode = typeof error?.message === "string" ? error.message : "";
@@ -300,7 +315,7 @@
           }
         }
       } finally {
-        this.mutating = false;
+        if (this.mutationToken === token) this.mutationToken = null;
         if (button && button.isConnected) button.disabled = false;
       }
     }

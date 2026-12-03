@@ -142,6 +142,9 @@ try {
     await chat(page);
     await page.locator("#library-link").click();await expect(page.locator("#library-view")).toBeVisible();
     await page.locator("#agent-profile-link").click();await expect(page.locator("#agent-page")).toBeVisible();
+    await page.getByRole("navigation",{name:"Main navigation"}).getByRole("link",{name:"Responsibilities",exact:true}).click();
+    await expect(page.locator("#responsibilities-page")).toBeVisible();
+    await expect(page.getByText(/Responsibilities are not enabled on this server/)).toBeVisible();
     await page.waitForTimeout(100);
     assert.deepEqual(state.responsibilityRequests,[]);
     state.responsibilitiesFeature=false;

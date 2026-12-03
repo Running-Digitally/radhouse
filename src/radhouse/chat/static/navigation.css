@@ -149,6 +149,7 @@
 .rh-header-status>.rh-icon{width:22px;height:22px}
 .rh-nav-portrait{width:26px;height:26px;border-radius:50%;object-fit:cover;flex:none;border:1px solid var(--rh-accent,#456d55)}
 .navigation-shell #management-nav .rh-agent-nav{color:var(--rh-accent,#456d55)}
+.navigation-shell #management-nav .rh-agent-nav:hover,.navigation-shell #management-nav .rh-agent-nav[aria-current="page"]{color:var(--rh-ink,#24332d)}
 .navigation-shell #management-nav .rh-agent-nav .rh-action-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 @media(max-width:760px){.rh-header-name{max-width:96px}}
 @media(max-width:400px){.navigation-shell>header{gap:6px}.navigation-shell>header .brand{font-size:18px;letter-spacing:-.3px}.rh-header-portrait{padding:0;width:44px}.rh-header-name{display:none}}

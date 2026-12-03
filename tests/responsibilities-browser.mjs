@@ -422,19 +422,28 @@ try {
     document.documentElement.dataset.rhAccent = "clay";
   });
   await page.waitForTimeout(250);
+  await page.getByRole("button", {name: "Pause all checks", exact: true}).hover();
+  await page.waitForTimeout(250);
   const paperClayContrast = await page.evaluate(() => {
     const lum = rgb => {
       const c = rgb.match(/[\d.]+/g).slice(0, 3).map(Number).map(v => v / 255).map(v => v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
       return c[0] * 0.2126 + c[1] * 0.7152 + c[2] * 0.0722;
     };
     const ratio = (fg, bg) => { const a = lum(fg), b = lum(bg); return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05); };
-    return [".nav-badge", ".resp-status-pill--active", ".resp-badge--keen"].map(sel => {
+    const pauseBtn = [...document.querySelectorAll("button.secondary")].find(el => el.textContent.trim() === "Pause all checks");
+    const items = [".nav-badge", ".resp-status-pill--active", ".resp-badge--keen"].map(sel => {
       const node = document.querySelector(sel);
       if (!node) return null;
       const st = getComputedStyle(node);
       return {sel, ratio: ratio(st.color, st.backgroundColor)};
     }).filter(Boolean);
+    if (pauseBtn) {
+      const st = getComputedStyle(pauseBtn);
+      items.push({sel: "button.secondary:hover", ratio: ratio(st.color, st.backgroundColor)});
+    }
+    return items;
   });
+  await page.mouse.move(0, 0);
   for (const item of paperClayContrast) {
     assert.ok(item.ratio >= 4.5, `Paper+Clay ${item.sel} contrast ${item.ratio} must be >= 4.5`);
   }
@@ -471,6 +480,8 @@ try {
   for (const [code, needle] of [
     ["followup_capacity_reached", /maximum active commitments \(10\)/],
     ["followup_changed", /changed before your update saved/],
+    ["followup_already_started", /Follow-up already started/],
+    ["followup_requires_current_confirmation", /earlier conversation scope/],
     ["commitment_already_decided", /decision was already recorded/],
     ["responsibility_paused", /Checks are paused\./],
     ["invalid_public_research_question", /5 to 300 characters/],
