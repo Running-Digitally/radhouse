@@ -284,7 +284,6 @@
       try {
         await this.request(path, body);
         if (this.cleared || this.mutationToken !== token) return;
-        this.mutationToken = null;
         if (myEpoch !== this.epoch) {
           const visible = !document.getElementById("responsibilities-page")?.hidden;
           if (visible) void this.load(typeof location !== "undefined" ? location.hash : "");
@@ -295,7 +294,6 @@
         await this.load();
       } catch (error) {
         if (this.cleared || this.mutationToken !== token) return;
-        this.mutationToken = null;
         if (error?.status === 401) { this.onAuthRequired?.(); return; }
         if (myEpoch !== this.epoch) return;
         const errorCode = typeof error?.message === "string" ? error.message : "";

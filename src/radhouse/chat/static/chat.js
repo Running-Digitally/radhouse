@@ -417,7 +417,10 @@ async function openMessage(requestId, push=true) {
   } catch (error) { if (session===readingSession && workspaceEpoch===pageEpoch && currentPage==="/") { tell(error.message,refreshHistory); } }
 }
 window.addEventListener("popstate",()=>{
-  if (!session) return;
+  if (!session) {
+    currentPage=workspacePages.has(location.pathname) ? location.pathname : "/";
+    return;
+  }
   if (location.pathname===currentPage && currentPage==="/responsibilities") {
     responsibilities?.focusHash(location.hash);
     return;

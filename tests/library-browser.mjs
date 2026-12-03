@@ -51,7 +51,7 @@ const binaryServer = createServer((request, response) => {
 });
 await new Promise((resolve, reject) => { binaryServer.once("error", reject); binaryServer.listen(0, "127.0.0.1", resolve); });
 const origin = `http://127.0.0.1:${binaryServer.address().port}`;
-const browser = await chromium.launch({headless: true});
+const browser = await chromium.launch({headless: true, ...(process.env.RADHOUSE_CHROMIUM_EXECUTABLE_PATH ? {executablePath: process.env.RADHOUSE_CHROMIUM_EXECUTABLE_PATH} : {})});
 const context = await browser.newContext({viewport: {width: 1280, height: 900}});
 const page = await context.newPage(), errors = [];
 await cover(page); page.on("pageerror", error => errors.push(error.message));

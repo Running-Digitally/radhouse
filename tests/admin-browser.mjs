@@ -23,7 +23,7 @@ const infrastructure = {checked_at: "2026-10-07T18:30:00Z", versions: {release_c
     {id: "assistant", state: "unavailable", detail: "Assistant connection could not be checked."},
     {id: "documents", state: "unverified", detail: "<script>window.adminInjected=true</script>", version: "6.19.0"},
     {id: "storage", state: "healthy", detail: "Conversation and original files are readable.", schema_version: 3, database_bytes: 32768, free_bytes: 53687091200}]};
-const browser = await chromium.launch({headless: true});
+const browser = await chromium.launch({headless: true, ...(process.env.RADHOUSE_CHROMIUM_EXECUTABLE_PATH ? {executablePath: process.env.RADHOUSE_CHROMIUM_EXECUTABLE_PATH} : {})});
 const context = await browser.newContext({viewport: {width: 1200, height: 950}});
 const page = await context.newPage(), errors = [];
 await cover(page);

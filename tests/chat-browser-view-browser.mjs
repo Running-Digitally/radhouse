@@ -5,7 +5,7 @@ import {pathToFileURL} from "node:url";
 const moduleUrl=process.env.RADHOUSE_PLAYWRIGHT_MODULE ? pathToFileURL(process.env.RADHOUSE_PLAYWRIGHT_MODULE).href : new URL("../web/node_modules/@playwright/test/index.mjs",import.meta.url).href;
 const {chromium,expect:baseExpect}=await import(moduleUrl);
 const expect=baseExpect.configure({timeout:10000});
-const browser=await chromium.launch({headless:true});
+const browser=await chromium.launch({headless:true,...(process.env.RADHOUSE_CHROMIUM_EXECUTABLE_PATH?{executablePath:process.env.RADHOUSE_CHROMIUM_EXECUTABLE_PATH}:{})});
 const origin="http://127.0.0.1:61483", staticRoot=new URL("../src/radhouse/chat/static/",import.meta.url);
 let jpeg=null, frameCalls=0, statusCalls=0, active=true, enabled=true, browserState="live";
 let run="run-1", generation="generation-1", holdStatus=false, releaseStatus;
