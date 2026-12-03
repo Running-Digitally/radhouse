@@ -235,14 +235,14 @@ def publish(db, results, snapshot, mandate, source_hash, now):
                    (now, source_hash, now + DAY, identifier))
         research.record(db, identifier, snapshot)
         if result['action'] == 'quiet':
-            db.execute('UPDATE followups SET latest_notice_id=NULL WHERE id=?', (identifier,))
             continue
-        note = {**result, 'created_at': now}
+        note = {**result, 'created_at': now, 'revision': original['revision']}
         if 'citations' in result:
             note['citations'] = research_contract.citations(result, research.evidence(snapshot, identifier))
         db.execute('UPDATE followups SET latest_note=? WHERE id=?', (canonical(note), identifier))
         ready = True
         if not _attention_warranted(result, original, snapshot):
+            db.execute('UPDATE followups SET latest_notice_id=NULL WHERE id=?', (identifier,))
             continue
         event = str(uuid4())
         db.execute('INSERT INTO followup_notices VALUES(?,?,?,?,?,?)',
@@ -277,12 +277,16 @@ def present(db, identifier):
               'snoozed_until', 'last_review_at', 'progress', 'attention_at')}
     latest_note = json.loads(row['latest_note']) if row['latest_note'] else None
     value['latest_note'] = latest_note
+    completion_current = (
+        latest_note.get('revision') == row['revision']
+        if latest_note and 'revision' in latest_note
+        else bool(latest_note and row['last_review_at'] is not None and latest_note.get('created_at') == row['last_review_at'])
+    )
     value['needs_attention'] = bool(row['latest_notice_id']) or bool(
         row['state'] == 'active'
         and latest_note
         and latest_note.get('action') == 'completion_check'
-        and row['last_review_at'] is not None
-        and latest_note.get('created_at') == row['last_review_at']
+        and completion_current
         and bool(row['last_input_hash'])
     )
     value['research'] = research.present(row)

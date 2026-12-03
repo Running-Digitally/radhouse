@@ -15,8 +15,19 @@ await test('connected web chat searches, quotes and sends the exact OpenAI selec
     await page.goto(fixture.origin);await expect(page.locator('#inference-summary')).toBeHidden();
     await expect(page.locator('[data-request-id="fixture-0"] time')).toHaveAttribute('datetime','2026-11-02T15:00:00.000Z');
     await page.keyboard.press('Control+f');await expect(page.locator('#conversation-finder')).toBeHidden();
-    await page.keyboard.press('Control+k');await expect(page.locator('#conversation-finder')).toBeVisible();
+    const shortcut=process.platform==='darwin'?'Meta+k':'Control+k';
+    if(process.platform==='darwin'){
+      await expect(page.locator('#message')).toBeFocused();
+      await page.keyboard.press('Control+k');await expect(page.locator('#conversation-finder')).toBeHidden();
+    }
+    await page.keyboard.press(shortcut);await expect(page.locator('#conversation-finder')).toBeVisible();
     await expect(page.getByLabel('Search loaded messages')).toBeFocused();
+    await page.keyboard.press(shortcut);await expect(page.locator('#conversation-finder')).toBeHidden();
+    await expect(page.getByRole('button',{name:'Find in conversation'})).toBeFocused();
+    await page.evaluate(()=>{document.querySelector('main').inert=true;});
+    await page.keyboard.press(shortcut);await expect(page.locator('#conversation-finder')).toBeHidden();
+    await page.evaluate(()=>{document.querySelector('main').inert=false;});
+    await page.keyboard.press(shortcut);await expect(page.locator('#conversation-finder')).toBeVisible();
     await page.getByLabel('Search loaded messages').press('Escape');await expect(page.locator('#conversation-finder')).toBeHidden();
     await expect(page.getByRole('button',{name:'Find in conversation'})).toBeFocused();
     await page.getByRole('button',{name:'Find in conversation'}).click();

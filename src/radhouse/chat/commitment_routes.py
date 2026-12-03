@@ -64,16 +64,6 @@ def install_responsibility_page(app, auth, service):
             service.authorize(auth.session(request))
             return FileResponse(Path(__file__).parent / "static/index.html")
 
-    if "/responsibilities.js" not in existing:
-        @app.get("/responsibilities.js")
-        def javascript():
-            return FileResponse(Path(__file__).parent / "static/responsibilities.js", media_type="application/javascript")
-
-    if "/responsibilities.css" not in existing:
-        @app.get("/responsibilities.css")
-        def stylesheet():
-            return FileResponse(Path(__file__).parent / "static/responsibilities.css", media_type="text/css")
-
 
 def install_commitment_review(app, auth, service, review, worker_bearer):
     if not re.fullmatch(r"[A-Za-z0-9_-]{43,128}", worker_bearer):

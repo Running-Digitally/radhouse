@@ -462,8 +462,16 @@ def test_session_features_and_single_responsibilities_route_on_chat_app(tmp_path
     install_commitment_review(app, auth, service, review, "w" * 43)
     route_paths = [getattr(route, "path", None) for route in app.routes]
     assert route_paths.count("/responsibilities") == 1
+    assert "/responsibilities.js" not in route_paths
+    assert "/responsibilities.css" not in route_paths
     try:
         with TestClient(app, base_url="http://127.0.0.1") as client:
+            unauth_page = client.get("/responsibilities")
+            assert unauth_page.status_code == 200
+            assert "<title>Radhouse</title>" in unauth_page.text
+            assert client.get("/chat/responsibilities/commitments").status_code == 401
+            assert client.get("/responsibilities.js").status_code == 404
+            assert client.get("/responsibilities.css").status_code == 404
             client.cookies.set(auth.cookie_name, "synthetic-cookie")
             session = client.get("/auth/session")
             assert session.status_code == 200
@@ -472,5 +480,35 @@ def test_session_features_and_single_responsibilities_route_on_chat_app(tmp_path
             assert page.status_code == 200
             assert 'id="responsibilities-link"' in page.text
             assert client.get("/chat/responsibilities/commitments").status_code == 200
+    finally:
+        hermes.client.close()
+
+
+def test_disabled_commitment_review_config_leaves_spa_shell_and_no_legacy_routes(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from radhouse.chat.app import create_app
+    from radhouse.chat.commitment_routes import configure_commitment_review
+    from radhouse.chat.service import ChatService
+    from tests.test_minimal_chat import SyntheticAuth, SyntheticHermes
+
+    monkeypatch.delenv("RADHOUSE_COMMITMENT_REVIEW_CONFIG", raising=False)
+    auth, hermes = SyntheticAuth(), SyntheticHermes()
+    store = ChatStore(tmp_path / "chat.sqlite3")
+    service = ChatService(store, hermes.client, owner_id="alice", clock=lambda: 1000)
+    app = create_app(auth, service)
+    assert configure_commitment_review(app, auth, service) is None
+    route_paths = [getattr(route, "path", None) for route in app.routes]
+    assert route_paths.count("/responsibilities") == 1
+    assert "/responsibilities.js" not in route_paths
+    assert "/responsibilities.css" not in route_paths
+    try:
+        with TestClient(app, base_url="http://127.0.0.1") as client:
+            assert client.get("/responsibilities").status_code == 200
+            assert client.get("/responsibilities.js").status_code == 404
+            client.cookies.set(auth.cookie_name, "synthetic-cookie")
+            session = client.get("/auth/session")
+            assert session.status_code == 200
+            assert session.json()["features"]["responsibilities"] is False
+            assert client.get("/chat/responsibilities/commitments").status_code == 404
     finally:
         hermes.client.close()

@@ -15,7 +15,8 @@
     followup_changed: "This commitment changed before your update saved. Showing the latest state.",
     commitment_already_decided: "A decision was already recorded for this commitment. Showing the latest state.",
     responsibility_paused: "Checks are paused. Resume checks before updating progress, snoozing, or starting public research.",
-    invalid_public_research_question: "Enter a public research question (1 to 300 characters) without private URLs or control characters.",
+    invalid_public_research_question: "Enter a public research question (5 to 300 characters) without control characters.",
+    invalid_followup_action: "Enter a progress note (1 to 2,000 characters) or refresh before trying again.",
     assistant_maintenance: "Responsibilities are temporarily unavailable during assistant maintenance. Please try again shortly.",
     responsibility_authority_revoked: "Follow-up permission is paused or revoked.",
     network_error: "Network error while contacting Radhouse. Check your connection and try again.",
@@ -30,7 +31,7 @@
     "revoked",
     "review_evidence_too_large",
   ]);
-  const ARCHIVED_FOLLOWUP_STATES = new Set(["completed", "stopped"]);
+  const ARCHIVED_FOLLOWUP_STATES = new Set(["completed", "stopped", "scope_changed"]);
 
   function el(tag, text, className) {
     const node = document.createElement(tag);
@@ -131,6 +132,8 @@
       this.expandedIds = new Set();
       this.archiveOpen = false;
       this.pendingFocusId = null;
+      this.mutating = false;
+      this.cleared = false;
 
       this.banner = el("p", null, "resp-error-banner");
       this.banner.setAttribute("role", "alert");
@@ -151,6 +154,8 @@
 
     clear() {
       this.cancel();
+      this.cleared = true;
+      this.mutating = false;
       this.data = null;
       this.expandedIds.clear();
       this.archiveOpen = false;
@@ -183,20 +188,19 @@
 
     async load(hash = "") {
       this.cancel();
+      this.cleared = false;
       const myEpoch = ++this.epoch;
       this.controller = new AbortController();
       const signal = this.controller.signal;
-      if (hash && hash.startsWith("#commitment-")) {
-        this.pendingFocusId = hash.slice("#commitment-".length);
-      }
+      this.pendingFocusId = hash && hash.startsWith("#commitment-") ? hash.slice("#commitment-".length) : null;
       try {
         const value = await this.request("/chat/responsibilities/commitments", undefined, false, signal);
-        if (myEpoch !== this.epoch) return;
+        if (myEpoch !== this.epoch || this.cleared) return;
         this.hideError();
         this.applyData(value);
         if (this.pendingFocusId) this.focusCommitment(this.pendingFocusId);
       } catch (error) {
-        if (error?.name === "AbortError" || signal.aborted || myEpoch !== this.epoch) return;
+        if (error?.name === "AbortError" || signal.aborted || myEpoch !== this.epoch || this.cleared) return;
         if (error?.status === 401) { this.onAuthRequired?.(); return; }
         this.showError(error, false);
       } finally {
@@ -206,16 +210,17 @@
 
     async refreshAttention() {
       this.attentionController?.abort();
+      this.cleared = false;
       const myEpoch = ++this.attentionEpoch;
       this.attentionController = new AbortController();
       const signal = this.attentionController.signal;
       try {
         const value = await this.request("/chat/responsibilities/commitments", undefined, false, signal);
-        if (myEpoch !== this.attentionEpoch) return;
+        if (myEpoch !== this.attentionEpoch || this.cleared) return;
         const {attention} = classifySuggestions(value.suggestions);
         this.onAttentionChange?.(attention.length);
       } catch (error) {
-        if (error?.name === "AbortError" || signal.aborted || myEpoch !== this.attentionEpoch) return;
+        if (error?.name === "AbortError" || signal.aborted || myEpoch !== this.attentionEpoch || this.cleared) return;
         if (error?.status === 401) this.onAuthRequired?.();
       } finally {
         if (this.attentionController?.signal === signal) this.attentionController = null;
@@ -224,11 +229,14 @@
 
     focusHash(hash) {
       if (!hash || !hash.startsWith("#commitment-")) return;
-      this.focusCommitment(hash.slice("#commitment-".length));
+      const id = hash.slice("#commitment-".length);
+      this.pendingFocusId = id;
+      if (this.data) this.focusCommitment(id);
     }
 
     focusCommitment(id) {
       if (!id || !this.data) return;
+      this.pendingFocusId = null;
       const {watching, archived} = classifySuggestions(this.data.suggestions);
       const isWatched = watching.some(item => item.id === id);
       const isArchivedItem = archived.some(item => item.id === id);
@@ -245,7 +253,6 @@
         target.tabIndex = -1;
         target.focus({preventScroll: true});
         target.scrollIntoView({block: "start"});
-        this.pendingFocusId = null;
       }
     }
 
@@ -258,26 +265,43 @@
     }
 
     async mutate(path, body, button = null) {
+      if (this.mutating) return;
+      this.mutating = true;
+      this.cleared = false;
       if (button) button.disabled = true;
       const myEpoch = this.epoch;
       try {
         await this.request(path, body);
-        if (myEpoch !== this.epoch) return;
+        if (this.cleared) return;
+        if (myEpoch !== this.epoch) {
+          void this.refreshAttention();
+          return;
+        }
         this.hideError();
         await this.load();
       } catch (error) {
-        if (myEpoch !== this.epoch) return;
+        if (this.cleared) return;
         if (error?.status === 401) { this.onAuthRequired?.(); return; }
+        if (myEpoch !== this.epoch) return;
         const errorCode = typeof error?.message === "string" ? error.message : "";
         this.showError(error, true);
         if (REFRESH_ON_ERROR.has(errorCode)) {
+          this.controller?.abort();
+          const controller = new AbortController();
+          this.controller = controller;
           try {
-            const refreshed = await this.request("/chat/responsibilities/commitments");
-            if (myEpoch === this.epoch) this.applyData(refreshed);
+            const refreshed = await this.request("/chat/responsibilities/commitments", undefined, false, controller.signal);
+            if (myEpoch === this.epoch && !controller.signal.aborted && !this.cleared) {
+              this.applyData(refreshed);
+            }
           } catch { /* Keep the conflict alert visible even if the refresh fails. */ }
-        } else if (button) {
-          button.disabled = false;
+          finally {
+            if (this.controller === controller) this.controller = null;
+          }
         }
+      } finally {
+        this.mutating = false;
+        if (button && button.isConnected) button.disabled = false;
       }
     }
 
@@ -443,7 +467,7 @@
       return box;
     }
 
-    renderFollowupBody(item, showMenu = true) {
+    renderFollowupBody(item) {
       const followup = item.followup;
       const frag = document.createDocumentFragment();
       if (!followup) return frag;
@@ -494,27 +518,19 @@
         controls.append(this.actionButton("Resume", postPath, {action: "resume", revision: rev}, {tier: "secondary", disabled: !activeConsent}));
       }
 
-      if (showMenu) {
-        const menu = document.createElement("details");
-        menu.className = "resp-menu";
-        menu.append(el("summary", "More actions", "secondary resp-menu-summary"));
-        const list = el("div", null, "resp-menu-list");
-        list.append(
-          this.actionButton("Snooze 1 day", postPath, {action: "snooze", revision: rev, days: 1}, {tier: "rh-ghost", disabled: !activeConsent}),
-          this.actionButton("Snooze 3 days", postPath, {action: "snooze", revision: rev, days: 3}, {tier: "rh-ghost", disabled: !activeConsent}),
-          this.actionButton("Snooze 1 week", postPath, {action: "snooze", revision: rev, days: 7}, {tier: "rh-ghost", disabled: !activeConsent}),
-          this.actionButton("Mark complete", postPath, {action: "complete", revision: rev}, {tier: "rh-ghost", disabled: false}),
-          this.actionButton("Stop following up", postPath, {action: "stop", revision: rev}, {tier: "rh-ghost", disabled: false})
-        );
-        menu.append(list);
-        controls.append(menu);
-      } else {
-        controls.append(
-          this.actionButton("Snooze 1 day", postPath, {action: "snooze", revision: rev, days: 1}, {tier: "secondary", disabled: !activeConsent}),
-          this.actionButton("Mark complete", postPath, {action: "complete", revision: rev}, {tier: "rh-ghost", disabled: false}),
-          this.actionButton("Stop following up", postPath, {action: "stop", revision: rev}, {tier: "rh-ghost", disabled: false})
-        );
-      }
+      const menu = document.createElement("details");
+      menu.className = "resp-menu";
+      menu.append(el("summary", "More actions", "secondary resp-menu-summary"));
+      const list = el("div", null, "resp-menu-list");
+      list.append(
+        this.actionButton("Snooze 1 day", postPath, {action: "snooze", revision: rev, days: 1}, {tier: "rh-ghost", disabled: !activeConsent}),
+        this.actionButton("Snooze 3 days", postPath, {action: "snooze", revision: rev, days: 3}, {tier: "rh-ghost", disabled: !activeConsent}),
+        this.actionButton("Snooze 1 week", postPath, {action: "snooze", revision: rev, days: 7}, {tier: "rh-ghost", disabled: !activeConsent}),
+        this.actionButton("Mark complete", postPath, {action: "complete", revision: rev}, {tier: "rh-ghost", disabled: false}),
+        this.actionButton("Stop following up", postPath, {action: "stop", revision: rev}, {tier: "rh-ghost", disabled: false})
+      );
+      menu.append(list);
+      controls.append(menu);
       frag.append(label, progress, controls);
       return frag;
     }
@@ -527,7 +543,6 @@
       let badgeLabel = "Needs attention";
       if (item.state === "suggested") badgeLabel = "For confirmation";
       else if (item.state === "confirmed" && !item.followup) badgeLabel = "Saved only";
-      else if (item.followup?.state === "scope_changed") badgeLabel = "Scope changed";
       else if (item.followup?.latest_note?.action === "completion_check") badgeLabel = "Completion check";
 
       const head = el("div", null, "resp-card-head");
@@ -554,15 +569,11 @@
         card.append(el("p", "Saved only. Ongoing follow-up has not started.", "resp-muted"));
         const actions = el("div", null, "resp-actions");
         actions.append(
-          this.actionButton("Start follow-up", postPath, {decision: "confirmed_followup"}, {tier: "primary", disabled: !activeConsent}),
-          this.actionButton("Not a commitment", postPath, {decision: "dismissed"}, {tier: "secondary", disabled: false})
+          this.actionButton("Start follow-up", postPath, {decision: "confirmed_followup"}, {tier: "primary", disabled: !activeConsent})
         );
         card.append(actions);
       } else if (item.followup) {
-        if (item.followup.state === "scope_changed") {
-          card.append(el("p", "Review boundaries changed while following up. You can save an update, resume, mark complete, or stop.", "resp-muted"));
-        }
-        card.append(this.renderFollowupBody(item, true));
+        card.append(this.renderFollowupBody(item));
       }
       return card;
     }
@@ -604,7 +615,7 @@
       if (item.quote) detail.append(el("blockquote", item.quote, "resp-quote"));
       if (item.reason) detail.append(el("p", item.reason));
       if (item.preparation && !followup.latest_note) detail.append(el("h4", "A possible next step"), el("p", item.preparation));
-      detail.append(this.renderSourceLink(item), this.renderFollowupBody(item, true));
+      detail.append(this.renderSourceLink(item), this.renderFollowupBody(item));
 
       toggle.addEventListener("click", () => {
         const nextExpanded = !this.expandedIds.has(item.id);
@@ -625,9 +636,13 @@
       let label = "Stopped";
       if (item.state === "dismissed") label = "Not a commitment";
       else if (item.followup?.state === "completed") label = "Completed";
+      else if (item.followup?.state === "scope_changed") label = "Scope changed";
 
       card.append(el("span", label, "resp-badge"), el("h3", item.title));
       if (item.quote) card.append(el("blockquote", item.quote, "resp-quote"));
+      if (item.followup?.state === "scope_changed") {
+        card.append(el("p", "Follow-up ended because the conversation or review scope changed.", "resp-muted"));
+      }
       if (item.followup?.research?.enabled) {
         card.append(el("p", "Research is inactive because this follow-up has ended.", "resp-muted"));
       }

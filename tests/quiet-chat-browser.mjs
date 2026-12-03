@@ -77,6 +77,13 @@ try{
   for(const surface of ["paper","night"]){
     await page.evaluate(value=>{document.documentElement.dataset.rhSurface=value;},surface);
     await page.waitForTimeout(250);
+    if(surface==="night"){
+      await page.locator("#message-options-toggle").click();
+      await page.waitForTimeout(250);
+      const summaryBg=await page.locator("#message-options-toggle").evaluate(node=>getComputedStyle(node).backgroundColor);
+      assert.notEqual(summaryBg,"rgba(0, 0, 0, 0)","Night open #message-options > summary must keep visible highlight");
+      await page.locator("#message-options-toggle").press("Escape");
+    }
     const resting=await page.evaluate(()=>{
       const lum=rgb=>{const c=rgb.match(/[\d.]+/g).slice(0,3).map(Number).map(v=>v/255).map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4);return c[0]*.2126+c[1]*.7152+c[2]*.0722;};
       const ratio=(fg,bg)=>{const a=lum(fg),b=lum(bg);return (Math.max(a,b)+.05)/(Math.min(a,b)+.05);};

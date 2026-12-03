@@ -25,6 +25,8 @@ PYTHON_TESTS = (
     "tests/test_chat_agent_profile.py", "tests/test_chat_library.py",
     "tests/test_chat_browser.py", "tests/test_owner_terminal.py",
     "tests/test_chat_about_you.py", "tests/test_chat_inference.py",
+    "tests/test_commitment_review.py", "tests/test_commitment_followup.py",
+    "tests/test_commitment_research.py", "tests/test_chat_workspace.py",
     "tests/test_repeatable_release.py", "tests/test_public_privacy.py",
     "tests/test_release_candidate.py",
 )

@@ -346,15 +346,24 @@ def test_needs_attention_tracks_notices_completion_checks_and_owner_resets(pilot
     finish(review, 'update')
     assert review.item(identifier)['followup']['needs_attention'] is False
 
-    # Due check-in raises attention; later quiet review clears it.
+    # Due check-in raises attention; routine quiet review (6h later on unrelated chat) keeps both attention and held notice.
     clock[0] += DAY
     finish(review, 'check_in')
     assert review.item(identifier)['followup']['needs_attention'] is True
+    assert any(entry['id'] == identifier and 'event_id' in entry for entry in review.notification_items())
+    clock[0] += DAY / 4 + 1
+    message(chat, clock, 'An unrelated note in the conversation.')
+    claim, snapshot = claim_followup(review)
+    assert review.complete(claim['review_id'], json.dumps(json.loads(output(snapshot, 'quiet')))) == {'status': 'quiet'}
+    assert review.item(identifier)['followup']['needs_attention'] is True
+    assert any(entry['id'] == identifier and 'event_id' in entry for entry in review.notification_items())
+
+    # A non-warranted update overwriting latest_note clears stale latest_notice_id.
     clock[0] += DAY
-    finish(review, 'quiet')
+    finish(review, 'update')
     assert review.item(identifier)['followup']['needs_attention'] is False
 
-    # Fresh cited message producing an update raises attention; Save progress clears it.
+    # Fresh cited message producing an update raises attention; Save progress clears it permanently.
     clock[0] += DAY / 4 + 1
     source = message(chat, clock, 'The organizer moved the review window forward.')
     claim, snapshot = claim_followup(review)
@@ -365,13 +374,17 @@ def test_needs_attention_tracks_notices_completion_checks_and_owner_resets(pilot
     review.followup_action(identifier, {'action': 'progress', 'revision': 1, 'progress': 'Noted the new window.'})
     assert review.item(identifier)['followup']['needs_attention'] is False
 
-    # completion_check raises attention even without a push notice; Snooze/Resume/quiet clear it.
+    # completion_check raises attention, survives routine quiet review, and clears on Snooze/Resume/Complete.
     clock[0] += DAY
     done_source = message(chat, clock, 'I finished and submitted the packet.')
     claim, snapshot = claim_followup(review)
     data = json.loads(output(snapshot, 'completion_check'))
     data['followups'][0].update(source_request_id=done_source, quote='submitted the packet')
     assert review.complete(claim['review_id'], json.dumps(data)) == {'status': 'ready'}
+    assert review.item(identifier)['followup']['needs_attention'] is True
+
+    clock[0] += DAY
+    finish(review, 'quiet')
     assert review.item(identifier)['followup']['needs_attention'] is True
 
     review.followup_action(identifier, {'action': 'snooze', 'revision': 2, 'days': 1})
@@ -381,7 +394,7 @@ def test_needs_attention_tracks_notices_completion_checks_and_owner_resets(pilot
     review.followup_action(identifier, {'action': 'complete', 'revision': 4})
     assert review.item(identifier)['followup']['needs_attention'] is False
 
-    # Verify completion_check on a first review (no prior last_review_at) and quiet reset, plus stop reset.
+    # Verify completion_check on a first review (no prior last_review_at) survives quiet review and clears on stop.
     clock[0] += DAY
     second_source = message(chat, clock, 'I intend to prepare the quarterly report next week.')
     claim = review.claim()
@@ -399,11 +412,8 @@ def test_needs_attention_tracks_notices_completion_checks_and_owner_resets(pilot
     claim, snapshot = claim_followup(review)
     quiet_data = json.loads(output(snapshot, 'quiet'))
     assert review.complete(claim['review_id'], json.dumps(quiet_data)) == {'status': 'quiet'}
-    assert review.item(second_id)['followup']['needs_attention'] is False
+    assert review.item(second_id)['followup']['needs_attention'] is True
 
     # Stopping clears attention.
-    clock[0] += DAY
-    finish(review, 'check_in')
-    assert review.item(second_id)['followup']['needs_attention'] is True
     review.followup_action(second_id, {'action': 'stop', 'revision': 1})
     assert review.item(second_id)['followup']['needs_attention'] is False

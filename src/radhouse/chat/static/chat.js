@@ -403,8 +403,8 @@ function showPage(path, push=false, focus=false) {
 }
 async function openMessage(requestId, push=true) {
   if (!session) return;
-  showPage("/",false);
   if (push && typeof history!=="undefined") { history.pushState(null,"","/?message="+encodeURIComponent(requestId)); }
+  showPage("/",false);
   const readingSession=session, pageEpoch=workspaceEpoch;
   try {
     if (!turnNodes.has(requestId)) {
@@ -417,6 +417,10 @@ async function openMessage(requestId, push=true) {
   } catch (error) { if (session===readingSession && workspaceEpoch===pageEpoch && currentPage==="/") { tell(error.message,refreshHistory); } }
 }
 window.addEventListener("popstate",()=>{
+  if (location.pathname===currentPage && currentPage==="/responsibilities") {
+    if (session) responsibilities?.focusHash(location.hash);
+    return;
+  }
   showPage(location.pathname,false);
   const message=new URLSearchParams(location.search).get("message");
   if (currentPage==="/" && message) { void openMessage(message,false); }
@@ -516,6 +520,7 @@ function showLogin(expired=false) {
       structuredClone({...draft,text:$("message").value,outbox,version:2,revision:draftRevision})); }
   }
   session=null; pendingLookup=null; releasePreviews(); draft=emptyDraft(); outbox=null; turns.clear(); turnNodes.clear(); draftSignature="";
+  document.title="Radhouse";
   managementNavigation();
   busy=false; polling=false; filesLoading=false; openingHistory=false;
   $("messages").replaceChildren(); $("draft-files").replaceChildren(); $("message").value="";

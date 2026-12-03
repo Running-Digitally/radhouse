@@ -20,10 +20,15 @@ window.RadhouseChatExperience = class {
     this.search.addEventListener("input",()=>this.renderResults());
     this.panel.addEventListener("keydown",event=>{if(event.key==="Escape"){event.preventDefault();this.setOpen(false);this.toggle.focus();}});
     document.addEventListener("keydown",event=>{
-      if(this.root.hidden || !this.root.getClientRects().length)return;
+      if(this.root.hidden || !this.root.getClientRects().length || this.root.closest("[inert]"))return;
+      if(document.activeElement?.closest?.("#browser-page"))return;
+      const apple=/(Mac|iPhone|iPad|iPod)/i.test(navigator.platform || navigator.userAgent);
+      if(apple && event.ctrlKey && !event.metaKey && event.target?.closest?.("input,textarea,[contenteditable]"))return;
       if((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase()==="k"){
         event.preventDefault();
-        this.setOpen(this.panel.hidden);
+        const opening=this.panel.hidden;
+        this.setOpen(opening);
+        if(!opening)this.toggle.focus();
       }
     });
   }

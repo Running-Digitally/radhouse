@@ -13,6 +13,7 @@ const root = new URL("../src/radhouse/chat/static/", import.meta.url);
 const origin = "http://127.0.0.1:61522";
 const suggestedId = "58e8f3dd-cd82-48a4-9df9-63c3a15b310f";
 const legacyId = "69e8f3dd-cd82-48a4-9df9-63c3a15b3200";
+const scopeChangedId = "79e8f3dd-cd82-48a4-9df9-63c3a15b3300";
 const sourceRequestId = "req-source-1";
 const now = () => Math.floor(Date.now() / 1000);
 
@@ -54,15 +55,36 @@ const state = {
       preparation: "Review the draft and prepare a short checklist. <script>window.untrusted=true</script>",
       followup: null,
     },
+    {
+      id: scopeChangedId,
+      source_request_id: sourceRequestId,
+      state: "confirmed",
+      title: "Old conversation scope check",
+      quote: "Check weekly budget on old branch.",
+      reason: "Confirmed under previous conversation boundaries.",
+      preparation: "Previous notes.",
+      followup: {
+        state: "scope_changed",
+        revision: 2,
+        progress: "",
+        started_at: now() - 7200,
+        next_review_at: now() + 86400,
+        snoozed_until: 0,
+        last_review_at: null,
+        latest_note: null,
+        needs_attention: false,
+        research: {enabled: false, question: "", coverage: null},
+      },
+    },
   ],
 };
 
 const catalog = JSON.parse(await fs.readFile(new URL("agent-profile/catalog.json", root), "utf8"));
 const mutations = [];
 const errors = [];
+let authenticated = true;
 let getCommitmentsCount = 0;
 let forcedError = null;
-let forcedDelayMs = 0;
 
 const browser = await chromium.launch({
   headless: true,
@@ -78,12 +100,17 @@ try {
     const json = (value, status = 200) => route.fulfill({status, contentType: "application/json", body: JSON.stringify(value)});
 
     if (pathname === "/auth/session") {
+      if (!authenticated) return json({error: "authentication_required"}, 401);
       return json({
         username: "alice",
         csrf_token: "synthetic-csrf",
         management: {read: true, write: true},
         features: {responsibilities: true, browser: false, browser_control: false, terminal: false, inference: false, documents: false},
       });
+    }
+    if (pathname === "/auth/logout") {
+      authenticated = false;
+      return route.fulfill({status: 204});
     }
     if (pathname === "/chat/agent-profile") {
       if (request.method() === "POST") Object.assign(profile, request.postDataJSON());
@@ -117,7 +144,6 @@ try {
     if (pathname === "/chat/responsibilities/commitments") {
       if (request.method() === "GET") {
         getCommitmentsCount++;
-        if (forcedDelayMs) await new Promise(resolve => setTimeout(resolve, forcedDelayMs));
         return json(state);
       }
       if (request.method() === "POST") {
@@ -140,6 +166,7 @@ try {
       const body = request.postDataJSON();
       mutations.push(body);
       if (body.decision === "confirmed_followup") {
+        if (item.state !== "suggested" && item.state !== "confirmed") return json({error: "commitment_already_decided"}, 409);
         item.state = "confirmed";
         item.followup = {
           state: "active",
@@ -147,18 +174,23 @@ try {
           progress: "",
           started_at: now(),
           next_review_at: now() + 86400,
-          snoozed_until: null,
+          snoozed_until: 0,
           last_review_at: null,
           latest_note: null,
           needs_attention: false,
           research: {enabled: false, question: "", coverage: null},
         };
+        return json({status: "confirmed"});
       } else if (body.decision) {
+        if (item.state !== "suggested" && item.state !== body.decision) return json({error: "commitment_already_decided"}, 409);
         item.state = body.decision;
+        return json({status: body.decision});
       } else if (body.action) {
-        expect(body.revision).toBe(item.followup.revision);
-        item.followup.revision++;
+        if (!item.followup || !["active", "snoozed"].includes(item.followup.state) || body.revision !== item.followup.revision) {
+          return json({error: "followup_changed"}, 409);
+        }
         if (body.action === "progress") {
+          if (typeof body.progress !== "string" || !body.progress.trim()) return json({error: "invalid_followup_action"}, 422);
           item.followup.progress = body.progress;
           item.followup.needs_attention = false;
         } else if (body.action === "snooze") {
@@ -167,7 +199,7 @@ try {
           item.followup.needs_attention = false;
         } else if (body.action === "resume") {
           item.followup.state = "active";
-          item.followup.snoozed_until = null;
+          item.followup.snoozed_until = 0;
         } else if (body.action === "complete") {
           item.followup.state = "completed";
           item.followup.needs_attention = false;
@@ -175,14 +207,19 @@ try {
           item.followup.state = "stopped";
           item.followup.needs_attention = false;
         } else if (body.action === "research") {
+          if (body.question !== "" && body.question.trim().length < 5) {
+            return json({error: "invalid_public_research_question"}, 422);
+          }
           item.followup.research = {
             enabled: Boolean(body.question),
             question: body.question,
             coverage: body.question ? item.followup.research?.coverage || null : null,
           };
         }
+        item.followup.revision++;
+        return json({followup: item.followup});
       }
-      return json({status: "saved", item});
+      return json({error: "invalid_request"}, 422);
     }
 
     if (pathname === "/workspace-assets/agent-profile/catalog.json") return json(catalog);
@@ -216,8 +253,9 @@ try {
     }
   });
 
-  // 1. Open Chat (/) -> single fetch for nav badge, zero polling interval
+  // 1. Open Chat (/) -> initial HTML <title>, single fetch for nav badge, zero polling interval
   await page.goto(origin + "/");
+  assert.equal(await page.title(), "Radhouse", "index.html must include a default <title>Radhouse</title>");
   await expect(page.locator("#chat-view")).toBeVisible();
   await page.evaluate(() => { window.sameDocument = true; });
   await expect.poll(() => getCommitmentsCount).toBe(1);
@@ -262,29 +300,67 @@ try {
   await expect(respNavLink.locator(".nav-badge")).toHaveCount(0);
   assert.deepEqual(mutations[0], {decision: "confirmed_followup"});
 
-  // 4. Expand Watching quietly row, save progress (keeps row expanded), snooze + resume via menu
+  // 3b. Verify scope_changed stays in Completed & stopped archive (never trapping badge) and legacy save-only has no Not a commitment
+  const initialArchive = page.locator("#responsibilities-archive");
+  await initialArchive.locator("summary").click();
+  await expect(page.locator("#commitment-" + scopeChangedId)).toContainText("Scope changed");
+  await expect(page.locator("#commitment-" + scopeChangedId)).toContainText(/conversation or review scope changed/);
+  await initialArchive.locator("summary").click();
+
+  state.suggestions.push({
+    id: legacyId,
+    source_request_id: sourceRequestId,
+    state: "confirmed",
+    title: "Legacy saved commitment",
+    quote: "Previously saved item without ongoing follow-up.",
+    reason: "Confirmed before follow-up existed.",
+    preparation: "Optional step.",
+    followup: null,
+  });
+  await page.reload();
+  const legacyCard = page.locator("#commitment-" + legacyId);
+  await expect(legacyCard).toBeVisible();
+  await expect(legacyCard.getByRole("button", {name: "Start follow-up", exact: true})).toBeVisible();
+  await expect(legacyCard.getByRole("button", {name: "Not a commitment", exact: true})).toHaveCount(0);
+  await legacyCard.getByRole("button", {name: "Start follow-up", exact: true}).click();
+  await expect(page.getByRole("heading", {name: "Needs your attention", exact: true})).toHaveCount(0);
+
+  // 4. Expand Watching quietly row, validate empty progress error, save progress (keeps row expanded), snooze + resume via menu
   const rowToggle = page.locator("#commitment-" + suggestedId + " .resp-row-toggle");
   await expect(rowToggle).toHaveAttribute("aria-expanded", "false");
   await rowToggle.click();
   await expect(rowToggle).toHaveAttribute("aria-expanded", "true");
 
-  await page.getByLabel("Progress or a correction").fill("The opening paragraph is finished.");
-  await page.getByRole("button", {name: "Save progress", exact: true}).click();
-  await expect(page.getByLabel("Progress or a correction")).toHaveValue("The opening paragraph is finished.");
+  const progressBox = page.locator("#progress-" + suggestedId);
+  const saveProgressBtn = page.locator("#commitment-" + suggestedId).getByRole("button", {name: "Save progress", exact: true});
+  await progressBox.fill("   ");
+  await saveProgressBtn.click();
+  await expect(page.locator(".resp-error-banner")).toContainText(/Enter a progress note \(1 to 2,000 characters\)/);
+
+  await progressBox.fill("The opening paragraph is finished.");
+  await saveProgressBtn.click();
+  await expect(progressBox).toHaveValue("The opening paragraph is finished.");
   await expect(rowToggle).toHaveAttribute("aria-expanded", "true");
-  assert.deepEqual(mutations[1], {action: "progress", revision: 1, progress: "The opening paragraph is finished."});
+  assert.deepEqual(mutations.at(-1), {action: "progress", revision: 1, progress: "The opening paragraph is finished."});
 
   await page.locator("#commitment-" + suggestedId + " .resp-menu-summary").click();
-  await page.getByRole("button", {name: "Snooze 1 day", exact: true}).click();
-  await expect(page.getByRole("button", {name: "Resume", exact: true})).toBeVisible();
-  await page.getByRole("button", {name: "Resume", exact: true}).click();
-  await expect(page.getByRole("button", {name: "Resume", exact: true})).toHaveCount(0);
+  await page.locator("#commitment-" + suggestedId).getByRole("button", {name: "Snooze 1 day", exact: true}).click();
+  const resumeBtn = page.locator("#commitment-" + suggestedId).getByRole("button", {name: "Resume", exact: true});
+  await expect(resumeBtn).toBeVisible();
+  await resumeBtn.click();
+  await expect(resumeBtn).toHaveCount(0);
 
-  // 5. Keenable disclosure inline BEFORE enabling + public badge & https-only citations
-  await expect(page.getByText(/Only this question is sent to Keenable for search\./)).toBeVisible();
-  await page.getByLabel("Public research question").fill("What makes a clear technical draft?");
-  await page.getByRole("button", {name: "Start public research", exact: true}).click();
-  await expect(page.getByRole("button", {name: "Stop public research", exact: true})).toBeVisible();
+  // 5. Keenable disclosure inline BEFORE enabling + validate <5 char question + public badge & https-only citations
+  await expect(page.locator("#commitment-" + suggestedId).getByText(/Only this question is sent to Keenable for search\./)).toBeVisible();
+  const researchBox = page.locator("#research-" + suggestedId);
+  const startResearchBtn = page.locator("#commitment-" + suggestedId).getByRole("button", {name: "Start public research", exact: true});
+  await researchBox.fill("hi");
+  await startResearchBtn.click();
+  await expect(page.locator(".resp-error-banner")).toContainText(/5 to 300 characters/);
+
+  await researchBox.fill("What makes a clear technical draft?");
+  await startResearchBtn.click();
+  await expect(page.locator("#commitment-" + suggestedId).getByRole("button", {name: "Stop public research", exact: true})).toBeVisible();
   await expect(rowToggle).toContainText("Public web (Keenable)");
   await expect(rowToggle).toContainText("Search does not cover the whole web.");
 
@@ -341,8 +417,28 @@ try {
   });
   assert.ok(nightContrast.heading >= 4.5, `Night card heading contrast ${nightContrast.heading} must be >= 4.5`);
   assert.ok(nightContrast.primary >= 4.5, `Night primary button contrast ${nightContrast.primary} must be >= 4.5`);
-  await page.evaluate(() => { document.documentElement.dataset.rhSurface = "paper"; });
+  await page.evaluate(() => {
+    document.documentElement.dataset.rhSurface = "paper";
+    document.documentElement.dataset.rhAccent = "clay";
+  });
   await page.waitForTimeout(250);
+  const paperClayContrast = await page.evaluate(() => {
+    const lum = rgb => {
+      const c = rgb.match(/[\d.]+/g).slice(0, 3).map(Number).map(v => v / 255).map(v => v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+      return c[0] * 0.2126 + c[1] * 0.7152 + c[2] * 0.0722;
+    };
+    const ratio = (fg, bg) => { const a = lum(fg), b = lum(bg); return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05); };
+    return [".nav-badge", ".resp-status-pill--active", ".resp-badge--keen"].map(sel => {
+      const node = document.querySelector(sel);
+      if (!node) return null;
+      const st = getComputedStyle(node);
+      return {sel, ratio: ratio(st.color, st.backgroundColor)};
+    }).filter(Boolean);
+  });
+  for (const item of paperClayContrast) {
+    assert.ok(item.ratio >= 4.5, `Paper+Clay ${item.sel} contrast ${item.ratio} must be >= 4.5`);
+  }
+  await page.evaluate(() => { document.documentElement.dataset.rhAccent = "fern"; });
 
   // 7. Pause checks -> inline consent card + paused button matrix (revocations enabled!)
   await page.setViewportSize({width: 1280, height: 900});
@@ -350,23 +446,24 @@ try {
   await expect(page.getByRole("button", {name: "Resume checks", exact: true})).toBeVisible();
   await expect(page.getByText(/Recent text in this conversation, up to seven days\./)).toBeVisible();
 
-  await expect(page.getByRole("button", {name: "Save progress", exact: true})).toBeDisabled();
-  await expect(page.getByRole("button", {name: "Update public question", exact: true})).toBeDisabled();
-  await page.locator("#commitment-" + suggestedId + " .resp-menu-summary").click();
-  await expect(page.getByRole("button", {name: "Snooze 1 day", exact: true})).toBeDisabled();
-  await expect(page.getByRole("button", {name: "Mark complete", exact: true})).toBeEnabled();
-  await expect(page.getByRole("button", {name: "Stop following up", exact: true})).toBeEnabled();
-  await expect(page.getByRole("button", {name: "Stop public research", exact: true})).toBeEnabled();
+  const card = page.locator("#commitment-" + suggestedId);
+  await expect(card.getByRole("button", {name: "Save progress", exact: true})).toBeDisabled();
+  await expect(card.getByRole("button", {name: "Update public question", exact: true})).toBeDisabled();
+  await card.locator(".resp-menu-summary").click();
+  await expect(card.getByRole("button", {name: "Snooze 1 day", exact: true})).toBeDisabled();
+  await expect(card.getByRole("button", {name: "Mark complete", exact: true})).toBeEnabled();
+  await expect(card.getByRole("button", {name: "Stop following up", exact: true})).toBeEnabled();
+  await expect(card.getByRole("button", {name: "Stop public research", exact: true})).toBeEnabled();
 
-  await page.getByRole("button", {name: "Stop public research", exact: true}).click();
-  await expect(page.getByRole("button", {name: "Start public research", exact: true})).toBeVisible();
-  await expect(page.getByRole("button", {name: "Start public research", exact: true})).toBeDisabled();
+  await card.getByRole("button", {name: "Stop public research", exact: true}).click();
+  await expect(card.getByRole("button", {name: "Start public research", exact: true})).toBeVisible();
+  await expect(card.getByRole("button", {name: "Start public research", exact: true})).toBeDisabled();
 
   // 8. Test mapped backend error messages
   const ensureMenuOpen = async () => {
-    const completeBtn = page.getByRole("button", {name: "Mark complete", exact: true});
+    const completeBtn = card.getByRole("button", {name: "Mark complete", exact: true});
     if (await completeBtn.isHidden()) {
-      await page.locator("#commitment-" + suggestedId + " .resp-menu-summary").click();
+      await card.locator(".resp-menu-summary").click();
       await expect(completeBtn).toBeVisible();
     }
     return completeBtn;
@@ -376,7 +473,7 @@ try {
     ["followup_changed", /changed before your update saved/],
     ["commitment_already_decided", /decision was already recorded/],
     ["responsibility_paused", /Checks are paused\./],
-    ["invalid_public_research_question", /public research question/],
+    ["invalid_public_research_question", /5 to 300 characters/],
     ["assistant_maintenance", /assistant maintenance/],
   ]) {
     const completeBtn = await ensureMenuOpen();
@@ -392,19 +489,18 @@ try {
   await expect(archive).toBeVisible();
   assert.equal(await archive.evaluate(node => node.open), false, "Archive starts collapsed");
 
-  // 10. Verify unhealthy/stale coverage warnings render inline without opening disclosures
+  // 10. Verify realistic unhealthy/stale coverage warnings render inline without opening disclosures
   await page.getByRole("button", {name: "Resume checks", exact: true}).click();
-  state.coverage = {checked_at: now() - 8000, outcome: "budget_wait"};
-  state.last_review = {state: "worker_upgrade_required", created_at: now() - 10, error: "review_evidence_too_large"};
+  state.coverage = {checked_at: now() - 8000, outcome: "worker_upgrade_required"};
+  state.last_review = {state: "failed", created_at: now() - 10, error: "review_evidence_too_large"};
   await page.goto(origin + "/responsibilities#commitment-" + suggestedId);
   await expect(page.locator("#responsibilities-archive")).toHaveJSProperty("open", true);
   await expect(page.locator("#commitment-" + suggestedId)).toBeVisible();
   await expect(page.locator(".resp-inline-alerts")).toContainText(/more than two hours old/);
-  await expect(page.locator(".resp-inline-alerts")).toContainText(/shared review budget/);
   await expect(page.locator(".resp-inline-alerts")).toContainText(/Worker upgrade required/);
   await expect(page.locator(".resp-inline-alerts")).toContainText(/exceeded the size limit/);
 
-  // 11. In-memory /?message= source link navigation returns to exact turn without full reload
+  // 11. In-memory /?message= source link navigation returns to exact turn & switches aria-current to Chat
   await page.evaluate(() => { window.sameDocument = true; });
   const sourceLink = page.locator("#commitment-" + suggestedId + " a.resp-source-link");
   await expect(sourceLink).toHaveAttribute("href", "/?message=" + sourceRequestId);
@@ -413,9 +509,19 @@ try {
   await expect(page.locator("#chat-view")).toBeVisible();
   await expect(page.getByText("I will finish the technical draft tomorrow.", {exact: true})).toBeVisible();
   assert.equal(await page.evaluate(() => window.sameDocument), true, "/?message= jump must stay in-memory");
+  const chatNavLink = page.getByRole("navigation", {name: "Main navigation"}).getByRole("link", {name: "Chat", exact: true});
+  await expect(chatNavLink).toHaveAttribute("aria-current", "page");
+  assert.equal(await respNavLink.getAttribute("aria-current"), null, "Responsibilities link must clear aria-current after jumping to Chat");
+
+  // 12. Logout from /responsibilities resets document.title to "Radhouse"
+  await respNavLink.click();
+  await expect(page).toHaveTitle("Responsibilities · Radhouse");
+  await page.locator("#logout").click();
+  await expect(page.locator("#login-view")).toBeVisible();
+  assert.equal(await page.title(), "Radhouse", "Sign out must reset document.title to Radhouse");
 
   assert.deepEqual(errors, []);
-  console.log("PASS: SPA responsibilities, single-fetch badge, Paper/Evening contrast, inline consent/unhealthy warnings, Keenable disclosures/https citations, paused matrix, mapped errors, 320px/390px and /?message= jump");
+  console.log("PASS: SPA responsibilities, single-fetch badge, scope_changed/legacy items, Paper+Clay/Evening contrast, inline consent/unhealthy warnings, Keenable disclosures/https citations, paused matrix, mapped errors, 320px/390px, aria-current on /?message=, and logout title");
 } finally {
   await browser.close();
 }
