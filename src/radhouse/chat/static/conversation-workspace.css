@@ -86,13 +86,9 @@
 .browser-playback-start:focus-visible{outline:3px solid #fff;outline-offset:-5px}
 
 /* Give the current task space without discarding the agent identity. */
-.navigation-shell:has(.workspace-browser)>header{--rh-portrait-size:32px;min-height:64px;padding:4px 0;flex-wrap:nowrap}
-.navigation-shell:has(.workspace-browser)>header .rh-header-identity{display:flex;position:absolute;left:50%;top:4px;transform:translateX(-50%);flex-basis:auto;order:0;margin:0}
 .workspace-browser #browser-page .workspace-heading h1{font-size:24px;margin:0}
 .workspace-browser #browser-page .workspace-heading .intro{display:none}
 @media(max-width:950px){
-  .navigation-shell:has(.conversation-workspace)>header{--rh-portrait-size:32px;min-height:64px;padding:4px 0;flex-wrap:nowrap}
-  .navigation-shell:has(.conversation-workspace)>header .rh-header-identity{display:flex;position:absolute;left:50%;top:4px;transform:translateX(-50%);flex-basis:auto;order:0;margin:0}
   .navigation-shell:has(.conversation-workspace){height:var(--conversation-viewport-height,100dvh)}
   .conversation-workspace #message{max-height:min(180px,calc(var(--conversation-viewport-height,100dvh) / 4))}
   .conversation-workspace .message-options-panel{max-height:min(430px,calc(var(--conversation-viewport-height,100dvh) - var(--composer-height,150px) - 110px))}

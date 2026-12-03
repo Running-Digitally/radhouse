@@ -23,7 +23,7 @@ const infrastructure = {checked_at: "2026-10-07T18:30:00Z", versions: {release_c
     {id: "assistant", state: "unavailable", detail: "Assistant connection could not be checked."},
     {id: "documents", state: "unverified", detail: "<script>window.adminInjected=true</script>", version: "6.19.0"},
     {id: "storage", state: "healthy", detail: "Conversation and original files are readable.", schema_version: 3, database_bytes: 32768, free_bytes: 53687091200}]};
-const browser = await chromium.launch({headless: true});
+const browser = await chromium.launch({headless: true, ...(process.env.RADHOUSE_CHROMIUM_EXECUTABLE_PATH ? {executablePath: process.env.RADHOUSE_CHROMIUM_EXECUTABLE_PATH} : {})});
 const context = await browser.newContext({viewport: {width: 1200, height: 950}});
 const page = await context.newPage(), errors = [];
 await cover(page);
@@ -84,10 +84,11 @@ try {
   if (await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)) throw new Error("Chat management navigation overflows mobile viewport");
   await expect(page.locator("#navigation-panel")).toBeHidden();
   await page.locator("#navigation-toggle").click();
-  for (const name of ["Chat", "Library", "Browser", "Settings", "Infrastructure"]) await expect(page.getByRole("navigation").getByRole("link", {name, exact: true})).toBeVisible();
+  for (const name of ["Chat", "Responsibilities", "Library", "Browser", "Settings", "Infrastructure"]) await expect(page.getByRole("navigation").getByRole("link", {name, exact: true})).toBeVisible();
   if (artifacts) { await mkdir(artifacts, {recursive: true}); await page.screenshot({path: `${artifacts}/chat-management-mobile.png`, fullPage: true}); }
   await page.setViewportSize({width: 1200, height: 950});
   await navigate("Settings");
+  await expect(page.getByRole("navigation").getByRole("link", {name: "Responsibilities", exact: true})).toBeVisible();
   await expect(page.getByRole("heading", {name: "Settings", exact: true})).toBeVisible();
   await expect(page.locator("#content")).toBeVisible();
   await expect(page.locator("#content")).toContainText("No configured limit");
@@ -116,6 +117,9 @@ try {
   await expect(page.locator("#content")).toBeVisible();
   if (await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)) throw new Error("Settings overflows mobile viewport");
   if (artifacts) await page.screenshot({path: `${artifacts}/settings-mobile.png`, fullPage: true});
+  await page.setViewportSize({width: 320, height: 740});
+  if (await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)) throw new Error("Settings overflows 320px viewport");
+  await page.setViewportSize({width: 390, height: 844});
   // A changed role clears a previously visible page and does not call a probe.
   role = "viewer"; const previousProbes = probeRequests, previousSettings = settingsRequests;
   await page.getByRole("button", {name: "Refresh", exact: true}).click();

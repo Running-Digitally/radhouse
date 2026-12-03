@@ -14,7 +14,7 @@ const fixture = `<!doctype html><html lang="en"><head><meta charset="utf-8"><met
   <link rel="stylesheet" href="/chat.css"><link rel="stylesheet" href="/navigation.css">
   <script src="/navigation.js" defer></script></head><body><div class="shell">
   <header><a href="/" class="brand">Radhouse</a><button id="logout">Sign out</button></header>
-  <nav id="management-nav" aria-label="Main navigation" hidden><a href="/">Chat</a><a href="/library">Library</a>
+  <nav id="management-nav" aria-label="Main navigation" hidden><a href="/">Chat</a><a href="/responsibilities" id="responsibilities-link">Responsibilities</a><a href="/library">Library</a>
   <a href="/browser">Browser</a><a href="/terminal">Terminal</a><a href="/about-you">About You</a><a href="/settings" id="settings-link" data-management>Settings</a>
   <a href="/infrastructure" id="infrastructure-link" data-management>Infrastructure</a></nav>
   <main><label for="draft">Draft</label><textarea id="draft"></textarea><button id="main-action">Keep writing</button></main>
@@ -49,7 +49,7 @@ await context.route(`${origin}/**`, async route => {
   }
   const filename = ["/settings", "/infrastructure"].includes(path) ? "admin.html"
     : ["/chat.css", "/admin.css", "/admin.js", "/navigation.css", "/navigation.js"].includes(path) ? path.slice(1)
-    : ["/workspace-assets/agent-profile.js","/workspace-assets/agent-profile.css",...catalog.profiles.map(entry=>entry.asset)].includes(path) ? path.slice("/workspace-assets/".length) : null;
+    : ["/workspace-assets/agent-portrait.js","/workspace-assets/agent-profile.js","/workspace-assets/agent-profile.css",...catalog.profiles.map(entry=>entry.asset)].includes(path) ? path.slice("/workspace-assets/".length) : null;
   if (!filename) { await route.fulfill({status: 404}); return; }
   await route.fulfill({status: 200, contentType: filename.endsWith(".js") ? "text/javascript" : filename.endsWith(".css") ? "text/css" : filename.endsWith(".webp")?"image/webp":"text/html",
     body: await readFile(new URL(filename, root)),
@@ -67,11 +67,18 @@ try {
   await expect(menu()).toBeHidden(); await expect(panel()).toBeHidden();
   await update(session());
   await expect(panel()).toBeVisible(); await expect(menu()).toHaveAttribute("aria-expanded", "true");
-  for (const name of ["Your Agent", "Chat", "Library", "Browser", "Terminal", "About You", "Settings", "Infrastructure"]) { await expect(link(name)).toBeVisible(); }
+  for (const name of ["Your Agent", "Chat", "Responsibilities", "Library", "Browser", "Terminal", "About You", "Settings", "Infrastructure"]) { await expect(link(name)).toBeVisible(); }
+  for (const group of ["Workspace", "Companion", "Tools"]) { await expect(page.locator("#management-nav .nav-group-label", {hasText: group})).toBeVisible(); }
   await expect(link("Your Agent")).toHaveAttribute("href","/agent");
+  await expect(link("Responsibilities").locator("svg")).toHaveAttribute("data-icon","responsibilities");
   await expect(link("Terminal").locator("svg")).toHaveAttribute("data-icon","terminal");
   await expect(link("About You").locator("svg")).toHaveAttribute("data-icon","about-you");
   await expect(link("Chat")).toHaveAttribute("aria-current", "page");
+  await page.evaluate(() => window.RadhouseNavigation.setResponsibilitiesAttention(3));
+  await expect(link("Responsibilities").locator(".nav-badge")).toHaveText("3");
+  await expect(link("Responsibilities")).toHaveAccessibleName("Responsibilities");
+  await page.evaluate(() => window.RadhouseNavigation.setResponsibilitiesAttention(0));
+  await expect(link("Responsibilities").locator(".nav-badge")).toHaveCount(0);
   const positions = await page.evaluate(() => {
     const nav = document.getElementById("navigation-panel").getBoundingClientRect(), main = document.querySelector("main").getBoundingClientRect();
     return {left: nav.left, right: nav.right, main: main.left, bottom: main.bottom, height: innerHeight};
@@ -84,14 +91,14 @@ try {
   await page.reload(); await update(session()); await expect(panel()).toBeHidden();
   await menu().click(); await expect(panel()).toBeVisible();
   role = "viewer"; await update(session());
-  for (const name of ["Your Agent", "Chat", "Library", "Browser", "Terminal", "About You"]) { await expect(link(name)).toBeVisible(); }
+  for (const name of ["Your Agent", "Chat", "Responsibilities", "Library", "Browser", "Terminal", "About You"]) { await expect(link(name)).toBeVisible(); }
   await expect(page.locator("#settings-link")).toBeHidden(); await expect(page.locator("#infrastructure-link")).toBeHidden();
   role = "admin"; await update(session());
 
   // Small screens start closed, with a modal drawer and an inert page underneath.
   await page.setViewportSize({width: 390, height: 844}); await expect(panel()).toBeHidden(); await noOverflow();
   await menu().click(); await expect(panel()).toBeVisible(); await expect(panel()).toHaveAttribute("aria-modal", "true");
-  await expect(link("Your Agent")).toBeFocused();
+  await expect(link("Chat")).toBeFocused();
   expect(await page.locator("main").evaluate(node => node.inert)).toBe(true);
   expect(await page.locator("header").evaluate(node => node.inert)).toBe(true);
   await link("Infrastructure").focus(); await page.keyboard.press("Tab"); await expect(page.locator("#navigation-close")).toBeFocused();
@@ -108,7 +115,7 @@ try {
   await page.locator("main").evaluate(node => { node.inert = false; });
   await menu().click(); await page.locator("#navigation-close").focus();
   await page.setViewportSize({width: 1200, height: 850}); await expect(panel()).toBeVisible();
-  await expect(link("Your Agent")).toBeFocused();
+  await expect(link("Chat")).toBeFocused();
   await update(null); await expect(panel()).toBeHidden(); await expect(menu()).toBeHidden();
 
   await page.goto(`${origin}/browser`); await update(session());
@@ -123,10 +130,16 @@ try {
   await expect(page.locator(".rh-header-portrait img")).toHaveAttribute("src",profile.portrait?catalog.profiles.find(entry=>entry.id===profile.portrait).asset:"");
   await page.reload();await expect(page.getByRole("link",{name:"Customize your agent and appearance",exact:true})).toBeVisible();
   await expect(link("Settings")).toHaveAttribute("aria-current", "page");
-  await expect(link("Library")).toBeVisible(); await expect(link("Browser")).toBeVisible();
+  await expect(link("Responsibilities")).toBeVisible(); await expect(link("Library")).toBeVisible(); await expect(link("Browser")).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollHeight > innerHeight)).toBe(true);
   await page.setViewportSize({width: 390, height: 844}); await expect(panel()).toBeHidden(); await noOverflow();
-  await menu().click(); await link("Infrastructure").click();
+  await menu().click();
+  await page.evaluate(() => { document.documentElement.dataset.rhSurface = "night"; document.documentElement.dataset.rhAccent = "clay"; });
+  await page.locator(".navigation-backdrop").hover({position: {x: 370, y: 400}});
+  const backdropBg = await page.locator(".navigation-backdrop").evaluate(node => getComputedStyle(node).backgroundColor);
+  expect(backdropBg).toBe("rgba(36, 51, 45, 0.333)");
+  await page.evaluate(() => { delete document.documentElement.dataset.rhSurface; delete document.documentElement.dataset.rhAccent; });
+  await link("Infrastructure").click();
   await expect(page.locator("#content")).toBeVisible(); await expect(panel()).toBeHidden();
   await menu().click(); await expect(link("Infrastructure")).toHaveAttribute("aria-current", "page");
   await page.keyboard.press("Escape");
@@ -134,7 +147,7 @@ try {
   await page.locator("#refresh").click(); await expect(page.locator("#content")).toBeHidden();
   await expect(page.locator("#notice-text")).toHaveText("This account does not have access to this page.");
   expect(managementRequests).toBe(previousRequests);
-  await menu().click(); await expect(link("Library")).toBeVisible(); await expect(page.locator("#settings-link")).toBeHidden();
+  await menu().click(); await expect(link("Responsibilities")).toBeVisible(); await expect(link("Library")).toBeVisible(); await expect(page.locator("#settings-link")).toBeHidden();
   await page.keyboard.press("Escape");
   authenticated = false; await page.reload();
   await expect(menu()).toBeHidden(); await expect(panel()).toBeHidden(); await expect(page.locator("#content")).toBeEmpty();

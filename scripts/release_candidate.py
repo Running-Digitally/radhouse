@@ -25,6 +25,8 @@ PYTHON_TESTS = (
     "tests/test_chat_agent_profile.py", "tests/test_chat_library.py",
     "tests/test_chat_browser.py", "tests/test_owner_terminal.py",
     "tests/test_chat_about_you.py", "tests/test_chat_inference.py",
+    "tests/test_commitment_review.py", "tests/test_commitment_followup.py",
+    "tests/test_commitment_research.py", "tests/test_chat_workspace.py",
     "tests/test_repeatable_release.py", "tests/test_public_privacy.py",
     "tests/test_release_candidate.py",
 )
@@ -34,7 +36,8 @@ BROWSER_TESTS = (
     "tests/agent-profile-browser.mjs", "tests/appearance-readability-browser.mjs",
     "tests/library-browser.mjs", "tests/owner-terminal-browser.mjs",
     "tests/inference-controls-browser.mjs", "tests/chat-experience-browser.mjs", "tests/about-you-browser.mjs",
-    "tests/browser-session-browser.mjs", "tests/live-ux-regressions-browser.mjs",
+    "tests/browser-session-browser.mjs", "tests/responsibilities-browser.mjs", "tests/live-ux-regressions-browser.mjs",
+    "tests/quiet-chat-browser.mjs", "tests/admin-browser.mjs", "tests/chat-browser-view-browser.mjs",
 )
 MAX_LOG = 8 * 1024 * 1024
 REQUIRED_IMPORTS = ("pytest", "fastapi", "httpx", "psycopg", "argon2", "pyotp", "cryptography", "yaml", "pypdf")

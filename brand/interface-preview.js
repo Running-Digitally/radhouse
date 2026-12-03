@@ -27,6 +27,8 @@
     terminal:["Terminal","Hover · draw the prompt, blink the cursor, type a short command","Click · a longer phrase is typed as the cursor blinks"],
     "terminal-context":["Share terminal context","Hover · draw the terminal prompt","Click · a packet travels out of the terminal along the sharing arrow"],
     "about-you":["About You","Hover · write the saved memory’s lines","Click · trace the read-only note and write its contents"],
+    responsibilities:["Responsibilities","Hover · draw the check inside the watch shield","Click · trace the check across the shield"],
+    search:["Find in conversation","Hover · draw the lens","Click · trace the lens and handle"],
   };
   const choice=document.getElementById("motion-choice"),stage=document.getElementById("motion-stage"),description=document.getElementById("motion-description");
   for(const [name,[label]] of Object.entries(motions)){

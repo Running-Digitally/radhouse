@@ -149,10 +149,15 @@ def test_catalog_refresh_requires_owner_auth_and_forwards_explicit_refresh(works
 
 def test_new_pages_are_first_class_without_initializing_terminal(workspace):
     client, _, _, _, terminal, _ = workspace
-    for path in ("/terminal", "/about-you"):
+    session = client.get("/auth/session")
+    assert session.status_code == 200 and session.json()["features"]["responsibilities"] is False
+    for path in ("/terminal", "/about-you", "/responsibilities"):
         response = client.get(path)
         assert response.status_code == 200 and 'id="terminal-link"' in response.text
         assert 'id="about-you-link"' in response.text
+        assert 'id="responsibilities-link"' in response.text
+    for asset in ("/workspace-assets/responsibilities.js", "/workspace-assets/responsibilities.css"):
+        assert client.get(asset).status_code == 200
     assert terminal.calls == 0
 
 

@@ -554,6 +554,11 @@ def test_public_management_assets_and_icons_have_exact_routes(name):
     assert release.static_route(release.STATIC + name) == "/" + name
 
 
+@pytest.mark.parametrize("name", ["responsibilities.js", "responsibilities.css", "conversation-workspace.css"])
+def test_workspace_assets_have_exact_routes(name):
+    assert release.static_route(release.STATIC + name) == "/workspace-assets/" + name
+
+
 @pytest.mark.parametrize("name", ["admin.html", "icons/unknown.svg", "icons/../pdf.svg"])
 def test_authenticated_html_and_unknown_icons_remain_unsupported(name):
     assert release.static_route(release.STATIC + name) is None

@@ -57,7 +57,7 @@
     clear() {
       this.epoch++;this.abort?.abort();this.abort=null;this.busy=false;this.saved=null;this.current=null;this.remoteChanged=false;this.activeTab=0;
       if(this.previewImage)window.RadhousePortrait?.clear(this.previewImage);this.editor.replaceChildren();this.status.textContent="";this.retry.hidden=true;
-      applyAppearance(null);window.RadhouseNavigation?.setProfile(null);this.onChange?.(null);
+      applyAppearance(null);window.RadhouseNavigation?.setProfile(null);this.onChange?.(null,null);
     }
 
     valid(value) {
@@ -111,7 +111,7 @@
 
     present() {
       const profile=this.current, entry=this.catalog.profiles.find(item=>item.id===profile.portrait);
-      applyAppearance(profile);window.RadhouseNavigation?.setProfile(profile,entry);this.onChange?.(clone(profile));
+      applyAppearance(profile);window.RadhouseNavigation?.setProfile(profile,entry);this.onChange?.(clone(profile),entry);
       if(!this.previewImage)return;
       this.previewImage.src=entry.asset;window.RadhousePortrait?.update(this.previewImage,profile,entry);this.previewName.textContent=profile.name || "Your Agent";
       this.previewIntro.textContent=profile.intro || entry.intro;this.previewRole.textContent=entry.role;
@@ -148,7 +148,7 @@
       this.introInput.addEventListener("input",()=>{this.current.intro=this.introInput.value;this.changed();});this.identityPanel.append(nameLabel,introduction);
       this.renderAppearance();this.renderPreview();
       this.saveButton=node("button","Save changes","primary");this.saveButton.type="submit";window.RadhouseIcons?.decorate(this.saveButton,"check","Save changes");
-      this.discardButton=node("button","Discard");this.discardButton.type="button";this.discardButton.addEventListener("click",()=>void this.discard());
+      this.discardButton=node("button","Discard","secondary");this.discardButton.type="button";this.discardButton.addEventListener("click",()=>void this.discard());
       const actions=node("div",undefined,"agent-profile-actions");actions.append(this.discardButton,this.saveButton);this.form.append(actions);
       this.editor.append(this.form,this.preview);this.renderState(window.RadhouseNavigation?.agentStatus?.());
     }
@@ -192,6 +192,7 @@
       }
       accent.append(node("p","Buttons, highlights and your portrait’s frame.","agent-choice-help"));
       surface.append(node("p","Light, dark, or matched to your device.","agent-choice-help"));
+      size.append(node("p","Used in your agent preview and Chat welcome screen.","agent-choice-help"));
       this.appearancePanel.append(accent,surface,size);
       for(const [key,title,detail] of [["stateMotion","Agent state animation","Animate the portrait and show your agent’s actual status in the house mark."],["iconMotion","Playful interface icons","Small responses to hover and click."]]){
         const label=node("label",undefined,"agent-motion-toggle"),text=node("span"),input=node("input");text.append(node("strong",title),node("small",detail));input.type="checkbox";input.setAttribute("role","switch");input.checked=this.current[key];input.addEventListener("change",()=>{this.current[key]=input.checked;this.changed();});label.append(text,input);this.appearancePanel.append(label);

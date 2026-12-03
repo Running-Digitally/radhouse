@@ -51,7 +51,7 @@ const binaryServer = createServer((request, response) => {
 });
 await new Promise((resolve, reject) => { binaryServer.once("error", reject); binaryServer.listen(0, "127.0.0.1", resolve); });
 const origin = `http://127.0.0.1:${binaryServer.address().port}`;
-const browser = await chromium.launch({headless: true});
+const browser = await chromium.launch({headless: true, ...(process.env.RADHOUSE_CHROMIUM_EXECUTABLE_PATH ? {executablePath: process.env.RADHOUSE_CHROMIUM_EXECUTABLE_PATH} : {})});
 const context = await browser.newContext({viewport: {width: 1280, height: 900}});
 const page = await context.newPage(), errors = [];
 await cover(page); page.on("pageerror", error => errors.push(error.message));
@@ -90,6 +90,7 @@ await context.route(`${origin}/**`, async route => {
   }
   const filename = ["/", "/library", "/browser"].includes(path) ? "index.html"
     : ["/chat.css", "/chat.js", "/format.js", "/browser-view.js", "/browser-view.css", "/navigation.js", "/navigation.css", "/library.js"].includes(path) ? path.slice(1)
+    : ["/workspace-assets/responsibilities.js", "/workspace-assets/responsibilities.css"].includes(path) ? path.slice("/workspace-assets/".length)
     : /^\/icons\/(pdf|word|excel|powerpoint)\.svg$/.test(path) ? path.slice(1) : null;
   if (!filename) { await route.fulfill({status: 404}); return; }
   await route.fulfill({status: 200, contentType: filename.endsWith(".js") ? "text/javascript" : filename.endsWith(".css") ? "text/css" : filename.endsWith(".svg") ? "image/svg+xml" : "text/html",
@@ -149,6 +150,7 @@ try {
   const sharedDownload = page.waitForEvent("download"); await fileReply.getByRole("link", {name: "summary.txt", exact: true}).click();
   expect(await readFile(await (await sharedDownload).path())).toEqual(originals.get(recent.shared_files[0].file_id));
   historyTurn = recent; await page.reload(); await expect(page.locator("#chat-view")).toBeVisible();
+  await expect(fileReply).toContainText("A recent answer");
   const originalAuthRequests = authRequests, originalHistoryRequests = historyRequests;
   await navigate("Library"); await expect(page.locator("#library-view")).toBeVisible(); await expect(page.locator("#library-files .library-file")).toHaveCount(7);
   await expect(page.locator("#chat-view")).toBeHidden(); await expect(page.locator("#library-link")).toHaveAttribute("aria-current", "page");

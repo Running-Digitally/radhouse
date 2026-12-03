@@ -15,7 +15,10 @@
 :root[data-rh-surface="night"] :is(.intro,.message-label,.pending,.file-detail,.file-generic,.library-file-meta,.sending-files,.component-detail,.admin-note,.checked-at,.versions,#loading,#reply-status,#empty,.workspace-heading,#management-nav a,#logout){color:var(--muted)}
 :root[data-rh-surface="night"] :is(.answer a,.file-name,.library-file-meta a,.file-extra,.attachment summary,.attachment-list-more>summary,.admin-shell #notice a){color:var(--rh-accent)}
 :root[data-rh-surface="night"] :is(.answer code,.code-header){background:var(--rh-accent-soft)}
-:root[data-rh-surface="night"] :is(.navigation-shell #management-nav a:hover,.navigation-shell #management-nav a[aria-current="page"],button:hover:not(.primary)){background:var(--rh-accent-soft);color:var(--rh-accent)}
+:root[data-rh-surface="night"] .secondary{background:var(--rh-soft);border-color:var(--line);color:var(--rh-ink)}
+:root[data-rh-surface="night"] .rh-ghost{background:transparent;border-color:transparent;color:var(--muted)}
+:root[data-rh-surface="night"] :is(.navigation-shell #management-nav a:hover,.navigation-shell #management-nav a[aria-current="page"]){background:var(--rh-accent-soft);color:var(--rh-accent)}
+:root[data-rh-surface="night"] :is(.message-options[open]>summary,:is(button:not(.navigation-backdrop),summary):hover:not(.primary):not(:disabled)){background:var(--rh-accent-soft);color:var(--rh-accent)}
 :root[data-rh-surface="night"] #compose{box-shadow:0 -5px 16px var(--rh-paper)}
 :root[data-rh-surface="night"] #message{background:transparent}
 :root[data-rh-surface="night"] #empty h1{color:var(--rh-ink)}

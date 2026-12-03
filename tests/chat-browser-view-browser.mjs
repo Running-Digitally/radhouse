@@ -5,7 +5,7 @@ import {pathToFileURL} from "node:url";
 const moduleUrl=process.env.RADHOUSE_PLAYWRIGHT_MODULE ? pathToFileURL(process.env.RADHOUSE_PLAYWRIGHT_MODULE).href : new URL("../web/node_modules/@playwright/test/index.mjs",import.meta.url).href;
 const {chromium,expect:baseExpect}=await import(moduleUrl);
 const expect=baseExpect.configure({timeout:10000});
-const browser=await chromium.launch({headless:true});
+const browser=await chromium.launch({headless:true,...(process.env.RADHOUSE_CHROMIUM_EXECUTABLE_PATH?{executablePath:process.env.RADHOUSE_CHROMIUM_EXECUTABLE_PATH}:{})});
 const origin="http://127.0.0.1:61483", staticRoot=new URL("../src/radhouse/chat/static/",import.meta.url);
 let jpeg=null, frameCalls=0, statusCalls=0, active=true, enabled=true, browserState="live";
 let run="run-1", generation="generation-1", holdStatus=false, releaseStatus;
@@ -57,7 +57,8 @@ await context.route(`${origin}/**`,async route=>{
     "/chat.js":"chat.js","/chat.css":"chat.css","/format.js":"format.js",
     "/browser-view.js":"browser-view.js","/browser-view.css":"browser-view.css",
     "/navigation.js":"navigation.js","/navigation.css":"navigation.css",
-    "/library.js":"library.js","/icons/pdf.svg":"icons/pdf.svg"}[path];
+    "/library.js":"library.js","/icons/pdf.svg":"icons/pdf.svg",
+    "/workspace-assets/responsibilities.js":"responsibilities.js","/workspace-assets/responsibilities.css":"responsibilities.css"}[path];
   if(!file)return route.fulfill({status:404});
   return route.fulfill({status:200,contentType:file.endsWith(".js")?"text/javascript":file.endsWith(".css")?"text/css":file.endsWith(".svg")?"image/svg+xml":"text/html",body:await readFile(new URL(file,staticRoot)),headers:{"Content-Security-Policy":"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob:; connect-src 'self'; base-uri 'none'"}});
 });

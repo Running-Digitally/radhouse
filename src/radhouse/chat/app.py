@@ -107,7 +107,8 @@ def create_app(auth, service, *, admin=None, documents=None, browser=None, about
                          "browser_streaming": getattr(browser, "streaming_enabled", False) is True,
                          "about_you": about_you is not None,
                          "terminal": owner_terminal is not None,
-                         "inference": inference is not None}}
+                         "inference": inference is not None,
+                         "responsibilities": getattr(app.state, "commitment_review", None) is not None}}
         if admin is not None:
             try:
                 can_read = auth.management_role(session) in {"admin", "operator"}
@@ -372,6 +373,7 @@ def _install_assets(app):
     @app.get("/terminal")
     @app.get("/about-you")
     @app.get("/agent")
+    @app.get("/responsibilities")
     def index():
         return FileResponse(STATIC / "index.html")
 
@@ -410,7 +412,7 @@ def _install_assets(app):
     @app.get("/workspace-assets/{name}")
     def workspace_asset(name: str):
         if name not in {"about-you.js", "about-you.css", "owner-terminal.js", "owner-terminal.css",
-                        "inference-controls.js", "inference-controls.css", "agent-profile.js", "agent-profile.css", "agent-portrait.js", "browser-stream.js", "browser-files.js", "conversation-workspace.css", "chat-experience.js", "chat-experience.css"}:
+                        "inference-controls.js", "inference-controls.css", "agent-profile.js", "agent-profile.css", "agent-portrait.js", "browser-stream.js", "browser-files.js", "conversation-workspace.css", "chat-experience.js", "chat-experience.css", "responsibilities.js", "responsibilities.css"}:
             raise Rejected("asset_not_found", 404)
         return FileResponse(STATIC / name,
             media_type=JAVASCRIPT_MEDIA_TYPE if name.endswith(".js") else CSS_MEDIA_TYPE)

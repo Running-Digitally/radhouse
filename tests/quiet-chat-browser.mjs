@@ -4,7 +4,10 @@ import {test} from "node:test";
 import {readFile, mkdir} from "node:fs/promises";
 import {pathToFileURL} from "node:url";
 await test("quiet composer preserves context, keyboard and touch usability", async () => {
-const {chromium,expect}=await import(pathToFileURL(process.env.RADHOUSE_PLAYWRIGHT_MODULE).href);
+const moduleUrl = process.env.RADHOUSE_PLAYWRIGHT_MODULE
+  ? pathToFileURL(process.env.RADHOUSE_PLAYWRIGHT_MODULE).href
+  : new URL("../web/node_modules/@playwright/test/index.mjs", import.meta.url).href;
+const {chromium,expect}=await import(moduleUrl);
 const browser=await chromium.launch({headless:true,...(process.env.RADHOUSE_CHROMIUM_EXECUTABLE_PATH?{executablePath:process.env.RADHOUSE_CHROMIUM_EXECUTABLE_PATH}:{})});
 const origin="http://127.0.0.1:61489",root=new URL("../src/radhouse/chat/static/",import.meta.url);
 const evidence=process.env.RADHOUSE_DESIGN_EVIDENCE;
@@ -14,7 +17,7 @@ const page=await context.newPage(),errors=[],requests=[];
 page.on("pageerror",error=>errors.push(error.message));
 const profile={schema:"radhouse.agent-profile.v1",revision:0,name:"",intro:"",theme:"hearthside",portrait:"ember",accent:"fern",surface:"paper",stateMotion:true,iconMotion:true};
 let browserMode="human",previousPage=null;
-const staticNames=new Set(["index.html","chat.css","chat.js","format.js","navigation.js","navigation.css","library.js","browser-view.js","browser-view.css","about-you.js","about-you.css","owner-terminal.js","owner-terminal.css","inference-controls.js","inference-controls.css","agent-profile.js","agent-profile.css","agent-portrait.js","chat-experience.js","chat-experience.css"]);
+const staticNames=new Set(["index.html","chat.css","chat.js","format.js","navigation.js","navigation.css","library.js","browser-view.js","browser-view.css","about-you.js","about-you.css","owner-terminal.js","owner-terminal.css","inference-controls.js","inference-controls.css","agent-profile.js","agent-profile.css","agent-portrait.js","responsibilities.js","responsibilities.css","chat-experience.js","chat-experience.css"]);
 await context.route(origin+"/**",async route=>{
   const path=new URL(route.request().url()).pathname;requests.push(path);
   const json=value=>route.fulfill({contentType:"application/json",body:JSON.stringify(value)});
@@ -42,7 +45,11 @@ try{
   await expect(page.getByLabel("Thinking",{exact:true})).toBeHidden();
   await expect(page.getByRole("button",{name:"Refresh models",exact:true})).toBeHidden();
   await expect(page.locator("#use-terminal-context")).toBeHidden();
-  await expect(page.locator("#inference-summary")).toHaveText("Default model");
+  await expect(page.locator("#inference-summary")).toBeHidden();
+  await expect(page.locator(".conversation-draft-hint")).toHaveCount(0);
+  await expect(page.locator("#reply-status")).toHaveAttribute("aria-live", "polite");
+  await expect(page.locator("#long-text")).toHaveCount(1);
+  await expect(page.locator("#browser-privacy-bar")).toHaveCount(1);
   assert.equal(await page.locator("#compose").evaluate(node=>node.getBoundingClientRect().height<210),true,"Default desktop composer should remain compact");
   assert.equal(await page.locator("#review-browser-context").innerText().then(text=>text.length<45),true,"Long page context should be abbreviated");
   await page.locator("#message-options-toggle").click();
@@ -51,6 +58,7 @@ try{
   await page.locator("#use-terminal-context").check();
   await expect(page.locator("#terminal-context-summary")).toBeVisible();
   await page.getByLabel("Model",{exact:true}).selectOption("example-provider-chat");
+  await expect(page.locator("#inference-summary")).toBeVisible();
   await expect(page.locator("#inference-summary")).toHaveText("example-provider-chat");
   await page.locator("#message-options-toggle").press("Escape");
   await expect(page.locator("#message-options-toggle")).toBeFocused();
@@ -61,11 +69,40 @@ try{
   await expect(page.locator("#browser-context-summary")).toBeHidden();
   await page.locator("#inference-summary").click();
   await page.getByLabel("Model",{exact:true}).selectOption("");
+  await expect(page.locator("#inference-summary")).toBeHidden();
   await page.locator("#use-browser-context").check();
   await page.locator("#message").click();
   await expect(page.locator("#use-browser-context")).toBeHidden();
   const copy=page.getByRole("button",{name:"Copy answer",exact:true});
   await expect(copy).toBeVisible();
+  const quote=page.getByRole("button",{name:"Quote in reply",exact:true});
+  await expect(quote).toBeVisible();
+  for(const surface of ["paper","night"]){
+    await page.evaluate(value=>{document.documentElement.dataset.rhSurface=value;},surface);
+    await page.waitForTimeout(250);
+    if(surface==="night"){
+      await page.locator("#message-options-toggle").click();
+      await page.waitForTimeout(250);
+      const summaryBg=await page.locator("#message-options-toggle").evaluate(node=>getComputedStyle(node).backgroundColor);
+      assert.notEqual(summaryBg,"rgba(0, 0, 0, 0)","Night open #message-options > summary must keep visible highlight");
+      await page.locator("#message-options-toggle").press("Escape");
+    }
+    const resting=await page.evaluate(()=>{
+      const lum=rgb=>{const c=rgb.match(/[\d.]+/g).slice(0,3).map(Number).map(v=>v/255).map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4);return c[0]*.2126+c[1]*.7152+c[2]*.0722;};
+      const ratio=(fg,bg)=>{const a=lum(fg),b=lum(bg);return (Math.max(a,b)+.05)/(Math.min(a,b)+.05);};
+      const bg=getComputedStyle(document.documentElement).backgroundColor;
+      return [".copy-answer",".quote-answer"].map(selector=>{
+        const node=document.querySelector(selector),label=node.querySelector(".rh-action-label")||node;
+        const style=getComputedStyle(node);
+        return {selector,opacity:Number(style.opacity),contrast:ratio(getComputedStyle(label).color,bg)};
+      });
+    });
+    for(const item of resting){
+      assert.equal(item.opacity,1,`${surface} ${item.selector} must stay at full opacity`);
+      assert.ok(item.contrast>=3.0,`${surface} ${item.selector} resting contrast ${item.contrast} must be >= 3.0`);
+    }
+  }
+  await page.evaluate(()=>{document.documentElement.dataset.rhSurface="paper";});
   assert.equal(await copy.evaluate(node=>node.classList.contains("rh-action--compact")),true);
   await copy.click();
   await expect(page.getByRole("button",{name:"Copied",exact:true})).toHaveClass(/rh-action--compact/);

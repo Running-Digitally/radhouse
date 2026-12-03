@@ -12,8 +12,24 @@ await test('connected web chat searches, quotes and sends the exact OpenAI selec
     const page=await browser.newPage({viewport:{width:1280,height:900}}),errors=[];
     page.on('pageerror',error=>errors.push(error.message));
     fixture.turns[0].status='running';
-    await page.goto(fixture.origin);await expect(page.locator('#inference-summary')).toHaveText('Default model');
+    await page.goto(fixture.origin);await expect(page.locator('#inference-summary')).toBeHidden();
     await expect(page.locator('[data-request-id="fixture-0"] time')).toHaveAttribute('datetime','2026-11-02T15:00:00.000Z');
+    await page.keyboard.press('Control+f');await expect(page.locator('#conversation-finder')).toBeHidden();
+    const shortcut=process.platform==='darwin'?'Meta+k':'Control+k';
+    if(process.platform==='darwin'){
+      await expect(page.locator('#message')).toBeFocused();
+      await page.keyboard.press('Control+k');await expect(page.locator('#conversation-finder')).toBeHidden();
+    }
+    await page.keyboard.press(shortcut);await expect(page.locator('#conversation-finder')).toBeVisible();
+    await expect(page.getByLabel('Search loaded messages')).toBeFocused();
+    await page.keyboard.press(shortcut);await expect(page.locator('#conversation-finder')).toBeHidden();
+    await expect(page.getByRole('button',{name:'Find in conversation'})).toBeFocused();
+    await page.evaluate(()=>{document.querySelector('main').inert=true;});
+    await page.keyboard.press(shortcut);await expect(page.locator('#conversation-finder')).toBeHidden();
+    await page.evaluate(()=>{document.querySelector('main').inert=false;});
+    await page.keyboard.press(shortcut);await expect(page.locator('#conversation-finder')).toBeVisible();
+    await page.getByLabel('Search loaded messages').press('Escape');await expect(page.locator('#conversation-finder')).toBeHidden();
+    await expect(page.getByRole('button',{name:'Find in conversation'})).toBeFocused();
     await page.getByRole('button',{name:'Find in conversation'}).click();
     await page.getByLabel('Search loaded messages').fill('useful next step');
     await expect(page.locator('.conversation-results button')).toHaveCount(1);
@@ -27,11 +43,15 @@ await test('connected web chat searches, quotes and sends the exact OpenAI selec
     await page.locator('.conversation-results button').click();
     await expect(page.locator('#conversation-finder')).toBeHidden();
     await expect(page.locator('[data-request-id="fixture-11"]')).toBeFocused();
+    await expect(page.locator('[data-request-id="fixture-11"] .reply-actions .copy-answer')).toBeVisible();
+    await expect(page.locator('[data-request-id="fixture-11"] .reply-actions .quote-answer')).toBeVisible();
     await page.locator('#message').fill('My draft');
     await page.getByRole('button',{name:'Quote in reply'}).last().click();
     await expect(page.locator('#message')).toHaveValue(/My draft\n\n> ## Start with one clear outcome/);
-    await page.locator('#inference-summary').click();
+    await page.locator('#message-options-toggle').click();
     const model=page.getByLabel('Model',{exact:true}),thinking=page.getByLabel('Thinking',{exact:true});
+    await model.selectOption(JSON.stringify(['nemo','local-model']));
+    await expect(page.locator('#inference-summary')).toHaveAttribute('data-cloud','false');
     await model.selectOption(JSON.stringify(['custom:openai','gpt-6.1-sol']));
     await expect(thinking.locator('option[value="off"]')).toHaveCount(0);
     await expect(thinking.locator('option[value="ultra"]')).toHaveCount(0);
@@ -39,6 +59,10 @@ await test('connected web chat searches, quotes and sends the exact OpenAI selec
     await expect(page.getByText(/Conversation context is sent to OpenAI/)).toBeVisible();
     await model.selectOption(JSON.stringify(['custom:openai','gpt-6.1-terra']));await thinking.selectOption('off');
     await model.selectOption(JSON.stringify(['custom:openai','gpt-6-astra']));await thinking.selectOption('high');
+    await expect(page.locator('#inference-summary')).toBeVisible();
+    await expect(page.locator('#inference-summary')).toHaveAttribute('data-cloud','true');
+    await expect(page.locator('#inference-summary')).toContainText('OpenAI · Cloud');
+    await expect(page.locator('#inference-summary')).toContainText('GPT-6 Astra');
     await model.press('Escape');await page.locator('#message').fill('A synthetic model test');await page.locator('#send').click();
     await expect(page.getByText('Synthetic receipt: your message and selected thinking arrived together.')).toBeVisible();
     assert.deepEqual(fixture.requests[0].inference,{provider:'custom:openai',model:'gpt-6-astra',thinking:'high'});

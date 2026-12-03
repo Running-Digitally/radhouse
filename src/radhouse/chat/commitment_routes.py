@@ -57,18 +57,12 @@ async def _body(request, maximum=16000):
 
 
 def install_responsibility_page(app, auth, service):
-    @app.get("/responsibilities")
-    def page(request: Request):
-        service.authorize(auth.session(request))
-        return FileResponse(Path(__file__).parent / "static/responsibilities.html")
-
-    @app.get("/responsibilities.js")
-    def javascript():
-        return FileResponse(Path(__file__).parent / "static/responsibilities.js", media_type="application/javascript")
-
-    @app.get("/responsibilities.css")
-    def stylesheet():
-        return FileResponse(Path(__file__).parent / "static/responsibilities.css", media_type="text/css")
+    existing = {getattr(route, "path", None) for route in app.routes}
+    if "/responsibilities" not in existing:
+        @app.get("/responsibilities")
+        def page(request: Request):
+            service.authorize(auth.session(request))
+            return FileResponse(Path(__file__).parent / "static/index.html")
 
 
 def install_commitment_review(app, auth, service, review, worker_bearer):
