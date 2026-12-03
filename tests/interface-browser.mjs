@@ -14,7 +14,7 @@ page.on("pageerror",error=>errors.push(error.message));
 let replyState="completed";
 const answer="Begin with one small step.\n\n```js\nconst morning = 'quiet';\n```";
 const staticNames=["index.html","chat.css","chat.js","format.js","browser-view.js","browser-view.css","navigation.js","navigation.css","library.js"];
-const workspaceNames=["about-you.js","about-you.css","owner-terminal.js","owner-terminal.css","inference-controls.js","inference-controls.css","agent-profile.js","agent-profile.css"];
+const workspaceNames=["about-you.js","about-you.css","owner-terminal.js","owner-terminal.css","inference-controls.js","inference-controls.css","agent-profile.js","agent-profile.css","responsibilities.js","responsibilities.css"];
 const catalog=JSON.parse(await readFile(new URL("src/radhouse/chat/static/agent-profile/catalog.json",root),"utf8"));
 await context.route(origin+"/**",async route=>{
   const path=new URL(route.request().url()).pathname;
@@ -45,10 +45,11 @@ try{
   assert.deepEqual(composerFocus,{style:"solid",width:"2px"},"Keyboard focus must remain visible around the composer");
   await expect(copy.locator(".rh-action-label")).toHaveText("Copy");
   await expect(page.locator(".message-label .rh-icon[data-icon=agent]")).toHaveAttribute("data-agent-state","complete");
-  for(const name of ["Chat","Library","Browser","Terminal","About You","Settings","Infrastructure"]){
+  for(const name of ["Chat","Responsibilities","Library","Browser","Terminal","About You","Settings","Infrastructure"]){
     const link=page.getByRole("navigation",{name:"Main navigation"}).getByRole("link",{name,exact:true});
     await expect(link.locator("svg")).toHaveAttribute("aria-hidden","true");
   }
+  assert.equal(await page.evaluate(()=>RadhouseIcons.names.includes("responsibilities")&&RadhouseIcons.names.includes("search")),true);
   assert.ok(browserRequests.every(path=>path==="/chat/browser"),"Chat may check context status but must not allocate or read browser frames");
   // A delayed real clipboard write must not show success before acknowledgement.
   await page.evaluate(()=>{

@@ -75,8 +75,8 @@ working HTML/CSS/JavaScript available for comparison during implementation.
 
 | Component | Mock source / hook | Main-UI reuse |
 | --- | --- | --- |
-| Agent navigation item | `agent-settings.html`: `.nav-agent`, `[data-name]` | First item above Chat; trimmed display name or Your Agent; link to the agent profile |
-| Centered identity header | `.header-identity`, `.profile-button`, `.header-status`; layout in `agent-settings.css` | Round portrait centered independently of the adjacent status mark; fixed desktop/mobile layout and 44px hit areas |
+| Agent navigation item | `agent-settings.html`: `.nav-agent`, `[data-name]` | Inside the Companion group above About You; trimmed display name or Your Agent; link to `/agent` |
+| Compact identity header | `.header-identity`, `.profile-button`, `.header-status`; layout in `navigation.css` | Single-row `56–60 px` bar (`32 px` avatar + name inside `>= 44 px` `.rh-header-portrait` link; `.rh-header-name` hidden `< 400 px`) with separate adjacent `.rh-header-status` mark |
 | Character catalog | `characters/catalog.js`: `RadhouseCharacters.themes` and `.profiles` | Immutable presentation metadata with stable IDs, asset names, roles and brief stories; names remain optional suggestions |
 | Theme picker | `#theme-options`; `chooseTheme()` in `agent-settings.js` | Native radio theme selector; selecting a theme updates its character selection and preview together |
 | Portrait cards | `#character-grid`, `.character-option`; `renderPortraits()` | Compact native radio cards with portrait, name, role and visible selection; disclose the selected story in the preview |
@@ -209,10 +209,14 @@ different character or signing out removes the player and its listeners. Video
 failures retain the neutral still. No animation asset loads for other characters.
 
 The saved Portrait size choice offers 48, 80 and 128 CSS pixels, with 80 as the
-default. Header and identity preview follow this choice; menu thumbnails remain
-26px. Compact layouts put the portrait below the toolbar to prevent overlap.
-Existing profile records read as 80 without a database rewrite; older clients
-may omit this field when saving and receive the same default.
+default. In the unified workspace shell, everyday headers use a single-row
+`56–60 px` bar (`32 px` avatar plus name inside a `>= 44 px` `.rh-header-portrait`
+link, hiding `.rh-header-name` below `400 px`, followed by the separate inline
+`.rh-header-status` house mark); `--rh-portrait-size` (`48 / 80 / 128 px`) applies
+to the `/agent` identity preview and Chat `#empty` welcome state, while menu
+thumbnails remain `26 px`. Existing profile records read as 80 without a
+database rewrite; older clients may omit this field when saving and receive the
+same default.
 
 ### Appearance readability and choice previews
 

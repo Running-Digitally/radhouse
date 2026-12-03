@@ -3,14 +3,14 @@
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Radhouse</title><link rel="stylesheet" href="/chat.css"><link rel="stylesheet" href="/admin.css"><link rel="stylesheet" href="/navigation.css"><link rel="stylesheet" href="/workspace-assets/agent-profile.css">
-  <script src="/navigation.js" defer></script><script src="/workspace-assets/agent-profile.js" defer></script><script src="/admin.js" defer></script>
+  <script src="/workspace-assets/agent-portrait.js" defer></script><script src="/navigation.js" defer></script><script src="/workspace-assets/agent-profile.js" defer></script><script src="/admin.js" defer></script>
 </head>
 <body>
 <div class="admin-shell">
-  <header><a href="/" class="brand">Radhouse</a><button id="logout" hidden>Sign out</button></header>
-  <nav id="management-nav" aria-label="Main navigation" hidden><a href="/">Chat</a><a href="/library">Library</a><a href="/browser">Browser</a><a href="/terminal">Terminal</a><a href="/about-you">About You</a><a href="/settings" id="settings-link" data-management>Settings</a><a href="/infrastructure" id="infrastructure-link" data-management>Infrastructure</a></nav>
+  <header><a href="/" class="brand">Radhouse</a><button id="logout" class="rh-ghost" hidden>Sign out</button></header>
+  <nav id="management-nav" aria-label="Main navigation" hidden><a href="/">Chat</a><a href="/responsibilities" id="responsibilities-link">Responsibilities</a><a href="/library">Library</a><a href="/browser">Browser</a><a href="/agent" id="agent-profile-link">Your Agent</a><a href="/about-you">About You</a><a href="/terminal">Terminal</a><a href="/settings" id="settings-link" data-management>Settings</a><a href="/infrastructure" id="infrastructure-link" data-management>Infrastructure</a></nav>
   <main>
-    <div class="page-heading"><div><h1 id="page-title">Opening Radhouse…</h1><p id="page-intro" class="intro"></p></div><button id="refresh" hidden>Refresh</button></div>
+    <div class="page-heading"><div><h1 id="page-title">Opening Radhouse…</h1><p id="page-intro" class="intro"></p></div><button id="refresh" class="rh-ghost" hidden>Refresh</button></div>
     <output id="loading">Checking your access…</output>
     <div id="notice" role="alert" hidden><span id="notice-text"></span><a href="/" id="return-chat">Return to Chat</a></div>
     <div id="content" hidden></div>

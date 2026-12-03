@@ -59,16 +59,32 @@ const turnNodes=new Map(), previewUrls=new Map();
 const retainedSnapshots=new Map();
 const browserView=typeof window.BrowserView==="function" ? new window.BrowserView($("assistant-browser"),
   {persistent:true,request:browserRequest,onReturn:returnBrowser,tab:browserTab,upload:uploadBrowserOriginal}) : null;
-const workspacePages=new Set(["/agent","/library","/browser","/terminal","/about-you"]);
+const workspacePages=new Set(["/agent","/responsibilities","/library","/browser","/terminal","/about-you"]);
 let currentPage=typeof location!=="undefined" && workspacePages.has(location.pathname) ? location.pathname : "/";
 const library=typeof window.RadhouseLibrary==="function" ? new window.RadhouseLibrary({request:api,card:fileCard,openMessage}) : null;
 const aboutYou=typeof window.RadhouseAboutYou==="function" ? new window.RadhouseAboutYou({container:$("about-you-content"),request:api,onAuthRequired:()=>showLogin(true)}) : null;
+const responsibilities=typeof window.RadhouseResponsibilities==="function" ? new window.RadhouseResponsibilities({container:$("responsibilities-content"),request:api,openMessage:id=>openMessage(id,true),onAuthRequired:()=>showLogin(true),onAttentionChange:count=>window.RadhouseNavigation?.setResponsibilitiesAttention?.(count)}) : null;
 const inferenceControls=typeof window.RadhouseInference==="function" ? new window.RadhouseInference({container:$("inference-controls"),request:api,onAuthRequired:()=>showLogin(true),onChange:()=>updateMessageOptions()}) : null;
 let assistantDisplayName="Your Agent";
+let emptyPortrait=null;
+function updateEmptyPortrait(profile,entry) {
+  const empty=$("empty"); if(!empty)return;
+  const fallback=empty.querySelector(":scope > .rh-icon");
+  if(entry){
+    if(!emptyPortrait){emptyPortrait=document.createElement("img");emptyPortrait.className="rh-empty-portrait";emptyPortrait.alt="";emptyPortrait.decoding="async";empty.prepend(emptyPortrait);}
+    emptyPortrait.src=entry.asset;
+    window.RadhousePortrait?.update(emptyPortrait,profile,entry);
+    if(fallback)fallback.setAttribute("hidden","");
+  }else{
+    if(emptyPortrait){window.RadhousePortrait?.clear(emptyPortrait);emptyPortrait.remove();emptyPortrait=null;}
+    if(fallback)fallback.removeAttribute("hidden");
+  }
+}
 const agentProfile=typeof window.RadhouseAgentProfile==="function" ? new window.RadhouseAgentProfile({container:$("agent-profile-content"),request:api,
-  onAuthRequired:()=>showLogin(true),onChange:profile=>{
+  onAuthRequired:()=>showLogin(true),onChange:(profile,entry)=>{
     assistantDisplayName=profile?.name?.trim() || "Your Agent";
     document.querySelectorAll(".assistant-name").forEach(label=>{label.textContent=assistantDisplayName;});
+    updateEmptyPortrait(profile,entry);
     if(session)controls();
   }}) : null;
 const ownerTerminal=typeof window.OwnerTerminalView==="function" ? new window.OwnerTerminalView($("owner-terminal"),
@@ -123,14 +139,15 @@ function updateMessageOptions() {
   const browserIncluded=Boolean(!browserIsPrivate() && session?.features?.browser_control && browserContextWanted && page?.url);
   const terminalIncluded=Boolean(session?.features?.terminal && terminalContextWanted);
   const selection=inferenceControls?.selection();
-  const inferenceSelected=Boolean(session?.features?.inference);
+  const inferenceSummary=session?.features?.inference ? inferenceControls?.summary(selection) : null;
+  const inferenceSelected=Boolean(inferenceSummary);
   $("browser-context-summary").hidden=!browserIncluded;
   $("terminal-context-summary").hidden=!terminalIncluded;
   $("inference-summary").hidden=!inferenceSelected;
   $("active-message-options").hidden = !(browserIncluded || terminalIncluded || inferenceSelected);
-  renderOptionSummaries(browserIncluded, current, page, inferenceSelected, selection);
+  renderOptionSummaries(browserIncluded, current, page, inferenceSummary);
 }
-function renderOptionSummaries(browserIncluded, current, page, inferenceSelected, selection) {
+function renderOptionSummaries(browserIncluded, current, page, inferenceSummary) {
   if(browserIncluded){
     const full=(current ? "Current page: " : "Previous page: ")+(page.title || page.url);
     const brief=(page.title || page.url).slice(0,40);
@@ -138,9 +155,11 @@ function renderOptionSummaries(browserIncluded, current, page, inferenceSelected
     if(window.RadhouseIcons)window.RadhouseIcons.decorate(button,"browser",brief+(brief.length<(page.title || page.url).length ? "…" : ""),{accessibleLabel:"Review included browser context: "+full});
     else button.textContent=brief;
   }
-  if(inferenceSelected){
-    const text=[selection?.model || "Default model",selection?.thinking && selection.thinking!=="default" ? "Thinking: "+selection.thinking : null].filter(Boolean).join(" · ");
-    $("inference-summary").textContent=text;$("inference-summary").title="Message settings: "+text;
+  if(inferenceSummary){
+    const chip=$("inference-summary");
+    chip.textContent=inferenceSummary.text;
+    chip.dataset.cloud=inferenceSummary.cloud ? "true" : "false";
+    chip.title="Message settings: "+inferenceSummary.text;
   }
 }
 function openMessageOptions(focusId) {
@@ -354,6 +373,7 @@ function showPage(path, push=false, focus=false) {
   if(currentPage==="/browser"){lastBrowserActivity=Date.now();dismissedBrowserPreview=null;}
   if (push && typeof history!=="undefined") { history.pushState(null,"",currentPage); }
   $("chat-view").hidden=!session || currentPage!=="/";
+  $("responsibilities-page").hidden=!session || currentPage!=="/responsibilities";
   $("library-view").hidden=!session || currentPage!=="/library";
   $("browser-page").hidden=!session || currentPage!=="/browser";
   $("terminal-page").hidden=!session || currentPage!=="/terminal";
@@ -361,9 +381,12 @@ function showPage(path, push=false, focus=false) {
   $("agent-page").hidden=!session || currentPage!=="/agent";
   agentProfile?.setVisible(Boolean(session && currentPage==="/agent"));
   $("message-options").open=false;
-  const pageTitles={"/agent":"Your Agent","/library":"Library","/browser":"Browser","/terminal":"Terminal","/about-you":"About You"};
+  const pageTitles={"/agent":"Your Agent","/responsibilities":"Responsibilities","/library":"Library","/browser":"Browser","/terminal":"Terminal","/about-you":"About You"};
   document.title=currentPage==="/" ? "Radhouse" : pageTitles[currentPage]+" · Radhouse";
   managementNavigation();
+  if (currentPage!=="/responsibilities" || !session || openingHistory) { responsibilities?.cancel(); }
+  else if (session?.features?.responsibilities===false) { responsibilities?.renderDisabled(); }
+  else { void responsibilities?.load(typeof location!=="undefined" ? location.hash : ""); }
   if (currentPage!=="/library") { library?.cancel(); }
   else if (session && !openingHistory) { void library?.load(); }
   if (currentPage!=="/browser" && !(integratedBrowser() && currentPage==="/")) { stopBrowser(); }
@@ -397,6 +420,9 @@ window.addEventListener("popstate",()=>{
   showPage(location.pathname,false);
   const message=new URLSearchParams(location.search).get("message");
   if (currentPage==="/" && message) { void openMessage(message,false); }
+});
+window.addEventListener("hashchange",()=>{
+  if (currentPage==="/responsibilities" && session) { responsibilities?.focusHash(location.hash); }
 });
 function key() { return "radhouse-chat-draft:"+session.username; }
 let draftDatabase;
@@ -479,7 +505,8 @@ function showLogin(expired=false) {
   stopBrowser(); browserSuspended=false;
   lastBrowserStatus=null;updateBrowserChip();
   library?.clear(); chatExperience?.clear();
-  aboutYou?.clear(); inferenceControls?.clear(); agentProfile?.clear(); ownerTerminal?.dispose(); terminalContextWanted=false;
+  aboutYou?.clear(); inferenceControls?.clear(); agentProfile?.clear(); responsibilities?.clear(); ownerTerminal?.dispose(); terminalContextWanted=false;
+  window.RadhouseNavigation?.setResponsibilitiesAttention?.(0);
   assistantDisplayName="Your Agent";$("message-options").open=false;
   if (session) {
     $("username").value=session.username;
@@ -493,7 +520,7 @@ function showLogin(expired=false) {
   busy=false; polling=false; filesLoading=false; openingHistory=false;
   $("messages").replaceChildren(); $("draft-files").replaceChildren(); $("message").value="";
   $("chat-view").hidden=true; $("logout").hidden=true; $("login-view").hidden=false; $("loading").hidden=true;
-  $("library-view").hidden=true; $("browser-page").hidden=true;
+  $("library-view").hidden=true; $("browser-page").hidden=true; $("responsibilities-page").hidden=true;
   $("terminal-page").hidden=true; $("about-you-page").hidden=true; $("agent-page").hidden=true; updateTerminalChip();
   clearNotice(); if (expired) { tell("authentication_required"); }
 }
@@ -644,8 +671,12 @@ function assistantReply(turn) {
     const notice=document.createElement("p"); notice.className="turn-error";
     notice.textContent="Reply ended before finishing."; reply.append(notice);
   }
-  reply.append(copy);
-  if(turn.output && chatExperience) { reply.append(chatExperience.replyAction(turn)); }
+  if (turn.output) {
+    const actions=document.createElement("div"); actions.className="reply-actions";
+    actions.append(copy);
+    if(chatExperience) { actions.append(chatExperience.replyAction(turn)); }
+    reply.append(actions);
+  }
   return reply;
 }
 function turnStatusText(turn) {
@@ -691,7 +722,8 @@ function makeTurn(turn) {
   text.className="message-text"; text.textContent=turn.text; block.append(label,text);
   if (turn.inference) {
     const settings=document.createElement("p"); settings.className="message-label";
-    settings.textContent=(turn.inference.model || "Default model") + (turn.inference.thinking!=="default" ? " · Thinking: "+turn.inference.thinking : "");
+    const info=inferenceControls?.summary(turn.inference);
+    settings.textContent=info ? info.text : ((turn.inference.provider==="custom:openai" ? "OpenAI · Cloud · " : "") + (turn.inference.model || "Default model") + (turn.inference.thinking!=="default" ? " · Thinking: "+turn.inference.thinking : ""));
     block.append(settings);
   }
   if (turn.terminal_context) {
@@ -771,7 +803,7 @@ function renderReplyStatus(pending) {
     if(!icon){icon=agentMark(replyAgentState(pending));if(icon)status.prepend(icon);}
     if(icon)window.RadhouseIcons.setAgentState(icon,replyAgentState(pending));
   }else icon?.remove();
-  if(!$("empty").querySelector('.rh-icon')){const idle=agentMark("idle");if(idle)$("empty").prepend(idle);}
+  if(!$("empty").querySelector(":scope > .rh-icon")&&!emptyPortrait){const idle=agentMark("idle");if(idle)$("empty").prepend(idle);}
 }
 function controls() {
   const pending=pendingTurn(), tooLong=!messageFits($("message").value), hasContent=!!($("message").value.trim() || draft.attachments.length);
@@ -837,6 +869,9 @@ async function finishOpening(openingSession,generation) {
   if (!draftWriteFailed) retainedSnapshots.delete(openingSession.username);
   render(); void refreshBrowser();
   showPage(currentPage);
+  if (openingSession?.features?.responsibilities===true && currentPage!=="/responsibilities") {
+    void responsibilities?.refreshAttention();
+  }
   const message=typeof location!=="undefined" ? new URLSearchParams(location.search).get("message") : null;
   if (currentPage==="/" && message) { void openMessage(message,false); }
   if (currentPage==="/" && !message && !matchMedia("(pointer:coarse)").matches) $("message").focus();

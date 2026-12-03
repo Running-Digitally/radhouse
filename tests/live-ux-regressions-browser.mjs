@@ -14,12 +14,17 @@ const infrastructure={checked_at:"2026-10-10T12:00:00Z",components:[],versions:{
 const failures=[];
 async function journey(name,run) {
   const context=await browser.newContext({viewport:{width:1280,height:900}}),page=await context.newPage(),errors=[];
-  const state={profileFailure:false,receipt:"missing",posts:[],turns:[],uploads:new Map()};
+  const state={profileFailure:false,receipt:"missing",posts:[],turns:[],uploads:new Map(),responsibilitiesFeature:undefined,responsibilityRequests:[]};
   page.on("pageerror",error=>errors.push(error.message));
   await context.route(origin+"/**",async route=>{
     const request=route.request(),url=new URL(request.url()),path=url.pathname;
     const json=(value,status=200)=>route.fulfill({status,contentType:"application/json",body:JSON.stringify(value)});
-    if(path==="/auth/session"||path==="/auth/login")return json(owner);
+    if(path==="/auth/session"||path==="/auth/login"){
+      const session=structuredClone(owner);
+      if(state.responsibilitiesFeature!==undefined)session.features.responsibilities=state.responsibilitiesFeature;
+      return json(session);
+    }
+    if(path.startsWith("/chat/responsibilities")){state.responsibilityRequests.push(path);return json({error:"unavailable"},404);}
     if(path==="/auth/logout")return route.fulfill({status:204});
     if(path==="/chat/agent-profile")return state.profileFailure?json({error:"conversation_unavailable"},503):json(profile);
     if(path==="/chat/history"||path==="/chat/reply")return json({turns:state.turns,older_before:null});
@@ -41,7 +46,7 @@ async function journey(name,run) {
     }
     if(path==="/admin/infrastructure")return json(infrastructure);
     if(path.startsWith("/chat/"))return json({error:"unavailable"},503);
-    const file=["/","/library","/agent"].includes(path)?"index.html":path==="/infrastructure"?"admin.html"
+    const file=["/","/library","/agent","/responsibilities"].includes(path)?"index.html":path==="/infrastructure"?"admin.html"
       :path.startsWith("/workspace-assets/")?path.slice(18):path.startsWith("/workspace-vendor/")?"vendor/"+path.slice(18):path.slice(1);
     if(file.includes(".."))return route.fulfill({status:404});
     try {return route.fulfill({contentType:file.endsWith(".js")?"text/javascript":file.endsWith(".css")?"text/css":file.endsWith(".json")?"application/json":file.endsWith(".webp")?"image/webp":"text/html",body:await readFile(new URL(file,root))});}
@@ -133,6 +138,33 @@ try {
     await expect(page.getByText("Follow-up cancelled before it was sent.",{exact:true})).toBeVisible();
     await expect(page.getByRole("button",{name:"Cancel follow-up",exact:true})).toHaveCount(0);
   });
+  await journey("chat makes zero responsibility requests when features.responsibilities is absent or false",async(page,state)=>{
+    await chat(page);
+    await page.locator("#library-link").click();await expect(page.locator("#library-view")).toBeVisible();
+    await page.locator("#agent-profile-link").click();await expect(page.locator("#agent-page")).toBeVisible();
+    await page.waitForTimeout(100);
+    assert.deepEqual(state.responsibilityRequests,[]);
+    state.responsibilitiesFeature=false;
+    await page.goto(origin+"/");await expect(page.locator("#message")).toBeEnabled();
+    await page.getByRole("navigation",{name:"Main navigation"}).getByRole("link",{name:"Responsibilities",exact:true}).click();
+    await expect(page.locator("#responsibilities-page")).toBeVisible();
+    await expect(page.getByText(/Responsibilities are not enabled on this server/)).toBeVisible();
+    assert.deepEqual(state.responsibilityRequests,[]);
+  });
+  await journey("draft and originals survive Chat to Responsibilities to Chat when browser storage fails",async(page,state)=>{
+    state.responsibilitiesFeature=true;
+    await chat(page);await page.evaluate(()=>{window.sameDocument=true;draftOperation=async()=>{throw new Error("draft_storage_unavailable");};Storage.prototype.setItem=()=>{throw new Error("storage blocked");};});
+    await page.locator("#message").fill("Unsaved via responsibilities");
+    await page.locator("#file-picker").setInputFiles({name:"resp-unsaved.txt",mimeType:"text/plain",buffer:Buffer.from("Originals intact")});
+    await expect(page.locator("#notice")).toBeVisible();
+    await page.getByRole("navigation",{name:"Main navigation"}).getByRole("link",{name:"Responsibilities",exact:true}).click();
+    await expect(page.locator("#responsibilities-page")).toBeVisible();
+    await page.getByRole("navigation",{name:"Main navigation"}).getByRole("link",{name:"Chat",exact:true}).click();
+    await expect(page.locator("#chat-view")).toBeVisible();
+    assert.equal(await page.evaluate(()=>window.sameDocument),true);
+    await expect(page.locator("#message")).toHaveValue("Unsaved via responsibilities");
+    assert.equal(await page.evaluate(()=>draft.attachments[0].blob.text()),"Originals intact");
+  });
 } finally {await browser.close();}
 assert.deepEqual(failures,[]);
-console.log("Eight live-app UX recovery regression journeys passed; synthetic data only.");
+console.log("Ten live-app UX recovery regression journeys passed; synthetic data only.");

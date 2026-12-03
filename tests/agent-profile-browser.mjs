@@ -56,7 +56,7 @@ try{
   await expect(page.locator("#agent-profile-link .rh-action-label")).toHaveText("Your Agent");
   await expect(page.locator("#agent-profile-link")).toHaveAttribute("aria-current","page");
   await expect(page.locator(".rh-header-name")).toHaveText("Your Agent");
-  await expect(page.locator(".rh-header-portrait>svg")).toBeHidden();await expect(page.locator("#agent-profile-link>svg")).toBeHidden();
+  await expect(page.locator(".rh-header-avatar>svg")).toBeHidden();await expect(page.locator("#agent-profile-link>svg")).toBeHidden();
   await expect(page.locator(".rh-header-status")).toHaveAttribute("aria-label","Ready for your next message");
   expect(posts.length).toBe(0);expect(profileReads).toBe(1);
   expect([...loadedPortraits].every(file=>["ember.webp","moss.webp","aster.webp","lumi.webp"].includes(file))).toBe(true);
@@ -70,7 +70,9 @@ try{
   await appearance().click();
   for(const size of [48,80,128]){
     await radio(size+" px").check();
-    expect((await page.locator(".rh-header-portrait").boundingBox()).width).toBe(size);
+    expect((await page.locator("header").boundingBox()).height).toBeLessThanOrEqual(64);
+    expect((await page.locator(".rh-header-avatar").boundingBox()).width).toBe(32);
+    expect((await page.locator(".rh-header-portrait").boundingBox()).height).toBeGreaterThanOrEqual(44);
     expect((await page.locator(".agent-profile-preview>img").boundingBox()).width).toBe(size);
   }
   await radio("80 px").check();await radio("Clay").check();await radio("Evening").check();
@@ -136,14 +138,17 @@ try{
     await appearance().click();
     for(const size of [48,80,128]){
       await radio(size+" px").check();await noOverflow();
-      const portrait=await page.locator(".rh-header-portrait").boundingBox();
-      expect(portrait.width).toBe(size);
-      const brand=await page.locator("header .brand").boundingBox();expect(portrait.y).toBeGreaterThanOrEqual(brand.y+brand.height);
+      expect((await page.locator("header").boundingBox()).height).toBeLessThanOrEqual(64);
+      const avatar=await page.locator(".rh-header-avatar").boundingBox();
+      expect(avatar.width).toBe(32);
+      const brand=await page.locator("header .brand").boundingBox();expect(avatar.y).toBeLessThan(brand.y+brand.height);
+      expect((await page.locator(".agent-profile-preview>img").boundingBox()).width).toBe(size);
     }
     await radio("80 px").check();await identity().click();
+    await expect(page.locator(".rh-header-name")).toBeHidden();
     const geometry=await page.locator(".rh-header-portrait").boundingBox();
-    expect(Math.abs(geometry.x+geometry.width/2-width/2)).toBeLessThan(1);
-    await page.locator("#navigation-toggle").click();await expect(page.locator("#agent-profile-link")).toBeFocused();
+    expect(geometry.width).toBeGreaterThanOrEqual(44);expect(geometry.height).toBeGreaterThanOrEqual(44);
+    await page.locator("#navigation-toggle").click();await expect(page.getByRole("navigation",{name:"Main navigation"}).getByRole("link",{name:"Chat",exact:true})).toBeFocused();
     expect(await page.locator("main").evaluate(node=>node.inert)).toBe(true);
     await page.keyboard.press("Escape");await expect(page.locator("#navigation-toggle")).toBeFocused();
     expect(await page.locator("main").evaluate(node=>node.inert)).toBe(false);
@@ -165,7 +170,8 @@ try{
     await page.setViewportSize({width,height:900});
     for(const size of [48,80,128]){
       await radio(size+" px").check();await noOverflow();
-      expect((await page.locator(".rh-header-portrait").boundingBox()).width).toBe(size);
+      expect((await page.locator("header").boundingBox()).height).toBeLessThanOrEqual(64);
+      expect((await page.locator(".rh-header-avatar").boundingBox()).width).toBe(32);
       expect((await page.locator(".agent-profile-preview>.rh-animated-portrait").boundingBox()).width).toBe(size);
     }
   }

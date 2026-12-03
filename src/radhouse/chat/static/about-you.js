@@ -16,7 +16,7 @@
     constructor({container,request,onAuthRequired=null}) {
       this.container=container;this.request=request;this.onAuthRequired=onAuthRequired;
       this.epoch=0;this.controller=null;
-      this.refresh=node("button","Refresh");this.refresh.type="button";
+      this.refresh=node("button","Refresh","rh-ghost");this.refresh.type="button";
       window.RadhouseIcons?.decorate(this.refresh,"refresh","Refresh");
       this.refresh.addEventListener("click",()=>{void this.load();});
       this.status=node("p",null,"about-you-status");this.status.setAttribute("role","status");this.status.setAttribute("aria-live","polite");

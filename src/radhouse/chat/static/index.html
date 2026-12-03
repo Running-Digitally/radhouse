@@ -2,17 +2,17 @@
 <html lang="en">
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>Radhouse</title><link rel="stylesheet" href="/chat.css"><link rel="stylesheet" href="/browser-view.css"><link rel="stylesheet" href="/workspace-assets/conversation-workspace.css"><link rel="stylesheet" href="/navigation.css"><link rel="stylesheet" href="/workspace-assets/about-you.css"><link rel="stylesheet" href="/workspace-assets/owner-terminal.css"><link rel="stylesheet" href="/workspace-assets/inference-controls.css"><link rel="stylesheet" href="/workspace-assets/agent-profile.css">
+  <link rel="stylesheet" href="/chat.css"><link rel="stylesheet" href="/browser-view.css"><link rel="stylesheet" href="/workspace-assets/conversation-workspace.css"><link rel="stylesheet" href="/navigation.css"><link rel="stylesheet" href="/workspace-assets/about-you.css"><link rel="stylesheet" href="/workspace-assets/owner-terminal.css"><link rel="stylesheet" href="/workspace-assets/inference-controls.css"><link rel="stylesheet" href="/workspace-assets/agent-profile.css"><link rel="stylesheet" href="/workspace-assets/responsibilities.css">
   <link rel="stylesheet" href="/workspace-vendor/xterm/xterm.css">
-  <script src="/workspace-assets/agent-portrait.js" defer></script><script src="/navigation.js" defer></script><script src="/format.js" defer></script><script src="/workspace-assets/browser-stream.js" defer></script><script src="/workspace-assets/browser-files.js" defer></script><script src="/browser-view.js" defer></script><script src="/library.js" defer></script><script src="/workspace-assets/about-you.js" defer></script><script src="/workspace-assets/inference-controls.js" defer></script><script src="/workspace-vendor/xterm/xterm.js" defer></script><script src="/workspace-vendor/xterm/addon-fit.js" defer></script><script src="/workspace-assets/owner-terminal.js" defer></script><script src="/workspace-assets/agent-profile.js" defer></script>
+  <script src="/workspace-assets/agent-portrait.js" defer></script><script src="/navigation.js" defer></script><script src="/format.js" defer></script><script src="/workspace-assets/browser-stream.js" defer></script><script src="/workspace-assets/browser-files.js" defer></script><script src="/browser-view.js" defer></script><script src="/library.js" defer></script><script src="/workspace-assets/about-you.js" defer></script><script src="/workspace-assets/inference-controls.js" defer></script><script src="/workspace-vendor/xterm/xterm.js" defer></script><script src="/workspace-vendor/xterm/addon-fit.js" defer></script><script src="/workspace-assets/owner-terminal.js" defer></script><script src="/workspace-assets/agent-profile.js" defer></script><script src="/workspace-assets/responsibilities.js" defer></script>
 <link rel="stylesheet" href="/workspace-assets/chat-experience.css">
 <script src="/workspace-assets/chat-experience.js" defer></script>
 <script src="/chat.js" defer></script>
 </head>
 <body>
 <div class="shell">
-  <header><a href="/" class="brand">Radhouse</a><button id="logout" hidden>Sign out</button></header>
-  <nav id="management-nav" aria-label="Main navigation" hidden><a href="/" id="chat-link" aria-current="page">Chat</a><a href="/library" id="library-link">Library</a><a href="/browser" id="browser-link">Browser</a><a href="/terminal" id="terminal-link">Terminal</a><a href="/about-you" id="about-you-link">About You</a><a href="/responsibilities" id="responsibilities-link">Responsibilities</a><a href="/settings" id="settings-link" data-management hidden>Settings</a><a href="/infrastructure" id="infrastructure-link" data-management hidden>Infrastructure</a></nav>
+  <header><a href="/" class="brand">Radhouse</a><button id="logout" class="rh-ghost" hidden>Sign out</button></header>
+  <nav id="management-nav" aria-label="Main navigation" hidden><a href="/" id="chat-link" aria-current="page">Chat</a><a href="/responsibilities" id="responsibilities-link">Responsibilities</a><a href="/library" id="library-link">Library</a><a href="/browser" id="browser-link">Browser</a><a href="/agent" id="agent-profile-link">Your Agent</a><a href="/about-you" id="about-you-link">About You</a><a href="/terminal" id="terminal-link">Terminal</a><a href="/settings" id="settings-link" data-management hidden>Settings</a><a href="/infrastructure" id="infrastructure-link" data-management hidden>Infrastructure</a></nav>
   <main>
     <section id="login-view" hidden>
       <h1>Welcome to Radhouse</h1><p class="intro">Sign in to continue your conversation.</p>
@@ -49,9 +49,9 @@
         <input id="file-picker" aria-label="Attach files" type="file" multiple hidden>
         <div id="notice" role="alert" hidden><span id="notice-text"></span><button id="notice-action" type="button" hidden>Retry</button></div>
         <div class="compose-footer">
-          <button id="attach" type="button" aria-label="Attach files" title="Attach files, or paste or drop them here"><span aria-hidden="true">＋</span> Attach</button>
+          <button id="attach" class="rh-ghost" type="button" aria-label="Attach files" title="Attach files, or paste or drop them here"><span aria-hidden="true">＋</span> Attach</button>
           <details id="message-options" class="message-options">
-            <summary id="message-options-toggle" aria-label="Message options" title="Message options">Message options</summary>
+            <summary id="message-options-toggle" class="rh-ghost" aria-label="Message options" title="Message options">Message options</summary>
             <div class="message-options-panel">
               <h2>Message options</h2>
               <div id="browser-context-chip" class="browser-context-chip" hidden><label><input id="use-browser-context" type="checkbox" checked><span id="browser-context-label">Include browser context</span></label><button id="open-browser-context" type="button">Open browser</button></div>
@@ -62,7 +62,6 @@
           <output id="reply-status" aria-live="polite"></output>
           <button class="primary" id="send" type="submit" title="Send · Enter on desktop, Shift+Enter for a new line">Send ↗</button>
         </div>
-        <p class="conversation-draft-hint">Enter to send · Shift+Enter for a new line · Your draft stays while you navigate</p>
       </form>
     </section>
     <section id="agent-page" class="workspace-page" aria-labelledby="agent-title" hidden>
@@ -70,7 +69,7 @@
       <div id="agent-profile-content"></div>
     </section>
     <section id="library-view" class="workspace-page" aria-labelledby="library-title" hidden>
-      <div class="workspace-heading"><div><h1 id="library-title" tabindex="-1">Library</h1><p class="intro">Your uploaded files and files shared by Radhouse.</p></div><button id="library-refresh" type="button">Refresh</button></div>
+      <div class="workspace-heading"><div><h1 id="library-title" tabindex="-1">Library</h1><p class="intro">Your uploaded files and files shared by Radhouse.</p></div><button id="library-refresh" class="rh-ghost" type="button">Refresh</button></div>
       <div class="library-filters"><label>Search files<input id="library-search" type="search" placeholder="Search by filename…" maxlength="512"></label><label>Shared by<select id="library-source"><option value="all">Everyone</option><option value="user">You</option><option value="assistant">Radhouse</option></select></label></div>
       <p><output id="library-status" aria-live="polite"></output></p>
       <div id="library-files" class="library-files"></div>
@@ -90,6 +89,10 @@
     <section id="about-you-page" class="workspace-page" aria-labelledby="about-you-title" hidden>
       <div class="workspace-heading"><div><h1 id="about-you-title" tabindex="-1">About You</h1><p class="intro">Saved notes your assistant can read.</p></div></div>
       <div id="about-you-content"></div>
+    </section>
+    <section id="responsibilities-page" class="workspace-page" aria-labelledby="responsibilities-title" hidden>
+      <div class="workspace-heading"><div><h1 id="responsibilities-title" tabindex="-1">Responsibilities</h1><p class="intro">Follow-through your assistant tracks only with your permission.</p></div></div>
+      <div id="responsibilities-content"></div>
     </section>
     <output id="loading">Opening your conversation…</output>
   </main>

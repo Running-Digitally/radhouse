@@ -288,3 +288,27 @@ def test_owner_requested_version_can_be_named_in_a_coverage_caveat():
     result['preparation'] = 'Apply criterion 2.4.13.'
     with pytest.raises(ValueError, match='unsupported_research_reference'):
         contract.citations(result, evidence)
+
+
+def test_research_changed_source_sets_needs_attention_and_research_edit_clears_it(pilot):
+    review, identifier = enable(pilot)
+    claim = review.claim(research_capable=True)
+    first_evidence = packet(identifier, pilot[2][0], PUBLIC_TEXT)
+    prompt = review.attach_research(claim['review_id'], first_evidence)['prompt']
+    first_source = first_evidence['items'][0]['sources'][0]
+    assert review.complete(claim['review_id'], output(snapshot(prompt), 'update',
+        citations=[{'source_id': first_source['id'], 'quote': PUBLIC_TEXT}])) == {'status': 'ready'}
+    assert review.item(identifier)['followup']['needs_attention'] is False
+
+    pilot[2][0] += 86401
+    claim = review.claim(research_capable=True)
+    changed_text = 'Updated guidance: include a concrete deadline and verification criteria.'
+    second_evidence = packet(identifier, pilot[2][0], changed_text)
+    prompt = review.attach_research(claim['review_id'], second_evidence)['prompt']
+    second_source = second_evidence['items'][0]['sources'][0]
+    assert review.complete(claim['review_id'], output(snapshot(prompt), 'update',
+        citations=[{'source_id': second_source['id'], 'quote': changed_text}])) == {'status': 'ready'}
+    assert review.item(identifier)['followup']['needs_attention'] is True
+
+    review.followup_action(identifier, {'action': 'research', 'revision': 2, 'question': ''})
+    assert review.item(identifier)['followup']['needs_attention'] is False

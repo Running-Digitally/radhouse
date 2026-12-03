@@ -445,3 +445,32 @@ def test_chat_context_reports_scope_pause_failure_and_no_timed_reminder(pilot):
     review.set_active('conversation', 1, True)
     allowed[0] = False
     assert 'Source permission is paused' in review.chat_context()
+
+
+def test_session_features_and_single_responsibilities_route_on_chat_app(tmp_path):
+    from fastapi.testclient import TestClient
+    from radhouse.chat.app import create_app
+    from radhouse.chat.commitment_routes import install_commitment_review
+    from radhouse.chat.service import ChatService
+    from tests.test_minimal_chat import SyntheticAuth, SyntheticHermes
+
+    auth, hermes = SyntheticAuth(), SyntheticHermes()
+    store = ChatStore(tmp_path / "chat.sqlite3")
+    service = ChatService(store, hermes.client, owner_id="alice", clock=lambda: 1000)
+    review = CommitmentReview(tmp_path / "review.sqlite3", store, "alice", lambda *_: True, clock=lambda: 1000)
+    app = create_app(auth, service)
+    install_commitment_review(app, auth, service, review, "w" * 43)
+    route_paths = [getattr(route, "path", None) for route in app.routes]
+    assert route_paths.count("/responsibilities") == 1
+    try:
+        with TestClient(app, base_url="http://127.0.0.1") as client:
+            client.cookies.set(auth.cookie_name, "synthetic-cookie")
+            session = client.get("/auth/session")
+            assert session.status_code == 200
+            assert session.json()["features"]["responsibilities"] is True
+            page = client.get("/responsibilities")
+            assert page.status_code == 200
+            assert 'id="responsibilities-link"' in page.text
+            assert client.get("/chat/responsibilities/commitments").status_code == 200
+    finally:
+        hermes.client.close()

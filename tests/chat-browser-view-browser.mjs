@@ -57,7 +57,8 @@ await context.route(`${origin}/**`,async route=>{
     "/chat.js":"chat.js","/chat.css":"chat.css","/format.js":"format.js",
     "/browser-view.js":"browser-view.js","/browser-view.css":"browser-view.css",
     "/navigation.js":"navigation.js","/navigation.css":"navigation.css",
-    "/library.js":"library.js","/icons/pdf.svg":"icons/pdf.svg"}[path];
+    "/library.js":"library.js","/icons/pdf.svg":"icons/pdf.svg",
+    "/workspace-assets/responsibilities.js":"responsibilities.js","/workspace-assets/responsibilities.css":"responsibilities.css"}[path];
   if(!file)return route.fulfill({status:404});
   return route.fulfill({status:200,contentType:file.endsWith(".js")?"text/javascript":file.endsWith(".css")?"text/css":file.endsWith(".svg")?"image/svg+xml":"text/html",body:await readFile(new URL(file,staticRoot)),headers:{"Content-Security-Policy":"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob:; connect-src 'self'; base-uri 'none'"}});
 });

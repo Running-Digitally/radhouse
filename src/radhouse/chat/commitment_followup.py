@@ -235,6 +235,7 @@ def publish(db, results, snapshot, mandate, source_hash, now):
                    (now, source_hash, now + DAY, identifier))
         research.record(db, identifier, snapshot)
         if result['action'] == 'quiet':
+            db.execute('UPDATE followups SET latest_notice_id=NULL WHERE id=?', (identifier,))
             continue
         note = {**result, 'created_at': now}
         if 'citations' in result:
@@ -274,6 +275,15 @@ def present(db, identifier):
         return None
     value = {key: row[key] for key in ('state', 'revision', 'started_at', 'next_review_at',
               'snoozed_until', 'last_review_at', 'progress', 'attention_at')}
-    value['latest_note'] = json.loads(row['latest_note']) if row['latest_note'] else None
+    latest_note = json.loads(row['latest_note']) if row['latest_note'] else None
+    value['latest_note'] = latest_note
+    value['needs_attention'] = bool(row['latest_notice_id']) or bool(
+        row['state'] == 'active'
+        and latest_note
+        and latest_note.get('action') == 'completion_check'
+        and row['last_review_at'] is not None
+        and latest_note.get('created_at') == row['last_review_at']
+        and bool(row['last_input_hash'])
+    )
     value['research'] = research.present(row)
     return value

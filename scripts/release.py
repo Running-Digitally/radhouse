@@ -191,7 +191,7 @@ def static_route(name):
         return None
     name = name.removeprefix(STATIC)
     direct = {"chat.js", "chat.css", "format.js", "browser-view.js", "browser-view.css", "navigation.js", "navigation.css", "library.js", "admin.js", "admin.css", "mobile-browser.js", "mobile-browser.css"}
-    workspace = {"chat-experience.js", "chat-experience.css", "about-you.js", "about-you.css", "owner-terminal.js", "owner-terminal.css", "inference-controls.js", "inference-controls.css", "agent-profile.js", "agent-profile.css", "agent-portrait.js"}
+    workspace = {"chat-experience.js", "chat-experience.css", "about-you.js", "about-you.css", "owner-terminal.js", "owner-terminal.css", "inference-controls.js", "inference-controls.css", "agent-profile.js", "agent-profile.css", "agent-portrait.js", "responsibilities.js", "responsibilities.css", "conversation-workspace.css"}
     if name == "index.html":
         return "/"
     if name == "mobile-browser.html":

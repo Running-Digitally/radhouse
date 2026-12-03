@@ -2,14 +2,14 @@
 // Navigation uses only loaded, owner-authorized turns; no transcript is persisted here.
 window.RadhouseChatExperience = class {
   constructor({root, pane, messages, quote, onBrowse}) {
-    this.pane=pane; this.messages=messages; this.quote=quote; this.onBrowse=onBrowse; this.rows=[];
+    this.root=root; this.pane=pane; this.messages=messages; this.quote=quote; this.onBrowse=onBrowse; this.rows=[];
     this.toolbar=document.createElement("div"); this.toolbar.className="conversation-toolbar";
-    const heading=document.createElement("div"), title=document.createElement("strong"); title.textContent="Your conversation";
-    this.status=document.createElement("span"); this.status.className="conversation-status"; this.status.setAttribute("role","status");
-    heading.append(title,this.status);
-    this.toggle=document.createElement("button"); this.toggle.type="button"; this.toggle.textContent="Find in conversation";
+    this.toggle=document.createElement("button"); this.toggle.type="button"; this.toggle.className="conversation-find-trigger rh-ghost";
+    this.toggle.textContent="Find";
+    this.toggle.setAttribute("aria-label","Find in conversation");
     this.toggle.setAttribute("aria-expanded","false"); this.toggle.setAttribute("aria-controls","conversation-finder");
-    this.toolbar.append(heading,this.toggle);
+    window.RadhouseIcons?.decorate(this.toggle,"search","Find",{accessibleLabel:"Find in conversation"});
+    this.toolbar.append(this.toggle);
     this.panel=document.createElement("section"); this.panel.id="conversation-finder"; this.panel.className="conversation-finder"; this.panel.hidden=true;
     const label=document.createElement("label"); label.textContent="Search loaded messages";
     this.search=document.createElement("input"); this.search.type="search"; this.search.placeholder="Find a question, reply, or idea…"; this.search.maxLength=200; label.append(this.search);
@@ -18,7 +18,14 @@ window.RadhouseChatExperience = class {
     this.panel.append(label,this.count,this.results); root.prepend(this.toolbar,this.panel);
     this.toggle.addEventListener("click",()=>this.setOpen(this.panel.hidden));
     this.search.addEventListener("input",()=>this.renderResults());
-    this.panel.addEventListener("keydown",event=>{if(event.key==="Escape"){this.setOpen(false);this.toggle.focus();}});
+    this.panel.addEventListener("keydown",event=>{if(event.key==="Escape"){event.preventDefault();this.setOpen(false);this.toggle.focus();}});
+    document.addEventListener("keydown",event=>{
+      if(this.root.hidden || !this.root.getClientRects().length)return;
+      if((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase()==="k"){
+        event.preventDefault();
+        this.setOpen(this.panel.hidden);
+      }
+    });
   }
   setOpen(open) {
     this.panel.hidden=!open; this.toggle.setAttribute("aria-expanded",String(open));
@@ -26,9 +33,6 @@ window.RadhouseChatExperience = class {
   }
   update(rows) {
     this.rows=rows;
-    const active=rows.filter(row=>!['completed','failed','interrupted','cancelled'].includes(row.status));
-    const status=active.length ? "Work in progress · you can leave and return" : "One conversation, wherever you return";
-    if(this.status.textContent!==status)this.status.textContent=status;
     if(!this.panel.hidden)this.renderResults();
   }
   renderResults() {
@@ -58,8 +62,8 @@ window.RadhouseChatExperience = class {
     }
   }
   replyAction(turn) {
-    const button=document.createElement("button"); button.type="button"; button.className="quote-answer"; button.textContent="Quote in reply";
+    const button=document.createElement("button"); button.type="button"; button.className="quote-answer rh-ghost"; button.textContent="Quote in reply";
     button.addEventListener("click",()=>this.quote(turn.output || turn.text)); return button;
   }
-  clear() {this.rows=[];this.resultsKey=null;this.search.value="";this.results.replaceChildren();this.setOpen(false);this.status.textContent="";}
+  clear() {this.rows=[];this.resultsKey=null;this.search.value="";this.results.replaceChildren();this.setOpen(false);}
 };

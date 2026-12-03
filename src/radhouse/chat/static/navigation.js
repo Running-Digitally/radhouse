@@ -6,6 +6,8 @@ window.RadhouseIcons = (() => {
   const paths = Object.freeze({
     chat: [["M7 4h10a4 4 0 0 1 4 4v6a4 4 0 0 1-4 4h-6l-5 3v-3a3 3 0 0 1-3-3V8a4 4 0 0 1 4-4Z","shell"],["M8 9h8","write1"],["M8 13h5","write2"]],
     library: [["M3 8h18v10q0 2-2 2H5q-2 0-2-2Z","shell"],["M3 8V6q0-1 1-1h6l2 3","lid"],["M7 12h10","write1"],["M7 16h7","write2"]],
+    responsibilities: [["M12 3 5 6v6c0 4.5 3 7.8 7 9 4-1.2 7-4.5 7-9V6l-7-3Z","shell"],["m9 12 2 2 4-4","write1"]],
+    search: [["M11 17a6 6 0 1 1 0-12 6 6 0 0 1 0 12Z","write1"],["m20 20-4.35-4.35","write2"]],
     browser: [["M4 3h16q1 0 1 1v16q0 1-1 1H4q-1 0-1-1V4q0-1 1-1Z","shell"],["M3 9h4V6h6v3h8","tab"],["M7 13h10","write1"],["M7 17h6","write2"]],
     settings: [["M4 7h16M4 17h16","rails"],["M9 4v6","slider1"],["M15 14v6","slider2"]],
     infrastructure: [["M5 3h14a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z","server1"],["M5 13h14a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4a2 2 0 0 1 2-2Z","server2"],["M7 7h.01","led1"],["M7 17h.01","led2"],["M12 7h5","write1"],["M12 17h5","write2"]],
@@ -268,11 +270,15 @@ window.RadhouseIcons = (() => {
   agentLink.id="agent-profile-link";agentLink.classList.add("rh-agent-nav");
   const identity=document.createElement("div");identity.className="rh-header-identity";identity.hidden=true;
   const portraitLink=document.createElement("a");portraitLink.href="/agent";portraitLink.className="rh-header-portrait";portraitLink.setAttribute("aria-label","Customize Your Agent");
-  const portrait=document.createElement("img");portrait.alt="";portrait.width=portrait.height=44;portrait.decoding="async";portrait.hidden=true;
-  const fallbackPortrait=icons.create("agent");portraitLink.append(fallbackPortrait,portrait);
+  const avatar=document.createElement("span");avatar.className="rh-header-avatar";
+  const portrait=document.createElement("img");portrait.alt="";portrait.width=portrait.height=32;portrait.decoding="async";portrait.hidden=true;
+  const fallbackPortrait=icons.create("agent");avatar.append(fallbackPortrait,portrait);
   const identityName=document.createElement("span");identityName.className="rh-header-name";identityName.textContent="Your Agent";
+  portraitLink.append(avatar,identityName);
   const liveStatus=document.createElement("span");liveStatus.className="rh-header-status";liveStatus.setAttribute("role","img");liveStatus.setAttribute("aria-label","Agent status unavailable");liveStatus.hidden=true;
-  liveStatus.append(icons.create("agent"));identity.append(portraitLink,identityName,liveStatus);header.append(identity);
+  liveStatus.append(icons.create("agent"));identity.append(portraitLink,liveStatus);
+  const logoutButton=header.querySelector("#logout");
+  if(logoutButton)logoutButton.before(identity);else header.append(identity);
   let profile=null,profileEntry=null,agentStatus=null;
   function renderProfile(){
     const name=profile?.name || "Your Agent";identityName.textContent=name;portraitLink.setAttribute("aria-label","Customize "+name);
@@ -286,10 +292,60 @@ window.RadhouseIcons = (() => {
       window.RadhousePortrait?.clear(portrait);if(navPortrait)window.RadhousePortrait?.clear(navPortrait);portrait.removeAttribute("src");portrait.hidden=true;fallbackPortrait.removeAttribute("hidden");navPortrait?.remove();agentLink.querySelector(".rh-icon").removeAttribute("hidden");
     }
   }
-  const destinations = {"/agent": "agent", "/": "chat", "/library": "library", "/browser": "browser", "/terminal": "terminal",
+  const destinations = {"/agent": "agent", "/": "chat", "/responsibilities": "responsibilities", "/library": "library", "/browser": "browser", "/terminal": "terminal",
     "/about-you": "about-you", "/settings": "settings", "/infrastructure": "infrastructure"};
   for (const link of nav.querySelectorAll("a[href]")) {
     const name = destinations[new URL(link.href).pathname]; if (name) icons.decorate(link, name);
+  }
+  const groupDefs = [
+    {id: "workspace", label: "Workspace", paths: ["/", "/responsibilities", "/library", "/browser"]},
+    {id: "companion", label: "Companion", paths: ["/agent", "/about-you"]},
+    {id: "tools", label: "Tools", paths: ["/terminal", "/settings", "/infrastructure"]},
+  ];
+  const linksByPath = new Map([...nav.querySelectorAll("a[href]")].map(node => [new URL(node.href).pathname, node]));
+  const grouped = [];
+  for (const def of groupDefs) {
+    const members = def.paths.map(path => linksByPath.get(path)).filter(Boolean);
+    if (!members.length) continue;
+    const group = document.createElement("div");
+    group.className = "nav-group";
+    group.dataset.navGroup = def.id;
+    group.setAttribute("role", "group");
+    const headingId = "nav-group-" + def.id;
+    group.setAttribute("aria-labelledby", headingId);
+    const title = document.createElement("span");
+    title.id = headingId;
+    title.className = "nav-group-label";
+    title.textContent = def.label;
+    group.append(title, ...members);
+    grouped.push(group);
+    for (const member of members) linksByPath.delete(new URL(member.href).pathname);
+  }
+  nav.replaceChildren(...grouped, ...linksByPath.values());
+  const responsibilitiesLink = nav.querySelector('a[href="/responsibilities"]');
+  const attentionSr = document.createElement("span");
+  attentionSr.id = "responsibilities-attention-sr";
+  attentionSr.className = "sr-only";
+  if (responsibilitiesLink) nav.append(attentionSr);
+  function setResponsibilitiesAttention(count) {
+    if (!responsibilitiesLink) return;
+    const n = Number.isFinite(count) && count > 0 ? Math.floor(count) : 0;
+    let badge = responsibilitiesLink.querySelector(".nav-badge");
+    if (n > 0) {
+      if (!badge) {
+        badge = document.createElement("span");
+        badge.className = "nav-badge";
+        badge.setAttribute("aria-hidden", "true");
+        responsibilitiesLink.append(badge);
+      }
+      badge.textContent = String(n);
+      attentionSr.textContent = n === 1 ? "1 item needs your attention" : `${n} items need your attention`;
+      responsibilitiesLink.setAttribute("aria-describedby", attentionSr.id);
+    } else {
+      badge?.remove();
+      attentionSr.textContent = "";
+      responsibilitiesLink.removeAttribute("aria-describedby");
+    }
   }
   const backdrop = document.createElement("button");
   backdrop.type = "button"; backdrop.className = "navigation-backdrop";
@@ -381,13 +437,17 @@ window.RadhouseIcons = (() => {
     update(session) {
       authenticated = Boolean(session);
       for (const link of nav.querySelectorAll("[data-management]")) { link.hidden = session?.management?.read !== true; }
+      for (const group of nav.querySelectorAll(".nav-group")) {
+        group.hidden = [...group.querySelectorAll("a[href]")].every(node => node.hidden);
+      }
       for (const link of nav.querySelectorAll("a[href]")) {
         if (new URL(link.href).pathname === location.pathname) { link.setAttribute("aria-current", "page"); }
         else { link.removeAttribute("aria-current"); }
       }
-      if (!authenticated) { drawerOpen = false;profile=null;profileEntry=null;agentStatus=null;liveStatus.hidden=true;renderProfile(); }
+      if (!authenticated) { drawerOpen = false;profile=null;profileEntry=null;agentStatus=null;liveStatus.hidden=true;renderProfile();setResponsibilitiesAttention(0); }
       render();
     },
+    setResponsibilitiesAttention,
     setProfile(value,entry=null){profile=value;profileEntry=entry;renderProfile();},
     setAgentState(state,text){
       if(!icons.agentStates.includes(state)){agentStatus=null;liveStatus.hidden=true;return;}

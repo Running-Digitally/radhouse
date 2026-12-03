@@ -97,7 +97,7 @@ await context.route(`${origin}/**`,async route=>{
     return json({turns,older_before:null,accepted_request_id:turn.request_id});
   }
   const file={"/":"index.html","/browser":"index.html","/library":"index.html","/chat.js":"chat.js","/chat.css":"chat.css","/format.js":"format.js",
-    "/browser-view.js":"browser-view.js","/browser-view.css":"browser-view.css","/navigation.js":"navigation.js","/navigation.css":"navigation.css","/library.js":"library.js"}[path];
+    "/browser-view.js":"browser-view.js","/browser-view.css":"browser-view.css","/navigation.js":"navigation.js","/navigation.css":"navigation.css","/library.js":"library.js","/workspace-assets/responsibilities.js":"responsibilities.js","/workspace-assets/responsibilities.css":"responsibilities.css"}[path];
   if(!file)return route.fulfill({status:404});
   return route.fulfill({contentType:file.endsWith(".js")?"text/javascript":file.endsWith(".css")?"text/css":"text/html",body:await readFile(new URL(file,staticRoot))});
 });
