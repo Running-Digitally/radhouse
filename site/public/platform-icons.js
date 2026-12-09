@@ -6,6 +6,8 @@ window.RadhouseIcons = (() => {
   const paths = Object.freeze({
     chat: [["M7 4h10a4 4 0 0 1 4 4v6a4 4 0 0 1-4 4h-6l-5 3v-3a3 3 0 0 1-3-3V8a4 4 0 0 1 4-4Z","shell"],["M8 9h8","write1"],["M8 13h5","write2"]],
     library: [["M3 8h18v10q0 2-2 2H5q-2 0-2-2Z","shell"],["M3 8V6q0-1 1-1h6l2 3","lid"],["M7 12h10","write1"],["M7 16h7","write2"]],
+    responsibilities: [["M12 3 5 6v6c0 4.5 3 7.8 7 9 4-1.2 7-4.5 7-9V6l-7-3Z","shell"],["m9 12 2 2 4-4","write1"]],
+    search: [["M11 17a6 6 0 1 1 0-12 6 6 0 0 1 0 12Z","write1"],["m20 20-4.35-4.35","write2"]],
     browser: [["M4 3h16q1 0 1 1v16q0 1-1 1H4q-1 0-1-1V4q0-1 1-1Z","shell"],["M3 9h4V6h6v3h8","tab"],["M7 13h10","write1"],["M7 17h6","write2"]],
     settings: [["M4 7h16M4 17h16","rails"],["M9 4v6","slider1"],["M15 14v6","slider2"]],
     infrastructure: [["M5 3h14a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z","server1"],["M5 13h14a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4a2 2 0 0 1 2-2Z","server2"],["M7 7h.01","led1"],["M7 17h.01","led2"],["M12 7h5","write1"],["M12 17h5","write2"]],
@@ -33,11 +35,13 @@ window.RadhouseIcons = (() => {
   const preferenceKey="radhouse.appearance.icon-animation";
   const reduced=matchMedia("(prefers-reduced-motion: reduce)");
   const agentStates=Object.freeze(["ready","idle","thinking","working","waiting","paused","complete","error"]);
-  let enabled=true, preferenceSaved=true;
+  let enabled=true, stateEnabled=true, managedMotion=false, preferenceSaved=true;
   try {enabled=localStorage.getItem(preferenceKey)!=="off";} catch (_) { preferenceSaved=false; }
+  stateEnabled=enabled;
   function effective(){return enabled && !reduced.matches;}
   function applyPreference(){
     document.documentElement.dataset.iconAnimation=effective()?"on":"off";
+    document.documentElement.dataset.agentStateMotion=stateEnabled && !reduced.matches?"on":"off";
     if(!effective())for(const animation of [...running])animation.cancel();
     for(const input of document.querySelectorAll('[data-icon-animation-toggle]'))input.checked=enabled;
     for(const note of document.querySelectorAll('.rh-appearance-note'))note.textContent=
@@ -48,13 +52,19 @@ window.RadhouseIcons = (() => {
   }
   function setEnabled(value){
     enabled=Boolean(value);let saved=true;
+    if(!managedMotion)stateEnabled=enabled;
     try {localStorage.setItem(preferenceKey,enabled?"on":"off");}catch(_){saved=false;}
     preferenceSaved=saved;applyPreference();return saved;
   }
+  function setMotionPreferences({iconMotion=true,stateMotion=true}={}){
+    managedMotion=true;enabled=Boolean(iconMotion);stateEnabled=Boolean(stateMotion);applyPreference();
+  }
   reduced.addEventListener("change",applyPreference);
   window.addEventListener("storage",event=>{
+    if(managedMotion)return;
     if(event.key===preferenceKey || event.key===null){
       try {enabled=localStorage.getItem(preferenceKey)!=="off";}catch(_){return;}
+      stateEnabled=enabled;
       applyPreference();
     }
   });
@@ -217,5 +227,5 @@ window.RadhouseIcons = (() => {
   function busy(node,pending){node.setAttribute("aria-busy",String(pending));if(pending)node.dataset.state="pending";else delete node.dataset.state;}
   applyPreference();
   return Object.freeze({create,decorate,busy,press:node=>motion(node,true),hover:node=>motion(node),setAgentState,agentStates,
-    names:Object.freeze(Object.keys(paths)),appearanceControl,setEnabled,enabled:()=>enabled,effective,reduced:()=>reduced.matches});
+    names:Object.freeze(Object.keys(paths)),appearanceControl,setEnabled,setMotionPreferences,enabled:()=>enabled,effective,reduced:()=>reduced.matches});
 })();
