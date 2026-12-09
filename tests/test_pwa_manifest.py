@@ -1,0 +1,97 @@
+"""Validate the installable PWA manifest structure, palette, and brand icon references."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import re
+import xml.etree.ElementTree as ET
+
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+MANIFEST_PATH = REPO_ROOT / "src" / "radhouse" / "chat" / "static" / "manifest.webmanifest"
+BRAND_DIR = REPO_ROOT / "brand"
+HEX_COLOR = re.compile(r"^#[0-9a-f]{6}$")
+VALID_PURPOSES = {"any", "maskable", "monochrome"}
+
+
+def _load_manifest() -> dict:
+    raw = MANIFEST_PATH.read_text(encoding="utf-8")
+    data = json.loads(raw)
+    assert isinstance(data, dict)
+    return data
+
+
+def _assert_same_origin_path(value: object) -> str:
+    assert isinstance(value, str) and value.startswith("/")
+    assert not value.startswith("//")
+    assert ":" not in value
+    assert ".." not in value.split("/")
+    return value
+
+
+def test_manifest_exists_and_is_bounded_json() -> None:
+    assert MANIFEST_PATH.is_file()
+    raw = MANIFEST_PATH.read_bytes()
+    assert 0 < len(raw) < 8192
+    data = json.loads(raw.decode("utf-8"))
+    assert isinstance(data, dict)
+
+
+def test_manifest_identity_display_and_palette() -> None:
+    manifest = _load_manifest()
+    assert manifest["id"] == "/"
+    assert manifest["name"] == "Radhouse"
+    assert manifest["short_name"] == "Radhouse"
+    assert len(manifest["short_name"]) <= 12
+    assert isinstance(manifest["description"], str) and manifest["description"].strip()
+    assert manifest["lang"] == "en"
+    assert manifest["dir"] == "ltr"
+    assert manifest["start_url"] == "/"
+    assert manifest["scope"] == "/"
+    assert manifest["display"] == "standalone"
+    assert manifest["background_color"] == "#f3efe5"
+    assert manifest["theme_color"] == "#315d4b"
+    assert HEX_COLOR.fullmatch(manifest["background_color"])
+    assert HEX_COLOR.fullmatch(manifest["theme_color"])
+    assert manifest["categories"] == ["productivity", "utilities"]
+
+
+def test_manifest_paths_are_same_origin_relative() -> None:
+    manifest = _load_manifest()
+    for field in ("id", "start_url", "scope"):
+        _assert_same_origin_path(manifest[field])
+    for icon in manifest["icons"]:
+        _assert_same_origin_path(icon["src"])
+
+
+def test_manifest_icons_reference_verified_brand_svgs() -> None:
+    manifest = _load_manifest()
+    icons = manifest["icons"]
+    assert isinstance(icons, list) and len(icons) >= 2
+    referenced_sources: set[str] = set()
+    purposes_seen: set[str] = set()
+    for icon in icons:
+        assert isinstance(icon, dict)
+        src = _assert_same_origin_path(icon["src"])
+        assert src.startswith("/workspace-assets/")
+        assert icon["sizes"] == "any"
+        assert icon["type"] == "image/svg+xml"
+        purpose = icon["purpose"]
+        assert isinstance(purpose, str) and purpose in VALID_PURPOSES
+        purposes_seen.add(purpose)
+        referenced_sources.add(src)
+        asset_name = src.removeprefix("/workspace-assets/")
+        assert "/" not in asset_name
+        brand_svg = BRAND_DIR / asset_name
+        assert brand_svg.is_file(), f"Missing canonical brand SVG for {src}: {brand_svg}"
+        root = ET.fromstring(brand_svg.read_text(encoding="utf-8"))
+        assert root.tag.endswith("svg")
+    assert "/workspace-assets/favicon.svg" in referenced_sources
+    assert "/workspace-assets/radhouse-mark.svg" in referenced_sources
+    assert {"any", "maskable"} <= purposes_seen
+
+
+def test_manifest_has_no_external_or_personal_references() -> None:
+    raw = MANIFEST_PATH.read_text(encoding="utf-8").lower()
+    for forbidden in ("http://", "https://", "data:", "sati.sh", "satishsurath", "runningdigitally"):
+        assert forbidden not in raw

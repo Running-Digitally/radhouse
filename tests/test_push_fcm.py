@@ -5,7 +5,7 @@ import httpx
 import pytest
 
 from radhouse.chat.push import PushResult, notification
-from radhouse.chat.push_fcm import APP_ID, FCMSender
+from radhouse.chat.push_fcm import DEFAULT_APP_ID, FCMSender
 
 
 TOKEN = "synthetic-registration-token-0001"
@@ -30,11 +30,59 @@ def test_fixed_provider_generic_content_and_app_scope(platform):
     assert message["data"] == DATA
     assert message["notification"] == {"title": "Radhouse", "body": "Your Radhouse reply is ready"}
     if platform == "ios":
-        assert message["apns"]["headers"]["apns-topic"] == APP_ID
+        assert message["apns"]["headers"]["apns-topic"] == DEFAULT_APP_ID
         assert message["apns"]["headers"]["apns-collapse-id"] == DATA["event_id"]
     else:
-        assert message["android"]["restricted_package_name"] == APP_ID
+        assert message["android"]["restricted_package_name"] == DEFAULT_APP_ID
         assert message["android"]["notification"]["tag"] == DATA["event_id"]
+
+
+@pytest.mark.parametrize("platform", ["ios", "android"])
+def test_custom_app_id_parameterizes_platform_scope(platform):
+    calls = []
+    custom_app_id = "org.example.selfhosted_radhouse"
+    def provider(request):
+        calls.append(request)
+        return httpx.Response(200, json={"name": "projects/synthetic-project/messages/test"})
+    sender = FCMSender("synthetic-project", lambda: "synthetic-oauth",
+                       transport=httpx.MockTransport(provider), app_id=custom_app_id)
+    try:
+        assert sender.app_id == custom_app_id
+        assert sender(TOKEN, platform, DATA) == PushResult("sent")
+    finally:
+        sender.close()
+    message = json.loads(calls[0].content)["message"]
+    if platform == "ios":
+        assert message["apns"]["headers"]["apns-topic"] == custom_app_id
+    else:
+        assert message["android"]["restricted_package_name"] == custom_app_id
+
+
+def test_default_app_id_is_synthetic_and_none_falls_back_gracefully():
+    assert DEFAULT_APP_ID == "com.example.radhouse"
+    sender = FCMSender("synthetic-project", lambda: "synthetic-oauth", app_id=None)
+    try:
+        assert sender.app_id == DEFAULT_APP_ID
+    finally:
+        sender.close()
+
+
+@pytest.mark.parametrize("bad_app_id", [
+    "",
+    "radhouse",
+    "com.",
+    ".com.radhouse",
+    "com..radhouse",
+    "123.example.radhouse",
+    "com.example.rad-house",
+    "com.example.radhouse\r\nX-Injected: 1",
+    "com.example.radhouse ",
+    "a" + ".b" * 130,
+    123,
+])
+def test_invalid_app_id_rejected(bad_app_id):
+    with pytest.raises(ValueError, match="invalid_push_app_id"):
+        FCMSender("synthetic-project", lambda: "synthetic-oauth", app_id=bad_app_id)
 
 
 @pytest.mark.parametrize("status,body,expected", [
