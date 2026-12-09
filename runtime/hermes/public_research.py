@@ -59,26 +59,81 @@ def load_contract():
 contract = load_contract()
 
 
-def public_address(url: str, *, resolver=socket.getaddrinfo) -> bool:
-    """Require a safe public HTTPS URL whose resolved IPv4 addresses are strictly global."""
+def _is_strictly_public_ip(addr: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        addr = addr.ipv4_mapped
+    return (
+        addr.is_global
+        and not addr.is_private
+        and not addr.is_loopback
+        and not addr.is_link_local
+        and not addr.is_multicast
+        and not addr.is_reserved
+        and not addr.is_unspecified
+    )
+
+
+def resolve_public_ipv4(url: str, *, resolver=socket.getaddrinfo) -> list[str] | None:
+    """Resolve hostname once, verify every returned IP is strictly public, and return global IPv4 list."""
     if not contract.public_url(url):
-        return False
-    hostname = urlsplit(url).hostname
+        return None
+    parsed = urlsplit(url)
+    hostname = parsed.hostname
     if not hostname:
-        return False
+        return None
+    port = parsed.port or 443
     try:
-        v4_rows = resolver(hostname, 443, socket.AF_INET, socket.SOCK_STREAM)
-        if not v4_rows:
-            return False
-        for row in v4_rows:
+        all_rows = resolver(hostname, port, socket.AF_UNSPEC, socket.SOCK_STREAM)
+        if not all_rows:
+            return None
+        v4_ips: list[str] = []
+        for row in all_rows:
             addr = ipaddress.ip_address(row[4][0])
-            if not isinstance(addr, ipaddress.IPv4Address) or not addr.is_global:
-                return False
-        # Also verify no non-global address (e.g. loopback/ULA IPv6) is advertised.
-        all_rows = resolver(hostname, 443, socket.AF_UNSPEC, socket.SOCK_STREAM)
-        return bool(all_rows) and all(ipaddress.ip_address(row[4][0]).is_global for row in all_rows)
+            if not _is_strictly_public_ip(addr):
+                return None
+            if isinstance(addr, ipaddress.IPv4Address):
+                v4_ips.append(str(addr))
+        if not v4_ips:
+            return None
+        return list(dict.fromkeys(v4_ips))
     except (ValueError, OSError):
-        return False
+        return None
+
+
+def public_address(url: str, *, resolver=socket.getaddrinfo) -> bool:
+    """Require a safe public HTTPS URL whose resolved addresses are strictly public and include global IPv4."""
+    return bool(resolve_public_ipv4(url, resolver=resolver))
+
+
+def _pin_url_to_ip(url: str, pinned_ip: str) -> tuple[str, dict[str, str], dict[str, str]]:
+    parsed = urlsplit(url)
+    host_header = parsed.netloc
+    port = parsed.port
+    pinned_netloc = f"{pinned_ip}:{port}" if port is not None else pinned_ip
+    pinned_url = parsed._replace(netloc=pinned_netloc).geturl()
+    return pinned_url, {"Host": host_header}, {"sni_hostname": parsed.hostname or ""}
+
+
+def _prepare_request_target(
+    base_url: str,
+    *,
+    query_string: str | None = None,
+    transport=None,
+    address_check=public_address,
+    resolver=None,
+) -> tuple[str, dict[str, str], dict[str, str]] | None:
+    if transport is not None and resolver is None:
+        if not address_check(base_url):
+            return None
+        full = f"{base_url}?{query_string}" if query_string else base_url
+        return full, {}, {}
+    if address_check is not public_address and not address_check(base_url):
+        return None
+    ips = resolve_public_ipv4(base_url, resolver=resolver or socket.getaddrinfo)
+    if not ips:
+        return None
+    full = f"{base_url}?{query_string}" if query_string else base_url
+    return _pin_url_to_ip(full, ips[0])
 
 
 def clipped(value: str, size: int) -> str:
@@ -142,12 +197,13 @@ class _TextExtractor(HTMLParser):
 
 
 def _extract_ddg_target(href: str) -> str | None:
-    if href.startswith("https://"):
-        return href
+    if not isinstance(href, str):
+        return None
+    href = href.strip()
     if href.startswith("//"):
         href = "https:" + href
     parsed = urlsplit(href)
-    if "uddg" in parsed.query:
+    if parsed.query and "uddg" in parsed.query:
         targets = parse_qs(parsed.query).get("uddg")
         if targets:
             candidate = unquote(targets[0])
@@ -155,6 +211,11 @@ def _extract_ddg_target(href: str) -> str | None:
             if parts.scheme == "https" and parts.hostname:
                 # Strip query/fragment because research_contract.public_url forbids them.
                 return parts._replace(query="", fragment="").geturl()
+        return None
+    if parsed.scheme == "https" and parsed.hostname:
+        if parsed.hostname.lower().endswith("duckduckgo.com"):
+            return None
+        return href
     return None
 
 
@@ -165,11 +226,19 @@ def direct_search(
     transport=None,
     address_check=public_address,
     search_url: str = DEFAULT_SEARCH_URL,
+    resolver=None,
 ) -> str:
     """Keyless, global-IPv4-guarded public search returning bounded candidate URLs."""
-    if transport is None and not address_check(search_url):
+    prepared = _prepare_request_target(
+        search_url,
+        query_string=urlencode({"q": query}),
+        transport=transport,
+        address_check=address_check,
+        resolver=resolver,
+    )
+    if prepared is None:
         return json.dumps({"success": False, "data": {"served_by": contract.PROVIDER, "web": []}})
-    url = f"{search_url}?{urlencode({'q': query})}"
+    target_url, extra_headers, extensions = prepared
     try:
         with httpx.Client(
             timeout=REQUEST_TIMEOUT_SECONDS,
@@ -178,16 +247,21 @@ def direct_search(
             transport=transport,
             headers={"User-Agent": USER_AGENT, "Accept": "text/html,application/json"},
         ) as client:
-            response = client.get(url)
-            if response.status_code != 200:
-                return json.dumps({"success": False, "data": {"served_by": contract.PROVIDER, "web": []}})
-            raw = response.content[:MAX_PAGE_BYTES]
+            with client.stream("GET", target_url, headers=extra_headers, extensions=extensions) as response:
+                if response.status_code != 200:
+                    return json.dumps({"success": False, "data": {"served_by": contract.PROVIDER, "web": []}})
+                content_type = response.headers.get("content-type", "").lower()
+                buf = bytearray()
+                for chunk in response.iter_bytes():
+                    buf.extend(chunk)
+                    if len(buf) >= MAX_PAGE_BYTES:
+                        break
+                raw = bytes(buf[:MAX_PAGE_BYTES])
     except Exception:
         return json.dumps({"success": False, "data": {"served_by": contract.PROVIDER, "web": []}})
 
     rows: list[dict[str, str]] = []
     seen: set[str] = set()
-    content_type = response.headers.get("content-type", "").lower()
     if "json" in content_type:
         try:
             payload = json.loads(raw.decode("utf-8", errors="ignore"))
@@ -227,8 +301,9 @@ def direct_extract(
     char_limit: int = 16000,
     transport=None,
     address_check=public_address,
+    resolver=None,
 ) -> str:
-    """Direct global-IPv4-guarded HTTPS extraction with zero redirects and bounded reads."""
+    """Direct global-IPv4-guarded HTTPS extraction with pinned IP connect, zero redirects, and bounded reads."""
     results: list[dict[str, object]] = []
     with httpx.Client(
         timeout=REQUEST_TIMEOUT_SECONDS,
@@ -238,12 +313,19 @@ def direct_extract(
         headers={"User-Agent": USER_AGENT, "Accept": "text/html,text/plain;q=0.9"},
     ) as client:
         for url in urls[: contract.MAX_SOURCES]:
-            if not address_check(url):
+            prepared = _prepare_request_target(
+                url,
+                transport=transport,
+                address_check=address_check,
+                resolver=resolver,
+            )
+            if prepared is None:
                 results.append({"url": url, "error": "address_rejected"})
                 continue
+            target_url, extra_headers, extensions = prepared
             try:
-                with client.stream("GET", url) as response:
-                    if response.status_code != 200 or str(response.url) != url:
+                with client.stream("GET", target_url, headers=extra_headers, extensions=extensions) as response:
+                    if response.status_code != 200 or str(response.url) != target_url:
                         results.append({"url": url, "error": "status_or_redirect_rejected"})
                         continue
                     buf = bytearray()

@@ -94,6 +94,7 @@ class HermesRun:
     dispatch_key: str | None = None
     allowed_tools: tuple[str, ...] | None = None
     observation_sequence: int | None = None
+    conversation_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -412,8 +413,9 @@ class HermesRunsClient:
         )
 
     def model_options(self, *, refresh: bool = False) -> dict[str, Any]:
-        """Fetch stock Hermes v1.0.0 GET /api/model/options."""
-        path = "api/model/options" + ("?refresh=true" if refresh else "")
+        """Fetch stock Hermes v1.0.0 GET /api/model/options (authenticated providers only)."""
+        query = "include_unconfigured=false" + ("&refresh=true" if refresh else "")
+        path = f"api/model/options?{query}"
         payload, _ = self._request("GET", path, expected_status=200)
         return payload
 
@@ -424,23 +426,27 @@ class HermesRunsClient:
         model: str | None = None,
         provider: str | None = None,
         model_options: dict[str, Any] | None = None,
+        clear: bool = False,
     ) -> dict[str, Any] | None:
-        """Sync per-message model override to stock Hermes v1.0.0 POST /api/sessions/{id}/model.
+        """Explicitly update or clear a session's model lock via POST /api/sessions/{id}/model.
 
-        Returns None when the session does not yet exist in Hermes SessionDB (404 on first turn);
-        the subsequent POST /v1/runs also carries the exact model/provider/model_options fields.
+        Per-turn model overrides are sent directly on POST /v1/runs so switching back
+        to Default never leaves a stale lock in Hermes SessionDB.
         """
         session_id = _validated_identifier(session_id, "session")
         _validate_model_selection(model, provider, model_options)
-        if model is None and provider is None and model_options is None:
+        if not clear and model is None and provider is None and model_options is None:
             return None
         body: dict[str, Any] = {}
-        if model is not None:
-            body["model"] = model
-        if provider is not None:
-            body["provider"] = provider
-        if model_options is not None:
-            body["model_options"] = model_options
+        if clear and model is None and provider is None and model_options is None:
+            body = {"model": None, "provider": None}
+        else:
+            if model is not None:
+                body["model"] = model
+            if provider is not None:
+                body["provider"] = provider
+            if model_options is not None:
+                body["model_options"] = model_options
         try:
             payload, _ = self._request(
                 "POST", f"api/sessions/{session_id}/model", expected_status=200, body=body
@@ -450,6 +456,56 @@ class HermesRunsClient:
             if exc.code == "runtime_run_missing":
                 return None
             raise
+
+    def corroborate_admission(self, identifier: str) -> dict[str, Any] | None:
+        """Query sidecar GET /v1/admissions/corroborate/{identifier}; returns None on 404."""
+        if self._sidecar is None:
+            return None
+        identifier = _validated_identifier(identifier, "run")
+        try:
+            payload, _ = self._request_on(
+                self._sidecar,
+                "GET",
+                f"v1/admissions/corroborate/{identifier}",
+                expected_status=200,
+            )
+        except HermesGatewayError as exc:
+            if exc.code == "runtime_run_missing":
+                return None
+            raise
+        if payload.get("corroborated") is not True:
+            raise HermesGatewayError("runtime_malformed_response")
+        session_id = _response_identifier(payload, "session_id")
+        dispatch_key = _response_identifier(payload, "dispatch_key")
+        run_id = _response_identifier(payload, "run_id")
+        admission_id = _response_identifier(payload, "admission_id")
+        conversation_id = (
+            _response_identifier(payload, "conversation_id")
+            if payload.get("conversation_id") is not None
+            else session_id
+        )
+        tools = payload.get("allowed_tools")
+        if (
+            type(tools) is not list
+            or len(tools) > 32
+            or any(type(name) is not str or _TOOL_NAME.fullmatch(name) is None for name in tools)
+            or len(set(tools)) != len(tools)
+        ):
+            raise HermesGatewayError("runtime_malformed_response")
+        status = _response_state(payload)
+        attached = payload.get("attached")
+        if type(attached) is not bool:
+            raise HermesGatewayError("runtime_malformed_response")
+        return {
+            "admission_id": admission_id,
+            "run_id": run_id,
+            "session_id": session_id,
+            "conversation_id": conversation_id,
+            "dispatch_key": dispatch_key,
+            "allowed_tools": tuple(tools),
+            "status": status,
+            "attached": attached,
+        }
 
     def bind_admission(
         self,
@@ -619,6 +675,7 @@ class HermesRunsClient:
         dispatch_key = _validated_identifier(dispatch_key, "dispatch")
 
         effective_instructions = instructions
+        admission: dict[str, Any] | None = None
         if self._sidecar is not None:
             admission = self.bind_admission(
                 session_id=session_id,
@@ -638,13 +695,6 @@ class HermesRunsClient:
                     f"{effective_instructions}\n\n{browser_note.strip()}"
                     if effective_instructions
                     else browser_note.strip()
-                )
-            if model is not None or provider is not None or model_options is not None:
-                self.sync_session_model(
-                    session_id,
-                    model=model,
-                    provider=provider,
-                    model_options=model_options,
                 )
 
         run_input: Any = (
@@ -699,13 +749,34 @@ class HermesRunsClient:
             if browser_context is not None:
                 body["browser_context"] = browser_context
 
-        payload, response_headers = self._request(
-            "POST",
-            "v1/runs",
-            expected_status=202,
-            body=body,
-            headers={"Idempotency-Key": dispatch_key},
-        )
+        try:
+            payload, response_headers = self._request(
+                "POST",
+                "v1/runs",
+                expected_status=202,
+                body=body,
+                headers={"Idempotency-Key": dispatch_key},
+            )
+        except HermesGatewayError as exc:
+            # P1-2: Release freshly bound (non-replayed) sidecar admissions when Hermes
+            # returns definite non-retryable rejections (400/401/403/409/429).
+            if (
+                admission is not None
+                and admission.get("replayed") is False
+                and exc.code in {
+                    "runtime_request_rejected",
+                    "runtime_authentication_failed",
+                    "runtime_dispatch_conflict",
+                    "runtime_capacity_limited",
+                }
+            ):
+                self.release_admission(
+                    session_id=session_id,
+                    dispatch_key=dispatch_key,
+                    run_id=admission.get("admission_id"),
+                    status="failed",
+                )
+            raise
         replayed = payload.get("replayed")
         header_replayed = response_headers.get("Idempotency-Replayed") == "true"
         if not isinstance(replayed, bool) or header_replayed != replayed:
@@ -726,8 +797,7 @@ class HermesRunsClient:
             replayed=replayed,
         )
 
-    def status(self, run_id: str) -> HermesRun:
-        run_id = _validated_identifier(run_id, "run")
+    def _fetch_hermes_status(self, run_id: str) -> HermesRun:
         payload, _ = self._request("GET", f"v1/runs/{run_id}", expected_status=200)
         if _response_identifier(payload, "run_id") != run_id:
             raise HermesGatewayError("runtime_response_mismatch")
@@ -761,6 +831,58 @@ class HermesRunsClient:
             dispatch_key=dispatch_key,
             allowed_tools=tuple(tools) if tools is not None else None,
         )
+
+    @staticmethod
+    def _merge_corroborated(run: HermesRun, corroborated: dict[str, Any]) -> HermesRun:
+        if run.session_id is not None and run.session_id not in {
+            corroborated["session_id"],
+            corroborated["conversation_id"],
+        }:
+            raise HermesGatewayError("runtime_response_mismatch")
+        if run.dispatch_key is not None and run.dispatch_key != corroborated["dispatch_key"]:
+            raise HermesGatewayError("runtime_response_mismatch")
+        if run.allowed_tools is not None and set(run.allowed_tools) != set(corroborated["allowed_tools"]):
+            raise HermesGatewayError("runtime_response_mismatch")
+        return HermesRun(
+            run_id=run.run_id,
+            status=run.status,
+            output=run.output,
+            permission_request=run.permission_request,
+            activity=run.activity,
+            observation_sequence=run.observation_sequence,
+            session_id=corroborated["session_id"],
+            dispatch_key=run.dispatch_key or corroborated["dispatch_key"],
+            allowed_tools=run.allowed_tools if run.allowed_tools is not None else corroborated["allowed_tools"],
+            conversation_id=corroborated["conversation_id"],
+        )
+
+    def status(self, run_id: str) -> HermesRun:
+        run_id = _validated_identifier(run_id, "run")
+        if self._sidecar is not None and run_id.startswith("adm_"):
+            corroborated = self.corroborate_admission(run_id)
+            if corroborated is None:
+                raise HermesGatewayError("runtime_run_missing")
+            if corroborated["attached"] and corroborated["run_id"] != run_id:
+                run = self._fetch_hermes_status(corroborated["run_id"])
+                return self._merge_corroborated(run, corroborated)
+            return HermesRun(
+                run_id=corroborated["admission_id"],
+                status=corroborated["status"],
+                session_id=corroborated["session_id"],
+                dispatch_key=corroborated["dispatch_key"],
+                allowed_tools=corroborated["allowed_tools"],
+                conversation_id=corroborated["conversation_id"],
+            )
+        run = self._fetch_hermes_status(run_id)
+        if (
+            self._sidecar is not None
+            and run.status not in _TERMINAL_STATES
+            and (run.dispatch_key is None or run.allowed_tools is None or run.session_id is None)
+        ):
+            corroborated = self.corroborate_admission(run_id)
+            if corroborated is not None:
+                run = self._merge_corroborated(run, corroborated)
+        return run
 
     def stream_events(
         self,

@@ -66,18 +66,49 @@ class DocumentBridge:
 
     def _authorize(self, token, call):
         grant = self.grant(token)
-        if grant["session_id"] != call.session_id or grant["dispatch_key"] != call.dispatch_key or (
-                grant["bound_run_id"] not in (None, call.run_id) or grant["run_id"] not in (None, call.run_id)):
+        is_pre_attach = (
+            call.run_id.startswith("adm_")
+            and bool(getattr(self.hermes, "has_sidecar", False))
+        )
+        if grant["session_id"] != call.session_id or grant["dispatch_key"] != call.dispatch_key:
+            raise Rejected("document_access_denied", 403)
+        if not is_pre_attach and (
+            grant["bound_run_id"] not in (None, call.run_id)
+            or grant["run_id"] not in (None, call.run_id)
+        ):
             raise Rejected("document_access_denied", 403)
         try:
             run = self.hermes.status(call.run_id)
-        except HermesGatewayError:
+        except HermesGatewayError as exc:
+            if is_pre_attach and exc.code == "runtime_run_missing":
+                raise Rejected("document_access_denied", 403) from None
             raise Rejected("document_runtime_unavailable", 503) from None
-        if (run.run_id != call.run_id or run.session_id != call.session_id
-                or run.dispatch_key != call.dispatch_key or run.status not in {"queued", "running", "waiting_for_approval"}
-                or run.allowed_tools is None or set(run.allowed_tools) != set(grant["allowed_tools"])):
+        if is_pre_attach:
+            # If the real Hermes run_id is already recorded on the turn or corroborated by sidecar,
+            # verify against that real run so terminal/cancelled runs still fail closed.
+            target_run_id = grant["run_id"] or (None if run.run_id.startswith("adm_") else run.run_id)
+            if target_run_id is not None and run.run_id != target_run_id:
+                try:
+                    run = self.hermes.status(target_run_id)
+                except HermesGatewayError as exc:
+                    if exc.code == "runtime_run_missing":
+                        raise Rejected("document_access_denied", 403) from None
+                    raise Rejected("document_runtime_unavailable", 503) from None
+            if grant["bound_run_id"] not in (None, run.run_id) or grant["run_id"] not in (None, run.run_id):
+                if not (run.run_id == call.run_id and grant["run_id"] is None and grant["bound_run_id"] is None):
+                    raise Rejected("document_access_denied", 403)
+        elif run.run_id != call.run_id:
             raise Rejected("document_access_denied", 403)
-        self.store.bind_document_grant(token, call.run_id, call.session_id, call.dispatch_key, self.clock())
+        if (
+            run.session_id != call.session_id
+            or run.dispatch_key != call.dispatch_key
+            or run.status not in {"queued", "running", "waiting_for_approval"}
+            or run.allowed_tools is None
+            or set(run.allowed_tools) != set(grant["allowed_tools"])
+        ):
+            raise Rejected("document_access_denied", 403)
+        if not run.run_id.startswith("adm_"):
+            self.store.bind_document_grant(token, run.run_id, call.session_id, call.dispatch_key, self.clock())
         return grant
 
     @staticmethod
@@ -158,7 +189,11 @@ class DocumentBridge:
 
     def share(self, token, call):
         grant = self._authorize(token, call)
-        if "file_share" not in grant["allowed_tools"]:
+        effective_run_id = call.run_id
+        if effective_run_id.startswith("adm_"):
+            refreshed = self.grant(token)
+            effective_run_id = refreshed.get("bound_run_id") or refreshed.get("run_id") or call.run_id
+        if "file_share" not in grant["allowed_tools"] or effective_run_id.startswith("adm_"):
             raise Rejected("document_access_denied", 403)
         validate_name(call.name)
         # This tool creates UTF-8 text, not a binary artifact with a misleading
@@ -177,7 +212,7 @@ class DocumentBridge:
                 or any(ord(c) < 32 and c not in "\n\r\t" for c in call.content)
                 or classify(call.name, data[:4096])[1] != "text"):
             raise Rejected("shared_file_text_required", 422)
-        result = self.store.share_file(token, call.run_id, call.session_id, call.dispatch_key,
+        result = self.store.share_file(token, effective_run_id, call.session_id, call.dispatch_key,
             call.name, data, clock=self.clock, before_publish=lambda: self._authorize(token, call))
         return {"kind": "file", "file": result}
 

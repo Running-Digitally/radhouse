@@ -159,3 +159,67 @@ def test_inference_service_falls_back_to_hermes_v1_model_options():
         "model": "gpt-6.1-sol",
         "model_options": {"reasoning": {"enabled": True, "effort": "high"}},
     }
+
+
+def test_p0_6_chat_inference_normalizes_verbatim_hermes_v1_0_0_payload():
+    class RealHermesV1:
+        def _request(self, method, path, **kwargs):
+            raise RuntimeError("sidecar inference unavailable")
+
+        def model_options(self, *, refresh=False):
+            return {
+                "provider": "openai",
+                "model": "gpt-6.1-sol",
+                "providers": [
+                    {
+                        "slug": "unauth-vendor",
+                        "label": "Unauth",
+                        "authenticated": False,
+                        "models": ["ignored"],
+                    },
+                    {
+                        "slug": "openai",
+                        "label": "OpenAI",
+                        "authenticated": True,
+                        "default_model": "gpt-6.1-sol",
+                        "models": ["gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-mini"],
+                        "capabilities": {
+                            "gpt-6.1-sol": {
+                                "fast": False,
+                                "reasoning": True,
+                                "reasoning_efforts": ["low", "medium", "high"],
+                                "can_disable_reasoning": False,
+                            },
+                            "gpt-6.1-terra": {
+                                "fast": False,
+                                "reasoning": True,
+                                "reasoning_efforts": ["low", "high"],
+                                "can_disable_reasoning": True,
+                            },
+                            "gpt-6-mini": {
+                                "fast": True,
+                                "reasoning": False,
+                                "reasoning_efforts": [],
+                                "can_disable_reasoning": False,
+                            },
+                        },
+                    },
+                ],
+            }
+
+    service = InferenceService(RealHermesV1())
+    opts = service.options()
+    assert opts["state"] == "available"
+    assert [e["id"] for e in opts["engines"]] == ["openai"]
+    by_id = {m["id"]: m for m in opts["models"]}
+    assert by_id["gpt-6.1-sol"]["thinking"] == {"state": "supported", "choices": ["low", "medium", "high"], "can_disable": False, "can_enable": False}
+    assert by_id["gpt-6.1-terra"]["thinking"] == {"state": "supported", "choices": ["low", "high"], "can_disable": True, "can_enable": False}
+    assert by_id["gpt-6-mini"]["thinking"] == {"state": "unsupported", "choices": [], "can_disable": False, "can_enable": False}
+    assert service.resolve({"model": "gpt-6.1-terra", "thinking": "off"}) == {
+        "provider": "openai",
+        "model": "gpt-6.1-terra",
+        "model_options": {"reasoning": {"enabled": False}},
+    }
+    with pytest.raises(Rejected) as err:
+        service.resolve({"model": "gpt-6-mini", "thinking": "low"})
+    assert err.value.code == "inference_thinking_unavailable"

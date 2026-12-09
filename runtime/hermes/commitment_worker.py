@@ -141,6 +141,8 @@ def _extract_chat_completions_output(payload: dict) -> str:
     choices = payload.get("choices")
     if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
         raise ValueError("review_output_invalid")
+    if choices[0].get("finish_reason") in {"tool_calls", "function_call"}:
+        raise ValueError("review_tool_calls_disallowed")
     message = choices[0].get("message")
     if not isinstance(message, dict):
         raise ValueError("review_output_invalid")
@@ -153,6 +155,9 @@ def _extract_chat_completions_output(payload: dict) -> str:
 
 
 def _extract_responses_output(payload: dict) -> str:
+    status = payload.get("status")
+    if status is not None and status != "completed":
+        raise ValueError("review_output_incomplete")
     output_items = payload.get("output")
     if isinstance(output_items, list):
         texts: list[str] = []
@@ -160,7 +165,9 @@ def _extract_responses_output(payload: dict) -> str:
             if not isinstance(item, dict):
                 continue
             item_type = item.get("type")
-            if item_type in {"function_call", "tool_call", "computer_call"}:
+            if isinstance(item_type, str) and (
+                item_type.endswith("_call") or item_type.endswith("_call_output")
+            ):
                 raise ValueError("review_tool_calls_disallowed")
             if item_type == "message":
                 for part in item.get("content") or ():
@@ -174,6 +181,25 @@ def _extract_responses_output(payload: dict) -> str:
     if isinstance(output_text, str):
         return output_text
     raise ValueError("review_output_invalid")
+
+
+def _inference_endpoint_url(base_url: str, api_mode: str) -> str:
+    suffix = "responses" if api_mode == "responses" else "chat/completions"
+    cleaned = base_url.rstrip("/")
+    parsed = urlsplit(cleaned)
+    if parsed.path.rstrip("/").endswith("/v1"):
+        return f"{cleaned}/{suffix}"
+    return f"{cleaned}/v1/{suffix}"
+
+
+def _post_bounded(client: httpx.Client, url: str, *, max_bytes: int, **kwargs) -> tuple[int, bytes]:
+    with client.stream("POST", url, **kwargs) as response:
+        buf = bytearray()
+        for chunk in response.iter_bytes():
+            buf.extend(chunk)
+            if len(buf) > max_bytes:
+                raise ValueError("review_response_too_large")
+        return response.status_code, bytes(buf)
 
 
 def _build_inference_request(prompt: str, config: dict) -> tuple[str, dict]:
@@ -205,25 +231,42 @@ def http_review(prompt: str, config: dict, *, transport=None) -> str:
     if not isinstance(prompt, str) or not prompt.strip() or len(prompt.encode("utf-8")) > MAX_PROMPT_BYTES:
         raise ValueError("review_prompt_invalid")
     base_url = _validate_url(config["inference_endpoint"], require_loopback=False)
-    path, request_body = _build_inference_request(prompt, config)
+    api_mode = config.get("api_mode", "chat_completions")
+    _path, request_body = _build_inference_request(prompt, config)
+    target_url = _inference_endpoint_url(base_url, api_mode)
     headers = {"Content-Type": "application/json", "Accept": "application/json"}
     bearer = config.get("inference_bearer")
     if bearer:
         headers["Authorization"] = "Bearer " + bearer
+    parsed_target = urlsplit(target_url)
+    if transport is not None:
+        verify: bool | ssl.SSLContext = True
+    elif parsed_target.scheme == "https" and config.get("ca_file"):
+        verify = ssl.create_default_context(cafile=config["ca_file"])
+    else:
+        verify = True
     with httpx.Client(
-        base_url=base_url,
         timeout=180.0,
         follow_redirects=False,
         trust_env=False,
         transport=transport,
+        verify=verify,
     ) as client:
-        response = client.post(path, json=request_body, headers=headers)
-        if response.status_code != 200 or len(response.content) > MAX_HTTP_RESPONSE_BYTES:
+        status_code, raw_body = _post_bounded(
+            client,
+            target_url,
+            max_bytes=MAX_HTTP_RESPONSE_BYTES,
+            json=request_body,
+            headers=headers,
+        )
+        if status_code != 200:
             raise ValueError("review_execution_failed")
-        payload = response.json()
+        try:
+            payload = json.loads(raw_body)
+        except (UnicodeDecodeError, ValueError):
+            raise ValueError("review_output_invalid") from None
     if type(payload) is not dict:
         raise ValueError("review_output_invalid")
-    api_mode = config.get("api_mode", "chat_completions")
     output = (
         _extract_responses_output(payload)
         if api_mode == "responses"
@@ -280,17 +323,23 @@ def run_once(config: dict, *, infer=isolated_review, transport=None, collect=Non
         verify=verify,
         headers={"Authorization": "Bearer " + config["worker_bearer"]},
     ) as client:
-        claim = client.post(
+        claim_status, claim_raw = _post_bounded(
+            client,
             "/internal/commitment-review/claim",
+            max_bytes=MAX_PROMPT_BYTES,
             extensions=extensions,
             headers={"X-Radhouse-Research": "v1"},
         )
-        if claim.status_code == 409 and claim.json().get("error") == "responsibility_paused":
-            return "paused"
-        claim.raise_for_status()
-        if len(claim.content) > MAX_PROMPT_BYTES:
-            raise ValueError("review_claim_too_large")
-        value = claim.json()
+        if claim_status == 409:
+            try:
+                if json.loads(claim_raw).get("error") == "responsibility_paused":
+                    return "paused"
+            except (UnicodeDecodeError, ValueError):
+                pass
+            raise ValueError("review_claim_rejected")
+        if claim_status != 200:
+            raise ValueError("review_claim_failed")
+        value = json.loads(claim_raw)
         if value.get("status") in {"unchanged", "running", "budget_wait"}:
             return value["status"]
         if value.get("status") != "claimed" or not isinstance(value.get("prompt"), str):
@@ -301,25 +350,29 @@ def run_once(config: dict, *, infer=isolated_review, transport=None, collect=Non
             if value.get("research_requests"):
                 collector = collect or research_module().collect_requests
                 packet = collector(value["research_requests"], config)
-                evidence = client.post(
+                ev_status, ev_raw = _post_bounded(
+                    client,
                     "/internal/commitment-review/research",
+                    max_bytes=MAX_PROMPT_BYTES,
                     extensions=extensions,
                     json={"review_id": value["review_id"], "evidence": packet},
                 )
-                evidence.raise_for_status()
-                if len(evidence.content) > MAX_PROMPT_BYTES:
-                    raise ValueError("research_prompt_too_large")
-                prompt = evidence.json()["prompt"]
+                if ev_status != 200:
+                    raise ValueError("research_submission_failed")
+                prompt = json.loads(ev_raw)["prompt"]
             output = infer(prompt, config)
         except Exception:
             failed, output = True, ""
-        completion = client.post(
+        comp_status, comp_raw = _post_bounded(
+            client,
             "/internal/commitment-review/complete",
+            max_bytes=MAX_HTTP_RESPONSE_BYTES,
             extensions=extensions,
             json={"review_id": value["review_id"], "output": output, "failed": failed},
         )
-        completion.raise_for_status()
-        status = completion.json().get("status")
+        if comp_status != 200:
+            raise ValueError("review_completion_failed")
+        status = json.loads(comp_raw).get("status")
         if failed or status not in {"quiet", "ready", "stale"}:
             raise ValueError("review_failed")
         return status

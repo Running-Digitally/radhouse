@@ -421,6 +421,74 @@ class BrowserController:
                 raise ControlRejected("browser_retired")
             self._save(db, replace(state, current_page=current, previous_page=previous))
 
+    def clear_page_history(
+        self,
+        conversation_id: str | None = None,
+        session_id: str | None = None,
+        principal_id: str | None = None,
+    ) -> None:
+        """Clear current_page and previous_page across matching rows (including retired rows)."""
+        with self._transaction() as db:
+            if conversation_id is not None:
+                _identifier(conversation_id)
+                row = db.execute(
+                    "SELECT body FROM browser_control_state WHERE conversation_id=?",
+                    (conversation_id,),
+                ).fetchone()
+                if row is None:
+                    return
+                state = self._expire(db, _decode(row["body"]))
+                if (
+                    (session_id is not None and state.identity.session_id != session_id)
+                    or (principal_id is not None and state.principal_id != principal_id)
+                ):
+                    raise ControlRejected("owner_mismatch")
+                if state.current_page is not None or state.previous_page is not None:
+                    self._save(db, replace(state, current_page=None, previous_page=None))
+                return
+            for row in db.execute("SELECT body FROM browser_control_state").fetchall():
+                state = self._expire(db, _decode(row["body"]))
+                if state.current_page is not None or state.previous_page is not None:
+                    self._save(db, replace(state, current_page=None, previous_page=None))
+
+    def rebind_admitted_run(
+        self,
+        session_id: str,
+        old_run_id: str,
+        dispatch_key: str,
+        new_run_id: str,
+    ) -> ControlState | None:
+        """Atomically rebind a pre-attach synthetic admission run_id to the real Hermes run_id."""
+        _identifier(session_id)
+        _identifier(old_run_id)
+        _identifier(dispatch_key)
+        _identifier(new_run_id)
+        with self._transaction() as db:
+            row = db.execute(
+                "SELECT body FROM browser_control_state WHERE session_id=? AND retired=0",
+                (session_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            state = self._expire(db, _decode(row["body"]))
+            old = state.admitted_run
+            if (
+                old is None
+                or old.session_id != session_id
+                or old.dispatch_key != dispatch_key
+                or old.run_id not in {old_run_id, new_run_id}
+            ):
+                return None
+            new_binding = RunBinding(new_run_id, session_id, dispatch_key)
+            active = state.active_command
+            if active is not None and active.source == "agent" and active.run == old:
+                active = replace(active, run=new_binding)
+            if old == new_binding and active == state.active_command:
+                return state
+            state = replace(state, admitted_run=new_binding, active_command=active)
+            self._save(db, state)
+            return state
+
     def admit_run(
         self,
         identity: BrowserIdentity,

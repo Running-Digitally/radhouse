@@ -21,6 +21,66 @@ def module_from_file(name, path):
 native = module_from_file("native_inference_runtime_test", PACKAGE / "native_inference.py")
 
 
+def sample_real_hermes_v1_0_0_options():
+    """Verbatim stock upstream Hermes v1.0.0 GET /api/model/options payload shape."""
+    return {
+        "provider": "openai",
+        "model": "gpt-6.1-sol",
+        "providers": [
+            {
+                "slug": "anthropic",
+                "label": "Anthropic",
+                "authenticated": False,
+                "default_model": "claude-sonnet-4-6",
+                "models": ["claude-sonnet-4-6"],
+                "capabilities": {
+                    "claude-sonnet-4-6": {
+                        "fast": False,
+                        "reasoning": True,
+                        "reasoning_efforts": ["low", "medium", "high"],
+                        "can_disable_reasoning": True,
+                    }
+                },
+            },
+            {
+                "slug": "openai",
+                "label": "OpenAI",
+                "authenticated": True,
+                "default_model": "gpt-6.1-sol",
+                "models": ["gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-mini"],
+                "capabilities": {
+                    "gpt-6.1-sol": {
+                        "fast": False,
+                        "reasoning": True,
+                        "reasoning_efforts": ["low", "medium", "high"],
+                        "can_disable_reasoning": False,
+                    },
+                    "gpt-6.1-terra": {
+                        "fast": False,
+                        "reasoning": True,
+                        "reasoning_efforts": ["low", "high", "none"],
+                        "can_disable_reasoning": True,
+                    },
+                    "gpt-6-mini": {
+                        "fast": True,
+                        "reasoning": False,
+                        "reasoning_efforts": [],
+                        "can_disable_reasoning": False,
+                    },
+                },
+            },
+            {
+                "slug": "openrouter",
+                "label": "OpenRouter",
+                "authenticated": True,
+                "default_model": "qwen/qwen3-coder",
+                "models": ["qwen/qwen3-coder"],
+                "capabilities": {},
+            },
+        ],
+    }
+
+
 def sample_hermes_v1_options():
     return {
         "provider": "openai",
@@ -52,6 +112,50 @@ def sample_hermes_v1_options():
             },
         ],
     }
+
+
+def test_p0_6_normalize_real_upstream_hermes_v1_0_0_flat_capabilities_and_authenticated_flag():
+    normalized = native.normalize_hermes_model_options(sample_real_hermes_v1_0_0_options(), now=1700000000)
+    assert normalized["schema"] == native.SCHEMA
+    assert normalized["state"] == "available"
+    assert normalized["engine"] == {"id": "openai", "label": "OpenAI"}
+    assert normalized["current_model"] == "gpt-6.1-sol"
+    # Unauthenticated provider filtered out; current_provider placed first.
+    assert [e["id"] for e in normalized["engines"]] == ["openai", "openrouter"]
+    by_pair = {(m["provider"], m["id"]): m for m in normalized["models"]}
+    assert ("anthropic", "claude-sonnet-4-6") not in by_pair
+    assert by_pair[("openai", "gpt-6.1-sol")]["thinking"] == {
+        "state": "supported", "choices": ["low", "medium", "high"], "can_disable": False, "can_enable": False
+    }
+    assert by_pair[("openai", "gpt-6.1-terra")]["thinking"] == {
+        "state": "supported", "choices": ["low", "high"], "can_disable": True, "can_enable": False
+    }
+    assert by_pair[("openai", "gpt-6-mini")]["thinking"] == {
+        "state": "unsupported", "choices": [], "can_disable": False, "can_enable": False
+    }
+    assert by_pair[("openrouter", "qwen/qwen3-coder")]["thinking"]["state"] == "unknown"
+
+    # Admission checks against real Hermes v1.0.0 normalized catalog:
+    catalog = native.HermesHttpInferenceCatalog(lambda refresh=False: sample_real_hermes_v1_0_0_options())
+    assert catalog.admission_error({"provider": "openai", "model": "gpt-6.1-sol", "model_options": {"reasoning": {"enabled": True, "effort": "medium"}}}) is None
+    assert catalog.admission_error({"provider": "openai", "model": "gpt-6.1-sol", "model_options": {"reasoning": {"enabled": False}}}) == "inference_thinking_unavailable"
+    assert catalog.admission_error({"provider": "openai", "model": "gpt-6.1-terra", "model_options": {"reasoning": {"enabled": False}}}) is None
+    assert catalog.admission_error({"provider": "openai", "model": "gpt-6-mini", "model_options": {"reasoning": {"enabled": True, "effort": "low"}}}) == "inference_thinking_unavailable"
+
+
+def test_p0_6_current_provider_preserved_when_more_than_four_authenticated_providers():
+    payload = {
+        "provider": "provider-5",
+        "model": "m5",
+        "providers": [
+            {"slug": f"provider-{i}", "label": f"Provider {i}", "authenticated": True, "models": [f"m{i}"]}
+            for i in range(1, 7)
+        ],
+    }
+    normalized = native.normalize_hermes_model_options(payload, now=1700000000)
+    assert len(normalized["engines"]) == 4
+    assert normalized["engine"]["id"] == "provider-5"
+    assert any(e["id"] == "provider-5" for e in normalized["engines"])
 
 
 def test_normalize_hermes_v1_model_options_filters_unconfigured_and_preserves_reasoning():
