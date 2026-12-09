@@ -4,7 +4,7 @@ import {pathToFileURL} from 'node:url';
 import {cover, closeBrowser} from './browser-coverage.mjs';
 const moduleURL = process.env.RADHOUSE_PLAYWRIGHT_MODULE
   ? pathToFileURL(process.env.RADHOUSE_PLAYWRIGHT_MODULE).href
-  : new URL('../web/node_modules/@playwright/test/index.mjs',import.meta.url).href;
+  : new URL('../node_modules/@playwright/test/index.mjs',import.meta.url).href;
 const {chromium,webkit,expect} = await import(moduleURL);
 const root = new URL('../src/radhouse/chat/static/',import.meta.url);
 const origin = 'https://canvas.example.test', tab = '11111111-2222-4333-8444-555555555555';

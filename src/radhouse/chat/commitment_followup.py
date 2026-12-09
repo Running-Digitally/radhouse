@@ -3,8 +3,8 @@ import hashlib
 import json
 from uuid import uuid4
 
-from radhouse.domain.tasks import Rejected
-from radhouse.domain import research_contract
+from .types import Rejected
+from . import research_contract
 from . import commitment_research as research
 
 DAY = 86400

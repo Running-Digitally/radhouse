@@ -8,7 +8,7 @@ import unicodedata
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
 
-from radhouse.domain.tasks import Rejected
+from .types import Rejected
 
 
 PROFILE_SCHEMA = "radhouse.agent-profile.v1"

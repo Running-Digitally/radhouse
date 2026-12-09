@@ -7,7 +7,7 @@ from io import BytesIO
 from pathlib import Path, PurePath
 import re
 
-from radhouse.domain.tasks import InputFile, Rejected
+from .types import InputFile, Rejected
 
 # These are reader/inline transport budgets, never upload admission limits.
 MAX_IMAGE = 4 * 1024 * 1024

@@ -2,7 +2,7 @@ import { cover, closeBrowser } from "./browser-coverage.mjs";
 // Chat/Browser navigation with one agent page's real CDP stream; synthetic API only.
 import {readFile} from "node:fs/promises";
 import {pathToFileURL} from "node:url";
-const moduleUrl=process.env.RADHOUSE_PLAYWRIGHT_MODULE ? pathToFileURL(process.env.RADHOUSE_PLAYWRIGHT_MODULE).href : new URL("../web/node_modules/@playwright/test/index.mjs",import.meta.url).href;
+const moduleUrl=process.env.RADHOUSE_PLAYWRIGHT_MODULE ? pathToFileURL(process.env.RADHOUSE_PLAYWRIGHT_MODULE).href : new URL("../node_modules/@playwright/test/index.mjs",import.meta.url).href;
 const {chromium,expect:baseExpect}=await import(moduleUrl);
 const expect=baseExpect.configure({timeout:10000});
 const browser=await chromium.launch({headless:true,...(process.env.RADHOUSE_CHROMIUM_EXECUTABLE_PATH?{executablePath:process.env.RADHOUSE_CHROMIUM_EXECUTABLE_PATH}:{})});

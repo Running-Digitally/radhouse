@@ -6,7 +6,7 @@ import {pathToFileURL} from "node:url";
 await test("quiet composer preserves context, keyboard and touch usability", async () => {
 const moduleUrl = process.env.RADHOUSE_PLAYWRIGHT_MODULE
   ? pathToFileURL(process.env.RADHOUSE_PLAYWRIGHT_MODULE).href
-  : new URL("../web/node_modules/@playwright/test/index.mjs", import.meta.url).href;
+  : new URL("../node_modules/@playwright/test/index.mjs", import.meta.url).href;
 const {chromium,expect}=await import(moduleUrl);
 const browser=await chromium.launch({headless:true,...(process.env.RADHOUSE_CHROMIUM_EXECUTABLE_PATH?{executablePath:process.env.RADHOUSE_CHROMIUM_EXECUTABLE_PATH}:{})});
 const origin="http://127.0.0.1:61489",root=new URL("../src/radhouse/chat/static/",import.meta.url);

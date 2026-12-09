@@ -210,7 +210,7 @@ def test_preflight_missing_browser_is_explicit(source, monkeypatch, tmp_path):
     root, _, _ = source
     module = write(tmp_path / "playwright/index.mjs", b"// existing fixture module", 0o644)
     write(module.with_name("package.json"), {"name": "@playwright/test", "version": "1.60.0"}, 0o644)
-    write(root / "web/package.json", {"devDependencies": {"@playwright/test": "1.60.0"}}, 0o644)
+    write(root / "package.json", {"devDependencies": {"@playwright/test": "1.60.0"}}, 0o644)
     monkeypatch.setattr(candidate, "executable", lambda value, fallback: Path("/example/executable"))
 
     def probe(argv, root, env):

@@ -1,61 +1,111 @@
-"""Database-backed local accounts with password, TOTP and revocable sessions."""
+"""Private 0600 SQLite local accounts with password, TOTP and revocable sessions."""
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, replace
+from contextlib import contextmanager
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
+import os
+from pathlib import Path
 import re
 import secrets
-from typing import Callable, TypedDict, Unpack
+import sqlite3
+import stat
+from typing import Callable
 from urllib.parse import urlsplit
 
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatchError
 from cryptography.fernet import Fernet, InvalidToken
-import psycopg
-from psycopg.rows import dict_row
-from psycopg.types.json import Jsonb
 import pyotp
 from starlette.requests import Request
 
-from radhouse.domain.access import AuthContext
-from radhouse.domain.tasks import Rejected
-from radhouse.domain.projects import ProjectCoordination
-from radhouse.storage.postgres import (
-    ApplicationStorageError,
-    _application_connection_parameters,
-    schema_digest,
-)
+from radhouse.chat.types import AuthContext, Rejected
 
 
 _USERNAME = re.compile(r"^[a-z0-9][a-z0-9._-]{2,63}$")
+_IDENTIFIER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 _UNSAFE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
-# The private chat app uses the deployed schema-7 authentication tables. The
-# retained controller's additive work migrations do not change that contract.
-# Admit only explicitly qualified versions with their exact migration digest.
-_AUTH_SCHEMA_VERSIONS = frozenset({7, 10})
+SCHEMA_VERSION = 1
+
+_SCHEMA_SQL = """
+BEGIN IMMEDIATE;
+CREATE TABLE accounts (
+    principal_id TEXT PRIMARY KEY,
+    username TEXT UNIQUE NOT NULL,
+    role TEXT NOT NULL CHECK (role IN ('admin', 'operator', 'viewer')),
+    active INTEGER NOT NULL DEFAULT 1,
+    password_hash TEXT NOT NULL,
+    totp_secret_ciphertext BLOB,
+    totp_required INTEGER NOT NULL DEFAULT 1,
+    last_totp_counter INTEGER,
+    conversation_id TEXT UNIQUE NOT NULL,
+    project_id TEXT NOT NULL,
+    binding_revision INTEGER NOT NULL DEFAULT 1,
+    updated_at REAL NOT NULL
+);
+CREATE TABLE sessions (
+    token_hash TEXT PRIMARY KEY,
+    principal_id TEXT NOT NULL REFERENCES accounts(principal_id),
+    csrf_hash TEXT NOT NULL,
+    created_at REAL NOT NULL,
+    last_seen_at REAL NOT NULL,
+    idle_expires_at REAL NOT NULL,
+    absolute_expires_at REAL NOT NULL,
+    assurance_until REAL NOT NULL,
+    remembered INTEGER NOT NULL DEFAULT 0,
+    revoked_at REAL
+);
+CREATE INDEX sessions_principal ON sessions(principal_id);
+CREATE TABLE login_throttles (
+    username_hash TEXT NOT NULL,
+    source_hash TEXT NOT NULL,
+    window_started_at REAL NOT NULL,
+    failures INTEGER NOT NULL,
+    locked_until REAL,
+    PRIMARY KEY (username_hash, source_hash)
+);
+PRAGMA user_version = 1;
+COMMIT;
+"""
 
 
 class LocalAuthError(ValueError):
     """A bounded local-authentication configuration or operation failure."""
 
 
-def _additional_origin(value: str) -> str:
-    if not isinstance(value, str) or any(ord(character) <= 32 or ord(character) >= 127 for character in value):
-        raise LocalAuthError("invalid_additional_origin")
+def _validate_origin(value: str, *, allow_loopback_http: bool, error: str) -> str:
+    if not isinstance(value, str) or any(ord(c) <= 32 or ord(c) >= 127 for c in value):
+        raise LocalAuthError(error)
     try:
         parsed = urlsplit(value)
-        valid = (parsed.scheme == "https" and parsed.hostname
-                 and re.fullmatch(r"[A-Za-z0-9.\-:\[\]]+", parsed.netloc)
-                 and not parsed.netloc.endswith(":")
-                 and parsed.path in {"", "/"} and not parsed.query and not parsed.fragment
-                 and (parsed.port is None or 1 <= parsed.port <= 65535))
+        scheme_ok = parsed.scheme == "https" or (
+            allow_loopback_http and parsed.scheme == "http" and parsed.hostname in {"127.0.0.1", "localhost"}
+        )
+        valid = (
+            scheme_ok
+            and bool(parsed.hostname)
+            and re.fullmatch(r"[A-Za-z0-9.\-:\[\]]+", parsed.netloc) is not None
+            and not parsed.netloc.endswith(":")
+            and parsed.path in {"", "/"}
+            and not parsed.query
+            and not parsed.fragment
+            and (parsed.port is None or 1 <= parsed.port <= 65535)
+        )
     except ValueError:
         valid = False
     if not valid or "?" in value or "#" in value:
-        raise LocalAuthError("invalid_additional_origin")
+        raise LocalAuthError(error)
     return value.rstrip("/")
+
+
+def _additional_origin(value: str) -> str:
+    return _validate_origin(value, allow_loopback_http=False, error="invalid_additional_origin")
+
+
+def _expected_origin_value(value: str) -> str:
+    return _validate_origin(value, allow_loopback_http=True, error="invalid_expected_origin")
 
 
 @dataclass(frozen=True)
@@ -77,6 +127,8 @@ def _digest(value: str) -> str:
 
 
 def _username(value: str) -> str:
+    if not isinstance(value, str):
+        raise LocalAuthError("invalid_username")
     normalized = value.strip().lower()
     if not _USERNAME.fullmatch(normalized):
         raise LocalAuthError("invalid_username")
@@ -86,232 +138,182 @@ def _username(value: str) -> str:
 def _fernet(key: str) -> Fernet:
     try:
         return Fernet(key.encode("ascii"))
-    except ValueError:
+    except (AttributeError, UnicodeEncodeError, ValueError):
         raise LocalAuthError("invalid_local_auth_key") from None
 
 
-def _verified_connection(connection, deployment_id: str, database: str) -> None:
-    rows = connection.execute(
-        "SELECT deployment_id,schema_version,migration_sha256,current_database() AS database "
-        "FROM public.radhouse_metadata WHERE singleton"
-    ).fetchall()
-    if (
-        len(rows) != 1
-        or rows[0]["deployment_id"] != deployment_id
-        or type(rows[0]["schema_version"]) is not int
-        or rows[0]["schema_version"] not in _AUTH_SCHEMA_VERSIONS
-        or rows[0]["migration_sha256"] != schema_digest(rows[0]["schema_version"])
-        or rows[0]["database"] != database
-    ):
-        raise LocalAuthError("database_identity_mismatch")
+def _utc_ts(value: datetime) -> float:
+    return value.astimezone(timezone.utc).timestamp()
 
 
-@dataclass(frozen=True)
-class InitialWorkHome:
-    """The project and configured bot granted when a local account is created."""
-    project_id: str
-    project_name: str
-    bot_id: str
-    bot_display_name: str
-    bot_role_name: str
-    provider_binding: str
+def _from_ts(value: float) -> datetime:
+    return datetime.fromtimestamp(float(value), tz=timezone.utc)
 
 
-class InitialWorkHomeFields(TypedDict):
-    project_id: str
-    project_name: str
-    bot_id: str
-    bot_display_name: str
-    bot_role_name: str
-    provider_binding: str
+def _check_private_file(path: Path) -> None:
+    try:
+        info = path.lstat()
+    except OSError:
+        raise LocalAuthError("auth_store_missing") from None
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise LocalAuthError("auth_store_requires_private_regular_file")
+
+
+def _ensure_private_file(path: Path) -> None:
+    try:
+        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    except FileExistsError:
+        _check_private_file(path)
+    except OSError:
+        raise LocalAuthError("auth_store_unavailable") from None
+    else:
+        os.close(fd)
+
+
+def _verify_schema(connection: sqlite3.Connection) -> None:
+    row = connection.execute("PRAGMA user_version").fetchone()
+    if row is None or row[0] != SCHEMA_VERSION:
+        raise LocalAuthError("auth_schema_mismatch")
+
+
+@contextmanager
+def _open_db(path: Path, *, write: bool = False):
+    _check_private_file(path)
+    connection = sqlite3.connect(str(path), timeout=5, isolation_level=None)
+    connection.row_factory = sqlite3.Row
+    try:
+        connection.execute("PRAGMA foreign_keys = ON")
+        connection.execute("PRAGMA busy_timeout = 5000")
+        _verify_schema(connection)
+        if write:
+            connection.execute("BEGIN IMMEDIATE")
+        try:
+            yield connection
+            if write and connection.in_transaction:
+                connection.execute("COMMIT")
+        except BaseException:
+            if write and connection.in_transaction:
+                connection.execute("ROLLBACK")
+            raise
+    finally:
+        connection.close()
+
+
+def initialize_auth_db(db_path: str | Path) -> Path:
+    """Create a mode-0600 SQLite auth database and initialize schema version 1."""
+    path = Path(db_path).absolute()
+    _ensure_private_file(path)
+    connection = sqlite3.connect(str(path), timeout=5, isolation_level=None)
+    connection.row_factory = sqlite3.Row
+    try:
+        connection.execute("PRAGMA foreign_keys = ON")
+        connection.execute("PRAGMA busy_timeout = 5000")
+        version = connection.execute("PRAGMA user_version").fetchone()[0]
+        if version == 0:
+            if connection.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchone():
+                raise LocalAuthError("auth_schema_mismatch")
+            connection.executescript(_SCHEMA_SQL)
+        elif version != SCHEMA_VERSION:
+            raise LocalAuthError("auth_schema_mismatch")
+    except LocalAuthError:
+        raise
+    except sqlite3.Error:
+        raise LocalAuthError("auth_store_unavailable") from None
+    finally:
+        connection.close()
+    return path
 
 
 def provision_local_user(
-    dsn: str,
+    db_path: str | Path,
     *,
-    expected_database: str,
-    deployment_id: str,
     encryption_key: str,
     principal_id: str,
     username: str,
-    role: str,
+    role: str = "admin",
     password: str,
-    totp_secret: str,
-    initial_work_home: InitialWorkHome | None = None,
+    totp_secret: str | None = None,
+    totp_required: bool = True,
+    project_id: str = "personal",
+    conversation_id: str | None = None,
     now: datetime | None = None,
-    **initial_fields: Unpack[InitialWorkHomeFields],
 ) -> None:
-    """Create one scoped account; legacy work-home keyword fields remain accepted."""
-    initial_work_home = _initial_work_home(initial_work_home, initial_fields)
+    """Create or rotate one scoped local account in a 0600 SQLite auth store."""
     normalized = _username(username)
     if role not in {"admin", "operator", "viewer"}:
         raise LocalAuthError("invalid_role")
-    if not 14 <= len(password) <= 1024:
+    if not isinstance(password, str) or not 14 <= len(password) <= 1024:
         raise LocalAuthError("invalid_password")
-    if not re.fullmatch(r"[A-Z2-7]{16,128}", totp_secret):
-        raise LocalAuthError("invalid_totp_secret")
-    if not all(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", item)
-               for item in (principal_id, initial_work_home.project_id, initial_work_home.bot_id)):
+    if not isinstance(totp_required, bool):
+        raise LocalAuthError("invalid_totp_configuration")
+    if totp_required or totp_secret is not None:
+        if not isinstance(totp_secret, str) or not re.fullmatch(r"[A-Z2-7]{16,128}", totp_secret):
+            raise LocalAuthError("invalid_totp_secret")
+    if not all(isinstance(item, str) and _IDENTIFIER.fullmatch(item) for item in (principal_id, project_id)):
         raise LocalAuthError("invalid_identifier")
-    current = now or datetime.now(timezone.utc)
+    resolved_conversation = conversation_id or f"{project_id}:{principal_id}:radhouse"
+    if not isinstance(resolved_conversation, str) or not _IDENTIFIER.fullmatch(resolved_conversation):
+        raise LocalAuthError("invalid_identifier")
+
+    current = _utc_ts(now or datetime.now(timezone.utc))
     password_hash = PasswordHasher().hash(password)
-    encrypted_totp = _fernet(encryption_key).encrypt(totp_secret.encode("ascii"))
-    params = _application_connection_parameters(dsn, expected_database)
-    params["application_name"] = "radhouse-local-user-provision"
+    encrypted_totp = _fernet(encryption_key).encrypt(totp_secret.encode("ascii")) if totp_secret is not None else None
+    path = initialize_auth_db(db_path)
     try:
-        with psycopg.connect(**params, row_factory=dict_row) as connection:
-            _verified_connection(connection, deployment_id, expected_database)
-            connection.execute(
-                "INSERT INTO public.bots"
-                "(bot_id,display_name,role_name,provider_binding,state) "
-                "VALUES (%s,%s,%s,%s,'ready') ON CONFLICT (bot_id) DO NOTHING",
-                (initial_work_home.bot_id, initial_work_home.bot_display_name, initial_work_home.bot_role_name, initial_work_home.provider_binding),
-            )
-            bot = connection.execute(
-                "SELECT provider_binding FROM public.bots WHERE bot_id=%s", (initial_work_home.bot_id,)
+        with _open_db(path, write=True) as connection:
+            existing_username = connection.execute(
+                "SELECT principal_id FROM accounts WHERE username = ?",
+                (normalized,),
             ).fetchone()
-            if bot is None or bot["provider_binding"] != initial_work_home.provider_binding:
-                raise LocalAuthError("bot_binding_mismatch")
-            connection.execute(
-                "INSERT INTO public.actors(principal_id,role,active) VALUES (%s,%s,true) "
-                "ON CONFLICT (principal_id) DO UPDATE SET role=EXCLUDED.role,active=true",
-                (principal_id, role),
-            )
-            connection.execute(
-                "INSERT INTO public.projects(project_id,owner_id,display_name,state) "
-                "VALUES (%s,%s,%s,'active') ON CONFLICT (project_id) DO NOTHING",
-                (initial_work_home.project_id, principal_id, initial_work_home.project_name),
-            )
-            owner = connection.execute(
-                "SELECT owner_id FROM public.projects WHERE project_id=%s", (initial_work_home.project_id,)
+            if existing_username is not None and existing_username["principal_id"] != principal_id:
+                raise LocalAuthError("binding_conflict")
+            existing_conversation = connection.execute(
+                "SELECT principal_id FROM accounts WHERE conversation_id = ?",
+                (resolved_conversation,),
             ).fetchone()
-            if owner is None or owner["owner_id"] != principal_id:
-                raise LocalAuthError("project_owner_mismatch")
-            state = ProjectCoordination(initial_work_home.project_id).validate()
-            connection.execute(
-                "INSERT INTO public.project_coordination"
-                "(project_id,revision,phase,active_task_id,snapshot) "
-                "VALUES (%s,%s,%s,NULL,%s) ON CONFLICT (project_id) DO NOTHING",
-                (initial_work_home.project_id, state.revision, state.phase, Jsonb(asdict(state))),
-            )
-            connection.execute(
-                "INSERT INTO public.bot_grants(principal_id,bot_id) VALUES (%s,%s) "
-                "ON CONFLICT DO NOTHING", (principal_id, initial_work_home.bot_id),
-            )
-            connection.execute(
-                "INSERT INTO public.project_members(principal_id,project_id) VALUES (%s,%s) "
-                "ON CONFLICT DO NOTHING", (principal_id, initial_work_home.project_id),
-            )
-            connection.execute(
-                "INSERT INTO public.project_bots(project_id,bot_id) VALUES (%s,%s) "
-                "ON CONFLICT DO NOTHING", (initial_work_home.project_id, initial_work_home.bot_id),
-            )
-            conversation_id = f"{initial_work_home.project_id}:{principal_id}:radhouse"
-            existing = connection.execute(
-                "SELECT principal_id,project_id FROM public.channel_bindings "
-                "WHERE channel='radhouse' AND subject=%s AND conversation_id=%s",
-                (normalized, conversation_id),
-            ).fetchone()
-            if existing and existing != {"principal_id": principal_id, "project_id": initial_work_home.project_id}:
+            if existing_conversation is not None and existing_conversation["principal_id"] != principal_id:
                 raise LocalAuthError("binding_conflict")
             connection.execute(
-                "INSERT INTO public.channel_bindings"
-                "(channel,subject,conversation_id,principal_id,project_id,revision,active) "
-                "VALUES ('radhouse',%s,%s,%s,%s,1,true) ON CONFLICT DO NOTHING",
-                (normalized, conversation_id, principal_id, initial_work_home.project_id),
+                "INSERT INTO accounts("
+                "principal_id,username,role,active,password_hash,totp_secret_ciphertext,"
+                "totp_required,last_totp_counter,conversation_id,project_id,binding_revision,updated_at"
+                ") VALUES (?,?,?,1,?,?,?,NULL,?,?,1,?) "
+                "ON CONFLICT (principal_id) DO UPDATE SET "
+                "username=excluded.username,role=excluded.role,active=1,"
+                "password_hash=excluded.password_hash,"
+                "totp_secret_ciphertext=excluded.totp_secret_ciphertext,"
+                "totp_required=excluded.totp_required,"
+                "last_totp_counter=NULL,"
+                "conversation_id=excluded.conversation_id,"
+                "project_id=excluded.project_id,"
+                "updated_at=excluded.updated_at",
+                (
+                    principal_id,
+                    normalized,
+                    role,
+                    password_hash,
+                    encrypted_totp,
+                    1 if totp_required else 0,
+                    resolved_conversation,
+                    project_id,
+                    current,
+                ),
             )
             connection.execute(
-                "INSERT INTO public.local_credentials"
-                "(principal_id,username,password_hash,totp_secret_ciphertext,last_totp_counter,updated_at) "
-                "VALUES (%s,%s,%s,%s,NULL,%s) "
-                "ON CONFLICT (principal_id) DO UPDATE SET username=EXCLUDED.username,"
-                "password_hash=EXCLUDED.password_hash,totp_secret_ciphertext=EXCLUDED.totp_secret_ciphertext,"
-                "last_totp_counter=NULL,updated_at=EXCLUDED.updated_at",
-                (principal_id, normalized, password_hash, encrypted_totp, current),
-            )
-            connection.execute(
-                "UPDATE public.local_sessions SET revoked_at=%s "
-                "WHERE principal_id=%s AND revoked_at IS NULL", (current, principal_id),
+                "UPDATE sessions SET revoked_at = ? WHERE principal_id = ? AND revoked_at IS NULL",
+                (current, principal_id),
             )
     except LocalAuthError:
         raise
-    except (psycopg.Error, ApplicationStorageError):
+    except sqlite3.Error:
         raise LocalAuthError("local_user_provision_failed") from None
-
-
-def provision_bot_grant(
-    dsn: str,
-    *,
-    expected_database: str,
-    deployment_id: str,
-    principal_id: str,
-    project_id: str,
-    bot_id: str,
-    bot_display_name: str,
-    bot_role_name: str,
-    provider_binding: str,
-) -> None:
-    """Add one configured bot to an existing person's project without rotating login secrets."""
-    if not all(
-        re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", item)
-        for item in (principal_id, project_id, bot_id, provider_binding)
-    ):
-        raise LocalAuthError("invalid_identifier")
-    if not 1 <= len(bot_display_name.strip()) <= 100 or not 1 <= len(bot_role_name.strip()) <= 100:
-        raise LocalAuthError("invalid_bot_profile")
-    params = _application_connection_parameters(dsn, expected_database)
-    params["application_name"] = "radhouse-bot-grant-provision"
-    try:
-        with psycopg.connect(**params, row_factory=dict_row) as connection:
-            _verified_connection(connection, deployment_id, expected_database)
-            access = connection.execute(
-                "SELECT a.active,p.state FROM public.actors a "
-                "JOIN public.project_members m USING(principal_id) "
-                "JOIN public.projects p USING(project_id) "
-                "WHERE a.principal_id=%s AND p.project_id=%s",
-                (principal_id, project_id),
-            ).fetchone()
-            if access is None or not access["active"] or access["state"] != "active":
-                raise LocalAuthError("existing_project_access_required")
-            connection.execute(
-                "INSERT INTO public.bots"
-                "(bot_id,display_name,role_name,provider_binding,state) "
-                "VALUES (%s,%s,%s,%s,'ready') ON CONFLICT (bot_id) DO NOTHING",
-                (bot_id, bot_display_name.strip(), bot_role_name.strip(), provider_binding),
-            )
-            bot = connection.execute(
-                "SELECT display_name,role_name,provider_binding,state FROM public.bots "
-                "WHERE bot_id=%s", (bot_id,),
-            ).fetchone()
-            expected = {
-                "display_name": bot_display_name.strip(),
-                "role_name": bot_role_name.strip(),
-                "provider_binding": provider_binding,
-                "state": "ready",
-            }
-            if bot is None or dict(bot) != expected:
-                raise LocalAuthError("bot_profile_mismatch")
-            connection.execute(
-                "INSERT INTO public.bot_grants(principal_id,bot_id) VALUES (%s,%s) "
-                "ON CONFLICT DO NOTHING", (principal_id, bot_id),
-            )
-            connection.execute(
-                "INSERT INTO public.project_bots(project_id,bot_id) VALUES (%s,%s) "
-                "ON CONFLICT DO NOTHING", (project_id, bot_id),
-            )
-    except LocalAuthError:
-        raise
-    except (psycopg.Error, ApplicationStorageError):
-        raise LocalAuthError("bot_grant_unavailable") from None
 
 
 class LocalAuthService:
     def __init__(
         self,
-        dsn: str,
+        db_path: str | Path,
         *,
-        expected_database: str,
-        deployment_id: str,
         encryption_key: str,
         expected_origin: str,
         additional_origins: tuple[str, ...] | list[str] = (),
@@ -323,21 +325,16 @@ class LocalAuthService:
         remembered_ttl: timedelta = timedelta(days=30),
         assurance_ttl: timedelta = timedelta(minutes=10),
     ):
-        if not expected_origin.startswith("https://") and expected_origin not in {
-            "http://127.0.0.1", "http://localhost"
-        }:
-            raise LocalAuthError("invalid_expected_origin")
+        if not isinstance(db_path, (str, Path)) or not str(db_path).strip():
+            raise LocalAuthError("invalid_auth_db_path")
+        self._expected_origin = _expected_origin_value(expected_origin)
         if not isinstance(additional_origins, (list, tuple)):
             raise LocalAuthError("invalid_additional_origins")
         self._additional_origins = frozenset(map(_additional_origin, additional_origins))
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", cookie_name):
             raise LocalAuthError("invalid_cookie_name")
-        self._params = _application_connection_parameters(dsn, expected_database)
-        self._params["application_name"] = "radhouse-local-auth"
-        self._database = expected_database
-        self._deployment_id = deployment_id
+        self._path = Path(db_path).absolute()
         self._fernet = _fernet(encryption_key)
-        self._expected_origin = expected_origin.rstrip("/")
         self.cookie_name = cookie_name
         self.secure_cookie = secure_cookie
         self._clock = clock
@@ -348,6 +345,10 @@ class LocalAuthService:
         self._passwords = PasswordHasher()
         self._dummy_hash = self._passwords.hash(secrets.token_urlsafe(32))
         self._throttle_key = hashlib.sha256(encryption_key.encode("ascii") + b"throttle").digest()
+
+    @property
+    def db_path(self) -> Path:
+        return self._path
 
     def _keyed_digest(self, value: str) -> str:
         return hmac.new(self._throttle_key, value.encode("utf-8"), hashlib.sha256).hexdigest()
@@ -360,61 +361,86 @@ class LocalAuthService:
         if origin != self._expected_origin and origin not in self._additional_origins:
             raise Rejected("request_origin_denied", 403)
 
-    def _connection(self):
-        return psycopg.connect(**self._params, row_factory=dict_row)
+    def _connection(self, *, write: bool = False):
+        return _open_db(self._path, write=write)
 
     def health(self) -> None:
         try:
-            with self._connection() as connection:
-                _verified_connection(connection, self._deployment_id, self._database)
-        except (psycopg.Error, ApplicationStorageError, LocalAuthError):
+            with self._connection(write=False) as connection:
+                connection.execute("SELECT principal_id FROM accounts LIMIT 1").fetchone()
+        except (sqlite3.Error, LocalAuthError):
             raise Rejected("service_unavailable", 503) from None
 
     def session_limits(self) -> dict[str, int]:
         """Expose only the effective, non-secret session lifetimes."""
-        return {"idle_timeout_seconds": int(self._idle_ttl.total_seconds()),
-                "maximum_session_seconds": int(self._absolute_ttl.total_seconds()),
-                "remembered_session_seconds": int(self._remembered_ttl.total_seconds())}
+        return {
+            "idle_timeout_seconds": int(self._idle_ttl.total_seconds()),
+            "maximum_session_seconds": int(self._absolute_ttl.total_seconds()),
+            "remembered_session_seconds": int(self._remembered_ttl.total_seconds()),
+        }
 
-    def notification_session_active(self, token_hash: str, principal_id: str,
-                                    conversation_id: str, binding_revision: int) -> bool:
+    def standing_authority_active(
+        self,
+        principal_id: str,
+        conversation_id: str,
+        binding_revision: int,
+    ) -> bool:
+        """Read durable account/binding authority without renewing or touching sessions."""
+        try:
+            with self._connection(write=False) as connection:
+                row = connection.execute(
+                    "SELECT active, conversation_id, binding_revision "
+                    "FROM accounts WHERE principal_id = ?",
+                    (principal_id,),
+                ).fetchone()
+                if row is None or not row["active"]:
+                    return False
+                return (
+                    row["conversation_id"] == conversation_id
+                    and row["binding_revision"] == binding_revision
+                )
+        except (sqlite3.Error, LocalAuthError):
+            raise Rejected("responsibility_authority_unavailable", 503) from None
+
+    def notification_session_active(
+        self,
+        token_hash: str,
+        principal_id: str,
+        conversation_id: str,
+        binding_revision: int,
+    ) -> bool:
         """Read current authority for push without retaining a token or refreshing expiry."""
         if not re.fullmatch(r"[a-f0-9]{64}", token_hash):
             return False
-        now = self._clock()
+        now = _utc_ts(self._clock())
         try:
-            with self._connection() as connection:
-                _verified_connection(connection, self._deployment_id, self._database)
+            with self._connection(write=False) as connection:
                 row = connection.execute(
-                    "SELECT c.username FROM public.local_sessions s "
-                    "JOIN public.local_credentials c USING(principal_id) "
-                    "JOIN public.actors a USING(principal_id) "
-                    "WHERE s.token_hash=%s AND s.principal_id=%s AND a.active "
-                    "AND s.revoked_at IS NULL AND s.idle_expires_at>%s AND s.absolute_expires_at>%s",
+                    "SELECT a.conversation_id, a.binding_revision "
+                    "FROM sessions s JOIN accounts a USING(principal_id) "
+                    "WHERE s.token_hash = ? AND s.principal_id = ? AND a.active = 1 "
+                    "AND s.revoked_at IS NULL AND s.idle_expires_at > ? AND s.absolute_expires_at > ?",
                     (token_hash, principal_id, now, now),
                 ).fetchone()
                 if row is None:
                     return False
-                try:
-                    binding = self._binding(connection, principal_id, row["username"])
-                except Rejected:
-                    return False
-                return (binding["conversation_id"] == conversation_id
-                        and binding["binding_revision"] == binding_revision)
-        except (psycopg.Error, ApplicationStorageError, LocalAuthError):
+                return (
+                    row["conversation_id"] == conversation_id
+                    and row["binding_revision"] == binding_revision
+                )
+        except (sqlite3.Error, LocalAuthError):
             raise Rejected("authentication_unavailable", 503) from None
 
     def management_role(self, session: LocalSession) -> str:
         """Read the current actor role; never trust a role saved in the browser."""
-        now = self._clock()
+        now = _utc_ts(self._clock())
         try:
-            with self._connection() as connection:
-                _verified_connection(connection, self._deployment_id, self._database)
+            with self._connection(write=False) as connection:
                 row = connection.execute(
-                    "SELECT a.role FROM public.actors a JOIN public.local_sessions s "
-                    "USING(principal_id) WHERE s.token_hash=%s AND s.principal_id=%s "
-                    "AND a.active AND s.revoked_at IS NULL "
-                    "AND s.idle_expires_at>%s AND s.absolute_expires_at>%s",
+                    "SELECT a.role FROM accounts a JOIN sessions s USING(principal_id) "
+                    "WHERE s.token_hash = ? AND s.principal_id = ? "
+                    "AND a.active = 1 AND s.revoked_at IS NULL "
+                    "AND s.idle_expires_at > ? AND s.absolute_expires_at > ?",
                     (_digest(session.token), session.principal_id, now, now),
                 ).fetchone()
                 if row is None:
@@ -424,7 +450,7 @@ class LocalAuthService:
                 return row["role"]
         except Rejected:
             raise
-        except (psycopg.Error, ApplicationStorageError, LocalAuthError):
+        except (sqlite3.Error, LocalAuthError):
             raise Rejected("authentication_unavailable", 503) from None
 
     def _csrf(self, token: str) -> str:
@@ -433,40 +459,51 @@ class LocalAuthService:
         # accepted as CSRF proof.
         return self._keyed_digest("csrf:" + token)
 
-    def _totp_counter(self, credential, totp_code, now):
+    def _totp_counter(self, credential, totp_code: str, now: datetime) -> int | None:
         try:
-            secret = self._fernet.decrypt(bytes(credential["totp_secret_ciphertext"]))
+            ciphertext = credential["totp_secret_ciphertext"]
+            if ciphertext is None:
+                return None
+            secret = self._fernet.decrypt(bytes(ciphertext))
             totp = pyotp.TOTP(secret.decode("ascii"))
             current = int(now.timestamp()) // totp.interval
             last = credential["last_totp_counter"]
-            matches = [candidate for candidate in range(current - 1, current + 2)
-                       if (last is None or candidate > last)
-                       and hmac.compare_digest(totp.at(candidate * totp.interval), totp_code)]
+            matches = [
+                candidate
+                for candidate in range(current - 1, current + 2)
+                if (last is None or candidate > last)
+                and hmac.compare_digest(totp.at(candidate * totp.interval), totp_code)
+            ]
             return max(matches) if matches else None
         except (InvalidToken, ValueError):
             return None
 
-    def _verify_credentials(self, connection, username, password, totp_code, source, now):
+    def _verify_credentials(
+        self,
+        connection: sqlite3.Connection,
+        username: str,
+        password: str,
+        totp_code: str,
+        source: str,
+        now: datetime,
+    ):
         try:
             normalized = _username(username)
         except LocalAuthError:
             normalized = "invalid"
-        if len(password) > 1024 or not re.fullmatch(r"\d{6}", totp_code, re.ASCII):
+        if not isinstance(password, str) or len(password) > 1024 or not isinstance(totp_code, str):
             raise Rejected("invalid_credentials", 401)
+        now_ts = _utc_ts(now)
         username_hash = self._keyed_digest(normalized)
         source_hash = self._keyed_digest(source)
-        lock = int.from_bytes(bytes.fromhex(username_hash)[:8], "big", signed=True)
-        connection.execute("SELECT pg_advisory_xact_lock(%s)", (lock,))
         throttle = connection.execute(
-            "SELECT * FROM public.local_login_throttles "
-            "WHERE username_hash=%s AND source_hash=%s FOR UPDATE",
+            "SELECT * FROM login_throttles WHERE username_hash = ? AND source_hash = ?",
             (username_hash, source_hash),
         ).fetchone()
-        if throttle and throttle["locked_until"] and throttle["locked_until"] > now:
+        if throttle and throttle["locked_until"] is not None and throttle["locked_until"] > now_ts:
             raise Rejected("invalid_credentials", 401)
         credential = connection.execute(
-            "SELECT c.*,a.active FROM public.local_credentials c "
-            "JOIN public.actors a USING(principal_id) WHERE c.username=%s",
+            "SELECT * FROM accounts WHERE username = ?",
             (normalized,),
         ).fetchone()
         encoded = credential["password_hash"] if credential else self._dummy_hash
@@ -475,26 +512,37 @@ class LocalAuthService:
             password_ok = self._passwords.verify(encoded, password)
         except (VerifyMismatchError, VerificationError, InvalidHashError):
             pass
+
+        totp_ok = False
         counter = None
         if credential and credential["active"] and password_ok:
-            counter = self._totp_counter(credential, totp_code, now)
-        if not credential or not credential["active"] or not password_ok or counter is None:
-            self._record_failure(connection, username_hash, source_hash, throttle, now)
-            connection.commit()  # Authentication failures must retain their throttle.
+            if credential["totp_required"]:
+                if re.fullmatch(r"\d{6}", totp_code, re.ASCII):
+                    counter = self._totp_counter(credential, totp_code, now)
+                    totp_ok = counter is not None
+            else:
+                totp_ok = True
+
+        if not credential or not credential["active"] or not password_ok or not totp_ok:
+            self._record_failure(connection, username_hash, source_hash, throttle, now_ts)
+            if connection.in_transaction:
+                connection.execute("COMMIT")  # Authentication failures must retain their throttle.
             raise Rejected("invalid_credentials", 401)
+
         connection.execute(
-            "DELETE FROM public.local_login_throttles WHERE username_hash=%s AND source_hash=%s",
+            "DELETE FROM login_throttles WHERE username_hash = ? AND source_hash = ?",
             (username_hash, source_hash),
         )
         if self._passwords.check_needs_rehash(encoded):
             connection.execute(
-                "UPDATE public.local_credentials SET password_hash=%s,updated_at=%s "
-                "WHERE principal_id=%s", (self._passwords.hash(password), now, credential["principal_id"]),
+                "UPDATE accounts SET password_hash = ?, updated_at = ? WHERE principal_id = ?",
+                (self._passwords.hash(password), now_ts, credential["principal_id"]),
             )
-        connection.execute(
-            "UPDATE public.local_credentials SET last_totp_counter=%s WHERE principal_id=%s",
-            (counter, credential["principal_id"]),
-        )
+        if counter is not None:
+            connection.execute(
+                "UPDATE accounts SET last_totp_counter = ? WHERE principal_id = ?",
+                (counter, credential["principal_id"]),
+            )
         return credential
 
     def login(
@@ -508,13 +556,10 @@ class LocalAuthService:
         remember_browser: bool = False,
     ) -> LocalSession:
         now = self._clock()
+        now_ts = _utc_ts(now)
         try:
-            with self._connection() as connection:
-                _verified_connection(connection, self._deployment_id, self._database)
+            with self._connection(write=True) as connection:
                 credential = self._verify_credentials(connection, username, password, totp_code, source, now)
-                # Native Buzz adds a verified key/person binding. This narrows
-                # login before issuing a cookie; password/TOTP and subsequent
-                # Origin/CSRF/session checks remain identical to ordinary login.
                 if expected_principal is not None and credential["principal_id"] != expected_principal:
                     raise Rejected("identity_binding_denied", 403)
                 token = secrets.token_urlsafe(32)
@@ -522,93 +567,111 @@ class LocalAuthService:
                 assurance_until = now + self._assurance_ttl
                 session_ttl = self._remembered_ttl if remember_browser else self._absolute_ttl
                 idle_ttl = self._remembered_ttl if remember_browser else self._idle_ttl
+                idle_expires = now + idle_ttl
+                absolute_expires = now + session_ttl
                 connection.execute(
-                    "INSERT INTO public.local_sessions"
-                    "(token_hash,principal_id,csrf_hash,created_at,last_seen_at,idle_expires_at,"
-                    "absolute_expires_at,assurance_until,remembered) "
-                    "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)",
-                    (_digest(token), credential["principal_id"], _digest(csrf), now, now,
-                     now + idle_ttl, now + session_ttl, assurance_until, remember_browser),
+                    "INSERT INTO sessions("
+                    "token_hash,principal_id,csrf_hash,created_at,last_seen_at,"
+                    "idle_expires_at,absolute_expires_at,assurance_until,remembered,revoked_at"
+                    ") VALUES (?,?,?,?,?,?,?,?,?,NULL)",
+                    (
+                        _digest(token),
+                        credential["principal_id"],
+                        _digest(csrf),
+                        now_ts,
+                        now_ts,
+                        _utc_ts(idle_expires),
+                        _utc_ts(absolute_expires),
+                        _utc_ts(assurance_until),
+                        1 if remember_browser else 0,
+                    ),
                 )
-                binding = self._binding(connection, credential["principal_id"], credential["username"])
-                return LocalSession(token, csrf, credential["principal_id"], credential["username"],
-                                    assurance_until, **binding, expires_at=min(now + idle_ttl, now + session_ttl))
+                return LocalSession(
+                    token=token,
+                    csrf_token=csrf,
+                    principal_id=credential["principal_id"],
+                    username=credential["username"],
+                    assurance_until=assurance_until,
+                    conversation_id=credential["conversation_id"],
+                    binding_revision=credential["binding_revision"],
+                    project_id=credential["project_id"],
+                    expires_at=min(idle_expires, absolute_expires),
+                )
         except Rejected:
             raise
-        except (psycopg.Error, ApplicationStorageError):
+        except (sqlite3.Error, LocalAuthError):
             raise Rejected("authentication_unavailable", 503) from None
 
     def reauthenticate(self, request: Request, password: str, totp_code: str) -> LocalSession:
         session = self.session(request)  # Enforces current cookie, origin and CSRF.
         now = self._clock()
+        now_ts = _utc_ts(now)
         try:
-            with self._connection() as connection:
-                _verified_connection(connection, self._deployment_id, self._database)
+            with self._connection(write=True) as connection:
                 credential = self._verify_credentials(
                     connection, session.username, password, totp_code, self._source(request), now,
                 )
                 if credential["principal_id"] != session.principal_id:
                     raise Rejected("authentication_required", 401)
                 until = now + self._assurance_ttl
-                updated = connection.execute(
-                    "UPDATE public.local_sessions SET assurance_until=%s "
-                    "WHERE token_hash=%s AND principal_id=%s AND revoked_at IS NULL "
-                    "AND idle_expires_at>%s AND absolute_expires_at>%s",
-                    (until, _digest(session.token), session.principal_id, now, now),
+                cursor = connection.execute(
+                    "UPDATE sessions SET assurance_until = ? "
+                    "WHERE token_hash = ? AND principal_id = ? AND revoked_at IS NULL "
+                    "AND idle_expires_at > ? AND absolute_expires_at > ?",
+                    (_utc_ts(until), _digest(session.token), session.principal_id, now_ts, now_ts),
                 )
-                if updated.rowcount != 1:
+                if cursor.rowcount != 1:
                     raise Rejected("authentication_required", 401)
                 return replace(session, assurance_until=until)
         except Rejected:
             raise
-        except (psycopg.Error, ApplicationStorageError):
+        except (sqlite3.Error, LocalAuthError):
             raise Rejected("authentication_unavailable", 503) from None
 
-    def _record_failure(self, connection, username_hash, source_hash, row, now) -> None:
-        window = timedelta(minutes=15)
+    def _record_failure(
+        self,
+        connection: sqlite3.Connection,
+        username_hash: str,
+        source_hash: str,
+        row,
+        now_ts: float,
+    ) -> None:
+        window_seconds = 15 * 60
         failures = 1
-        started = now
-        if row and row["window_started_at"] + window > now:
+        started = now_ts
+        if row and row["window_started_at"] + window_seconds > now_ts:
             failures = row["failures"] + 1
             started = row["window_started_at"]
-        locked = now + timedelta(minutes=5) if failures >= 5 else None
+        locked = now_ts + 5 * 60 if failures >= 5 else None
         connection.execute(
-            "INSERT INTO public.local_login_throttles"
-            "(username_hash,source_hash,window_started_at,failures,locked_until) "
-            "VALUES (%s,%s,%s,%s,%s) ON CONFLICT (username_hash,source_hash) DO UPDATE SET "
-            "window_started_at=EXCLUDED.window_started_at,failures=EXCLUDED.failures,"
-            "locked_until=EXCLUDED.locked_until",
+            "INSERT INTO login_throttles(username_hash,source_hash,window_started_at,failures,locked_until) "
+            "VALUES (?,?,?,?,?) "
+            "ON CONFLICT (username_hash,source_hash) DO UPDATE SET "
+            "window_started_at=excluded.window_started_at,"
+            "failures=excluded.failures,"
+            "locked_until=excluded.locked_until",
             (username_hash, source_hash, started, failures, locked),
         )
-
-    def _binding(self, connection, principal_id: str, username: str) -> dict:
-        binding = connection.execute(
-            "SELECT conversation_id,revision AS binding_revision,project_id "
-            "FROM public.channel_bindings WHERE channel='radhouse' AND subject=%s "
-            "AND principal_id=%s AND active ORDER BY conversation_id LIMIT 1",
-            (username, principal_id),
-        ).fetchone()
-        if binding is None:
-            raise Rejected("work_home_unavailable", 403)
-        return dict(binding)
 
     def session(self, request: Request) -> LocalSession:
         token = request.cookies.get(self.cookie_name, "")
         if not token or len(token) > 128:
             raise Rejected("authentication_required", 401)
         now = self._clock()
+        now_ts = _utc_ts(now)
         try:
-            with self._connection() as connection:
-                _verified_connection(connection, self._deployment_id, self._database)
+            with self._connection(write=True) as connection:
                 row = connection.execute(
-                    "SELECT s.*,c.username,a.active FROM public.local_sessions s "
-                    "JOIN public.local_credentials c USING(principal_id) "
-                    "JOIN public.actors a USING(principal_id) WHERE s.token_hash=%s FOR UPDATE",
+                    "SELECT s.*, a.username, a.active, a.conversation_id, a.binding_revision, a.project_id "
+                    "FROM sessions s JOIN accounts a USING(principal_id) WHERE s.token_hash = ?",
                     (_digest(token),),
                 ).fetchone()
                 if (
-                    row is None or not row["active"] or row["revoked_at"] is not None
-                    or row["idle_expires_at"] <= now or row["absolute_expires_at"] <= now
+                    row is None
+                    or not row["active"]
+                    or row["revoked_at"] is not None
+                    or row["idle_expires_at"] <= now_ts
+                    or row["absolute_expires_at"] <= now_ts
                 ):
                     raise Rejected("authentication_required", 401)
                 if request.method in _UNSAFE_METHODS:
@@ -617,60 +680,63 @@ class LocalAuthService:
                     if not supplied or not hmac.compare_digest(_digest(supplied), row["csrf_hash"]):
                         raise Rejected("csrf_denied", 403)
                 idle_ttl = self._remembered_ttl if row["remembered"] else self._idle_ttl
-                idle_expires = min(now + idle_ttl, row["absolute_expires_at"])
+                absolute_expires = _from_ts(row["absolute_expires_at"])
+                idle_expires = min(now + idle_ttl, absolute_expires)
                 connection.execute(
-                    "UPDATE public.local_sessions SET last_seen_at=%s,idle_expires_at=%s "
-                    "WHERE token_hash=%s", (now, idle_expires, row["token_hash"]),
+                    "UPDATE sessions SET last_seen_at = ?, idle_expires_at = ? WHERE token_hash = ?",
+                    (now_ts, _utc_ts(idle_expires), row["token_hash"]),
                 )
-                binding = self._binding(connection, row["principal_id"], row["username"])
                 csrf = request.headers.get("x-radhouse-csrf", "")
-                return LocalSession(token, csrf, row["principal_id"], row["username"],
-                                    row["assurance_until"], **binding, expires_at=idle_expires)
+                return LocalSession(
+                    token=token,
+                    csrf_token=csrf,
+                    principal_id=row["principal_id"],
+                    username=row["username"],
+                    assurance_until=_from_ts(row["assurance_until"]),
+                    conversation_id=row["conversation_id"],
+                    binding_revision=row["binding_revision"],
+                    project_id=row["project_id"],
+                    expires_at=idle_expires,
+                )
         except Rejected:
             raise
-        except (psycopg.Error, ApplicationStorageError):
+        except (sqlite3.Error, LocalAuthError):
             raise Rejected("authentication_unavailable", 503) from None
 
     def refresh(self, request: Request) -> LocalSession:
         session = self.session(request)
         csrf = self._csrf(session.token)
         try:
-            with self._connection() as connection:
-                _verified_connection(connection, self._deployment_id, self._database)
+            with self._connection(write=True) as connection:
                 cursor = connection.execute(
-                    "UPDATE public.local_sessions SET csrf_hash=%s WHERE token_hash=%s "
-                    "AND revoked_at IS NULL", (_digest(csrf), _digest(session.token)),
+                    "UPDATE sessions SET csrf_hash = ? WHERE token_hash = ? AND revoked_at IS NULL",
+                    (_digest(csrf), _digest(session.token)),
                 )
                 if cursor.rowcount != 1:
                     raise Rejected("authentication_required", 401)
         except Rejected:
             raise
-        except (psycopg.Error, ApplicationStorageError):
+        except (sqlite3.Error, LocalAuthError):
             raise Rejected("authentication_unavailable", 503) from None
         return replace(session, csrf_token=csrf)
 
     def auth_context(self, request: Request) -> AuthContext:
         session = self.session(request)
-        return AuthContext(session.principal_id, "radhouse", session.username,
-                           session.assurance_until)
+        return AuthContext(
+            session.principal_id,
+            "radhouse",
+            session.username,
+            session.assurance_until,
+        )
 
     def revoke(self, request: Request) -> None:
         session = self.session(request)
-        now = self._clock()
+        now_ts = _utc_ts(self._clock())
         try:
-            with self._connection() as connection:
-                _verified_connection(connection, self._deployment_id, self._database)
+            with self._connection(write=True) as connection:
                 connection.execute(
-                    "UPDATE public.local_sessions SET revoked_at=%s WHERE token_hash=%s",
-                    (now, _digest(session.token)),
+                    "UPDATE sessions SET revoked_at = ? WHERE token_hash = ?",
+                    (now_ts, _digest(session.token)),
                 )
-        except (psycopg.Error, ApplicationStorageError):
+        except (sqlite3.Error, LocalAuthError):
             raise Rejected("authentication_unavailable", 503) from None
-
-def _initial_work_home(initial_work_home, initial_fields):
-    if initial_work_home is None:
-        initial_work_home = InitialWorkHome(**initial_fields)
-    elif initial_fields or not isinstance(initial_work_home, InitialWorkHome):
-        raise TypeError("supply one InitialWorkHome or its keyword fields")
-    return initial_work_home
-

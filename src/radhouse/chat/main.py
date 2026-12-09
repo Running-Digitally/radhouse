@@ -1,4 +1,4 @@
-"""Explicit factory. Reads private configuration; never provisions or migrates PostgreSQL."""
+"""Explicit factory. Reads private configuration; never provisions or migrates auth storage."""
 import json
 import os
 import importlib.util
@@ -24,17 +24,23 @@ def app_factory():
     config = _load_chat_config()
     document_access = config.get("document_access_enabled", False)
     browser_enabled = config.get("browser_enabled", False)
-    auth = LocalAuthService(config["auth_dsn"], expected_database=config["auth_database"],
-        deployment_id=config["deployment_id"], encryption_key=config["auth_encryption_key"],
-        expected_origin=config["origin"], additional_origins=config.get("additional_origins", ()))
-    auth.health()  # Exact existing database/deployment/schema digest; no migration.
+    auth = LocalAuthService(
+        config["auth_db_path"],
+        encryption_key=config["auth_encryption_key"],
+        expected_origin=config["origin"],
+        additional_origins=config.get("additional_origins", ()),
+        secure_cookie=config.get("secure_cookie", config["origin"].startswith("https://")),
+    )
+    auth.health()  # Exact existing 0600 SQLite auth store and schema version; no migration.
     hermes = HermesRunsClient(config["hermes_endpoint"], config["hermes_bearer"])
     status_client = HermesRunsClient(config["hermes_endpoint"], config["hermes_bearer"],
         connect_timeout=1, read_timeout=2, request_deadline=3)
-    terminal_client = HermesTerminalClient(config["hermes_endpoint"], config["hermes_bearer"])
+    sidecar_endpoint = config.get("sidecar_endpoint") or config["hermes_endpoint"]
+    sidecar_bearer = config.get("sidecar_bearer") or config["hermes_bearer"]
+    terminal_client = HermesTerminalClient(sidecar_endpoint, sidecar_bearer)
     transcriber = Transcriber(config["transcription_endpoint"], bearer=config.get("transcription_bearer")) if "transcription_endpoint" in config else None
     store = ChatStore(Path(config["transcript_path"]))
-    browser_client = HermesBrowserClient(config["hermes_endpoint"], config["hermes_bearer"]) if browser_enabled else None
+    browser_client = HermesBrowserClient(sidecar_endpoint, sidecar_bearer) if browser_enabled else None
     # Agent availability must not decide whether sign-in, Library or routes exist.
     # Every run and native action still validates its actual current capability.
     browser_control = browser_enabled
@@ -124,12 +130,18 @@ def _load_chat_config():
     if not path.is_file() or path.stat().st_mode & 0o077:
         raise ValueError("chat_config_requires_private_file")
     config = json.loads(path.read_text())
-    required = {"auth_dsn", "auth_database", "deployment_id", "auth_encryption_key",
+    required = {"auth_db_path", "auth_encryption_key",
                 "origin", "owner_id", "hermes_endpoint", "hermes_bearer", "transcript_path"}
-    optional = {"transcription_endpoint", "transcription_bearer", "document_access_enabled", "browser_enabled", "browser_streaming_enabled", "additional_origins", "push"}
-    if not required <= set(config) or set(config) - required - optional or ("transcription_bearer" in config and "transcription_endpoint" not in config):
+    optional = {"sidecar_endpoint", "sidecar_bearer", "deployment_id", "secure_cookie",
+                "transcription_endpoint", "transcription_bearer", "document_access_enabled",
+                "browser_enabled", "browser_streaming_enabled", "additional_origins", "push"}
+    if (not required <= set(config) or set(config) - required - optional
+            or ("transcription_bearer" in config and "transcription_endpoint" not in config)
+            or ("sidecar_bearer" in config and "sidecar_endpoint" not in config)):
         raise ValueError("invalid_chat_config")
     if any(type(config.get(key, False)) is not bool for key in ("document_access_enabled", "browser_enabled", "browser_streaming_enabled")):
+        raise ValueError("invalid_chat_config")
+    if "secure_cookie" in config and type(config["secure_cookie"]) is not bool:
         raise ValueError("invalid_chat_config")
     return config
 

@@ -15,10 +15,10 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 from uuid import NAMESPACE_URL, uuid5
 
-from radhouse.domain.tasks import Rejected
+from .types import Rejected
 from . import commitment_followup as followup
 from . import commitment_research as research
-from radhouse.domain import research_contract
+from . import research_contract
 from .commitment_followup import canonical, digest, structured_output
 from .push import notification
 

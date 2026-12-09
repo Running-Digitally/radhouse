@@ -40,7 +40,7 @@ BROWSER_TESTS = (
     "tests/quiet-chat-browser.mjs", "tests/admin-browser.mjs", "tests/chat-browser-view-browser.mjs",
 )
 MAX_LOG = 8 * 1024 * 1024
-REQUIRED_IMPORTS = ("pytest", "fastapi", "httpx", "psycopg", "argon2", "pyotp", "cryptography", "yaml", "pypdf")
+REQUIRED_IMPORTS = ("pytest", "fastapi", "httpx", "argon2", "pyotp", "cryptography", "yaml", "pypdf")
 PROBE = "import importlib.util,json,sys;print(json.dumps({'version':list(sys.version_info[:3]),'missing':[n for n in sys.argv[1:] if importlib.util.find_spec(n) is None]}))"
 BROWSER_PROBE = """import{pathToFileURL}from'node:url';import{existsSync}from'node:fs';
 const{chromium}=await import(pathToFileURL(process.argv[1]).href);
@@ -125,7 +125,7 @@ def probe(argv, source, env):
 def preflight(source, python_arg=None, node_arg=None, playwright_arg=None, chromium_arg=None, browsers_arg=None):
     python = executable(python_arg, sys.executable)
     node = executable(node_arg, "node")
-    module = Path(playwright_arg).absolute() if playwright_arg else source / "web/node_modules/@playwright/test/index.mjs"
+    module = Path(playwright_arg).absolute() if playwright_arg else source / "node_modules/@playwright/test/index.mjs"
     if not module.is_file():
         raise release.Refusal("existing_playwright_module_required")
     chromium = executable(chromium_arg, str(chromium_arg)) if chromium_arg else None
@@ -144,7 +144,7 @@ def preflight(source, python_arg=None, node_arg=None, playwright_arg=None, chrom
     if not match or tuple(map(int, match.groups())) < (20, 19, 0):
         raise release.Refusal("existing_node_20_19_or_newer_required")
     package = json.loads(release.read_file(module.with_name("package.json")))
-    expected = json.loads((source / "web/package.json").read_bytes())["devDependencies"]["@playwright/test"]
+    expected = json.loads((source / "package.json").read_bytes())["devDependencies"]["@playwright/test"]
     if package.get("name") != "@playwright/test" or package.get("version") != expected:
         raise release.Refusal("existing_lock_pinned_playwright_required")
     browser = json.loads(probe([node, "--input-type=module", "-e", BROWSER_PROBE, module, str(chromium or "")], source, env))

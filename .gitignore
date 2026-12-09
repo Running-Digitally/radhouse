@@ -2,11 +2,13 @@
 __pycache__/
 .pytest_cache/
 .coverage
+.verify/
 .vs0/
 dist/
 node_modules/
 *.egg-info/
 .env
+state/
 
 # Local SonarQube evidence and scanner state
 .sonarqube/

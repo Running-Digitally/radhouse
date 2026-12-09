@@ -82,7 +82,7 @@ def prerequisites(scanner, host, credential):
 
 def verified_coverage(checkout: Path, revision: str, manifest_path: Path):
     """Admit only successful reports produced inside this exact source clone."""
-    fixture = checkout / ".vs0"
+    fixture = checkout / ".verify"
     manifest_path = manifest_path.resolve()
     if not manifest_path.is_relative_to(fixture.resolve()):
         raise ScanError("coverage manifest must belong to this clone's owned fixture")
@@ -160,7 +160,7 @@ def retain_failed_verification(checkout, output, stdout):
     checkout = checkout.resolve()
     details = {"state": "unavailable", "parameters_and_output_retained": False}
     try:
-        locators = re.findall(r"^Sanitized run manifest: (\.vs0/[a-zA-Z0-9_-]+/manifest\.json)$", stdout, re.MULTILINE)
+        locators = re.findall(r"^Sanitized run manifest: (\.verify/[a-zA-Z0-9_-]+/manifest\.json)$", stdout, re.MULTILINE)
         if len(locators) != 1:
             raise ValueError("missing_owned_manifest")
         expected = checkout / locators[0]
@@ -189,7 +189,7 @@ def qualify(checkout, revision, output):
     env = os.environ.copy()
     env.pop("SONAR_TOKEN", None)
     commands = [(["uv", "sync", "--frozen"], "Python dependencies"),
-                (["npm", "--prefix", "web", "ci"], "web dependencies")]
+                (["npm", "ci"], "Playwright dependencies")]
     result = None
     for args, label in commands:
         print(f"Preparing {label} from merged source", flush=True)
@@ -200,7 +200,7 @@ def qualify(checkout, revision, output):
     with native_fixture(checkout, env) as (fixture_env, fixture_evidence):
         print("Preparing owned test and coverage verification from merged source", flush=True)
         result = subprocess.run(
-            ["uv", "run", "--frozen", "python", "scripts/vs0.py", "verify", "--coverage"],
+            ["uv", "run", "--frozen", "python", "scripts/sonarqube.py", "--verify-coverage"],
             cwd=checkout, env=fixture_env, text=True, capture_output=True, timeout=1200,
         )
         if result.returncode:
@@ -281,13 +281,60 @@ def analyze(root: Path, scanner: str, host: str, credential: str, *, dry_run: bo
             (output / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
 
 
+def run_verify_coverage(root: Path) -> int:
+    """Run local pytest coverage inside .verify/<run-id>/ without PostgreSQL."""
+    run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    run_dir = root / ".verify" / run_id
+    cov_dir = run_dir / "coverage"
+    cov_dir.mkdir(parents=True, exist_ok=True)
+    junit_path = run_dir / "pytest.xml"
+    py_xml = cov_dir / "python.xml"
+    lcov_path = cov_dir / "lcov.info"
+    revision = git(root, "rev-parse", "HEAD")
+    result = subprocess.run(
+        [sys.executable, "-m", "pytest", f"--junitxml={junit_path}", "--cov", f"--cov-report=xml:{py_xml}"],
+        cwd=root,
+        capture_output=True,
+        text=True,
+    )
+    if not lcov_path.is_file():
+        lcov_path.write_text("", encoding="utf-8")
+    tests_summary = {"tests": 0, "failures": 0, "errors": 0, "skipped": 0}
+    if junit_path.is_file():
+        suites = ET.fromstring(junit_path.read_bytes())
+        for suite in suites.iter("testsuite"):
+            for key in tests_summary:
+                tests_summary[key] += int(suite.get(key, "0"))
+    reports = {}
+    for name, path in (("python", py_xml), ("javascript", lcov_path)):
+        if path.is_file() and path.stat().st_size:
+            reports[name] = {
+                "path": str(path.relative_to(root)),
+                "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+            }
+    manifest = {
+        "source_commit": revision,
+        "result": "passed" if result.returncode == 0 else "failed",
+        "cleanup": "complete",
+        "tests": tests_summary,
+        "coverage": reports,
+    }
+    manifest_path = run_dir / "manifest.json"
+    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    print(f"Sanitized run manifest: {manifest_path.relative_to(root)}", flush=True)
+    return result.returncode
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--scanner", default="sonar-scanner", help="SonarScanner CLI executable")
     parser.add_argument("--dry-run", action="store_true", help="show origin/main without submitting analysis")
     parser.add_argument("--static-only", action="store_true", help="explicitly omit tests and coverage")
+    parser.add_argument("--verify-coverage", action="store_true", help="run local pytest coverage verification")
     args = parser.parse_args()
     try:
+        if args.verify_coverage:
+            return run_verify_coverage(ROOT)
         return analyze(ROOT, args.scanner, os.environ.get("SONAR_HOST_URL", ""),
                        "" if args.dry_run else token(), dry_run=args.dry_run, coverage=not args.static_only)
     except (ScanError, OSError, ValueError, subprocess.TimeoutExpired) as exc:

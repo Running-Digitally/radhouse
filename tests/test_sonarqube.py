@@ -109,7 +109,7 @@ class LocalSonarTests(unittest.TestCase):
             self.scan()
 
     def coverage_fixture(self):
-        directory = self.root / ".vs0" / "synthetic" / "coverage"
+        directory = self.root / ".verify" / "synthetic" / "coverage"
         directory.mkdir(parents=True)
         reports = {}
         for name, filename, content in (("python", "python.xml", "<coverage/>"),
@@ -194,7 +194,7 @@ class LocalSonarTests(unittest.TestCase):
         output = self.root / "proof"
         output.mkdir()
         def run(args, **kwargs):
-            code = 1 if "verify" in args else 0
+            code = 1 if "--verify-coverage" in args else 0
             return subprocess.CompletedProcess(args, code,
                 f"Sanitized run manifest: {path.relative_to(self.root)}\n", "synthetic-private-value")
         fixture = contextlib.nullcontext(({}, {}))

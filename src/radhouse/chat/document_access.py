@@ -17,7 +17,7 @@ import sys
 from threading import BoundedSemaphore
 from typing import Callable
 
-from radhouse.domain.tasks import Rejected
+from .types import Rejected
 from .attachments import Attachment, FILE_ID
 
 PARSER_VERSION = 1

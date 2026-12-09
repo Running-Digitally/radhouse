@@ -893,7 +893,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         if args.command == "init-profile":
-            example = Path(__file__).resolve().parents[1] / ".env.example"
+            example = Path(__file__).resolve().with_name("release-profile.example")
             ancestors(args.output)
             fd = os.open(args.output, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
             with os.fdopen(fd, "wb") as stream:

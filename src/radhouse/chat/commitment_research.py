@@ -1,8 +1,8 @@
 """Per-commitment public question grants and collected-evidence presentation."""
 import json
 
-from radhouse.domain import research_contract as contract
-from radhouse.domain.tasks import Rejected
+from . import research_contract as contract
+from .types import Rejected
 
 
 def migrate(db):

@@ -18,7 +18,7 @@ record for current qualification and rollout status. See the [Hermes and UX rese
 | Behavior | Responsibility | Useful result |
 | --- | --- | --- |
 | Proactive observation | Notice relevant changes, approaching deadlines, emerging risks, missing information, and opportunities in authorized sources | Explain why attention may be warranted, with evidence, timing, and uncertainty |
-| Cognitive Amplifier | Relate the finding to the person's stated purpose, connect permitted context, compare options, and prepare useful work | A concise briefing, local draft, checklist, or proposed task brief that makes the next decision easier |
+| Proactive preparation | Relate the finding to the person's stated purpose, connect permitted context, compare options, and prepare useful work | A concise briefing, local draft, checklist, or proposed task brief that makes the next decision easier |
 
 These are complementary behaviors an existing bot can perform within its grants.
 They do not require two new bots, VMs, or services. A role name conveys no extra

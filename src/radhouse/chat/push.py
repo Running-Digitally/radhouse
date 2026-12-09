@@ -14,7 +14,7 @@ from uuid import NAMESPACE_URL, UUID, uuid5
 
 from cryptography.fernet import Fernet
 
-from radhouse.domain.tasks import Rejected
+from .types import Rejected
 
 
 BEGIN_WRITE = "BEGIN IMMEDIATE"

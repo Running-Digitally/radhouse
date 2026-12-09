@@ -14,10 +14,10 @@ from typing import Literal
 
 from fastapi import FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from radhouse.domain.tasks import Rejected
+from .types import Rejected
 from .attachments import FILE_ID, classify
 from .agent_profile import AgentProfileBody, portrait_themes
 
@@ -33,8 +33,14 @@ class Login(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     username: Annotated[str, Field(min_length=3, max_length=64)]
     password: Annotated[str, Field(min_length=1, max_length=1024)]
-    totp_code: Annotated[str, Field(pattern=r"^[0-9]{6}$")]
+    totp_code: Annotated[str, Field(pattern=r"^([0-9]{6})?$")] = ""
     remember_browser: bool = False
+
+
+class Reauthenticate(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    password: Annotated[str, Field(min_length=1, max_length=1024)]
+    totp_code: Annotated[str, Field(pattern=r"^([0-9]{6})?$")] = ""
 
 
 class BrowserContextBody(BaseModel):
@@ -255,6 +261,24 @@ def create_app(auth, service, *, admin=None, documents=None, browser=None, about
         principal = owner(request)
         service.store.cancel_waiting(principal, request_id)
         return service.store.history(principal)
+
+    @app.post("/chat/messages/{request_id}/stop")
+    def stop_reply(request_id: str, request: Request):
+        principal = owner(request)
+        if not hasattr(service, "stop"):
+            raise Rejected("stop_unavailable", 503)
+        return service.stop(principal, request_id)
+
+    @app.get("/chat/messages/{request_id}/events")
+    def message_events(request_id: str, request: Request):
+        principal = owner(request)
+        if not hasattr(service, "stream_events"):
+            raise Rejected("streaming_unavailable", 503)
+        return StreamingResponse(
+            service.stream_events(principal, request_id),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+        )
 
     _install_file_routes(app, service, owner)
     @app.get("/chat/library")
@@ -495,6 +519,11 @@ def _install_auth_routes(app, auth, session_payload):
     def current_session(request: Request):
         return session_payload(auth.refresh(request))
 
+    @app.post("/auth/reauthenticate")
+    def reauthenticate(body: Reauthenticate, request: Request):
+        session = auth.reauthenticate(request, body.password, body.totp_code)
+        return {**session_payload(session), "assurance_until": session.assurance_until.isoformat()}
+
     @app.post("/auth/logout", status_code=204)
     def logout(request: Request, response: Response):
         auth.revoke(request)
@@ -580,6 +609,13 @@ def _byte_response(data, media_type, headers, range_header):
 
 class BrowserControlBody(BrowserContextBody):
     pass
+
+
+class BrowserResetBody(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    generation: Annotated[str | None, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$")] = None
+    revision: Annotated[int | None, Field(gt=0)] = None
+    lease_id: Annotated[str | None, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$")] = None
 
 
 class BrowserVisibilityBody(BrowserControlBody):
@@ -702,6 +738,13 @@ def _install_controlled_browser_routes(app, browser, auth, service):
     @app.post("/chat/browser/control/close")
     async def browser_close(body: BrowserControlBody, request: Request):
         return await call(request, browser.control, "close", body.model_dump(exclude_none=True))
+
+    @app.post("/chat/browser/reset")
+    async def browser_reset(request: Request, body: BrowserResetBody | None = None):
+        if not hasattr(browser, "reset"):
+            raise Rejected("browser_reset_unavailable", 503)
+        payload = body.model_dump(exclude_none=True) if body is not None else {}
+        return await call(request, browser.reset, payload)
 
     @app.post("/chat/browser/return")
     async def browser_return(body: BrowserReturnBody, request: Request):

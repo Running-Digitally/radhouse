@@ -2,7 +2,7 @@
 import {readFile,mkdir} from "node:fs/promises";
 import {pathToFileURL} from "node:url";
 import assert from "node:assert/strict";
-const modulePath=process.env.RADHOUSE_PLAYWRIGHT_MODULE || new URL("../web/node_modules/@playwright/test/index.mjs",import.meta.url).pathname;
+const modulePath=process.env.RADHOUSE_PLAYWRIGHT_MODULE || new URL("../node_modules/@playwright/test/index.mjs",import.meta.url).pathname;
 const {chromium,expect}=await import(pathToFileURL(modulePath).href);
 const browser=await chromium.launch({headless:true,...(process.env.RADHOUSE_CHROMIUM_EXECUTABLE_PATH?{executablePath:process.env.RADHOUSE_CHROMIUM_EXECUTABLE_PATH}:{})});
 const origin="http://127.0.0.1:61486",root=new URL("../",import.meta.url);

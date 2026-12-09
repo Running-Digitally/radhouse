@@ -13,7 +13,7 @@ from typing import Annotated
 from fastapi import APIRouter, Request
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from radhouse.domain.tasks import Rejected
+from .types import Rejected
 from radhouse.integrations.hermes import HermesGatewayError
 from .attachments import AUDIO, OFFICE, FILE_ID, classify, validate_name
 from .document_access import DocumentAccess

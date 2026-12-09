@@ -7,7 +7,7 @@ import logging
 
 from fastapi import Request
 
-from radhouse.domain.tasks import Rejected
+from .types import Rejected
 from .push import PushBinding, installation_id
 
 

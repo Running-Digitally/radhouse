@@ -4,7 +4,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const require = createRequire(join(root, "web/package.json"));
+const require = createRequire(join(root, "package.json"));
 const v8ToIstanbul = require("v8-to-istanbul");
 const { createCoverageMap } = require("istanbul-lib-coverage");
 const { createContext } = require("istanbul-lib-report");
@@ -17,19 +17,18 @@ function within(path, base) {
 }
 
 export function sourcePath(url, sourceRoot = root) {
-  if (["/app/main.js", "/app/dist/main.js"].includes(url)) return join(sourceRoot, "web/dist/main.js");
   const name = url.slice(1);
   if (staticNames.has(name)) return join(sourceRoot, "src/radhouse/chat/static", name);
   if (url.startsWith("file:") || isAbsolute(url)) {
     const path = url.startsWith("file:") ? fileURLToPath(url) : url;
-    return within(path, join(sourceRoot, "src/radhouse/chat/static")) || within(path, join(sourceRoot, "web/dist")) || within(path, join(sourceRoot, "scripts"))
+    return within(path, join(sourceRoot, "src/radhouse/chat/static")) || within(path, join(sourceRoot, "scripts"))
       ? path : null;
   }
   return null;
 }
 
 function firstParty(path, sourceRoot) {
-  return within(path, join(sourceRoot, "scripts")) || within(path, join(sourceRoot, "web/src")) || within(path, join(sourceRoot, "src/radhouse/chat/static"));
+  return within(path, join(sourceRoot, "scripts")) || within(path, join(sourceRoot, "src/radhouse/chat/static"));
 }
 
 async function addEntry(map, entry, sourceRoot) {

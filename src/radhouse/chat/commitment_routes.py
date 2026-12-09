@@ -5,38 +5,26 @@ import json
 import os
 from pathlib import Path
 import re
+import sqlite3
 import stat
 
 from fastapi import Request
 from fastapi.responses import FileResponse
-import psycopg
 
-from radhouse.auth.local import LocalAuthError, _verified_connection
-from radhouse.storage.postgres import ApplicationStorageError
-from radhouse.domain.tasks import Rejected
+from radhouse.auth.local import LocalAuthError
+from .types import Rejected
 from .commitment_review import CommitmentReview
 
 
 def standing_authorizer(auth):
     """Read durable account/binding authority; this does not renew any session.
 
-    Reuses the auth service's verified database connection and binding lookup.
     The responsibility's explicit active/epoch grant is checked separately.
     """
     def authorize(owner, conversation, revision):
         try:
-            with auth._connection() as connection:
-                _verified_connection(connection, auth._deployment_id, auth._database)
-                row = connection.execute("SELECT c.username FROM public.local_credentials c "
-                    "JOIN public.actors a USING(principal_id) WHERE c.principal_id=%s AND a.active", (owner,)).fetchone()
-                if row is None:
-                    return False
-                try:
-                    binding = auth._binding(connection, owner, row["username"])
-                except Rejected:
-                    return False
-                return binding["conversation_id"] == conversation and binding["binding_revision"] == revision
-        except (psycopg.Error, ApplicationStorageError, LocalAuthError):
+            return auth.standing_authority_active(owner, conversation, revision)
+        except (sqlite3.Error, LocalAuthError):
             raise Rejected("responsibility_authority_unavailable", 503) from None
     return authorize
 

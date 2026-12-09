@@ -10,7 +10,7 @@ import sys
 from xml.etree import ElementTree as ET
 from zipfile import ZipFile
 
-from radhouse.domain.tasks import Rejected
+from .types import Rejected
 from .attachments import MAX_TEXT
 
 

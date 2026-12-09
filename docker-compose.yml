@@ -1,0 +1,178 @@
+# Radhouse Path A ("Hardened Hermes") <5-Minute Self-Hosted Stack
+# Multi-arch (macOS Apple Silicon arm64, Linux x86_64/arm64, standard VPS — zero KVM required).
+#
+# Quickstart:
+#   ./scripts/quickstart.sh
+#   docker compose up -d --build
+
+services:
+  radhouse-web:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: radhouse-app
+    restart: unless-stopped
+    ports:
+      - "${RADHOUSE_WEB_BIND:-127.0.0.1}:${RADHOUSE_WEB_PORT:-8090}:8090"
+    environment:
+      RADHOUSE_CHAT_CONFIG: /state/chat.json
+      RADHOUSE_WEB_HOST: 0.0.0.0
+      RADHOUSE_WEB_PORT: "8090"
+    volumes:
+      - ./state:/state
+    networks:
+      - radhouse-internal
+    depends_on:
+      radhouse-sidecar:
+        condition: service_started
+      hermes-v1:
+        condition: service_started
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/healthz', timeout=3)",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    security_opt:
+      - no-new-privileges:true
+
+  hermes-v1:
+    build:
+      context: .
+      dockerfile: Dockerfile.hermes
+      args:
+        HERMES_REF: ${HERMES_VERSION:-v1.0.0}
+    restart: unless-stopped
+    expose:
+      - "8642"
+    environment:
+      HERMES_HOME: /home/radhouse/.hermes
+      API_SERVER_ENABLED: "true"
+      API_SERVER_HOST: 0.0.0.0
+      API_SERVER_PORT: "8642"
+      API_SERVER_KEY: ${RADHOUSE_HERMES_BEARER:-replace-before-start}
+      RADHOUSE_SIDECAR_PLUGIN_SOCKET: /run/radhouse-sidecar/plugin.sock
+      HERMES_MODEL: ${HERMES_MODEL:-}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+    volumes:
+      - hermes_home:/home/radhouse/.hermes
+      - ./runtime/hermes/plugin:/home/radhouse/.hermes/plugins/radhouse:ro
+      - radhouse_plugin_sock:/run/radhouse-sidecar
+    networks:
+      - radhouse-internal
+      - radhouse-egress
+    depends_on:
+      radhouse-sidecar:
+        condition: service_started
+    security_opt:
+      - no-new-privileges:true
+
+  radhouse-sidecar:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: radhouse-app
+    restart: unless-stopped
+    command: ["python", "runtime/hermes/sidecar.py"]
+    expose:
+      - "8643"
+    environment:
+      RADHOUSE_SIDECAR_HOST: 0.0.0.0
+      RADHOUSE_SIDECAR_PORT: "8643"
+      RADHOUSE_SIDECAR_TOKEN: ${RADHOUSE_SIDECAR_BEARER:-replace-before-start}
+      RADHOUSE_SIDECAR_PLUGIN_SOCKET: /run/radhouse-sidecar/plugin.sock
+      RADHOUSE_SIDECAR_STATE_DIR: /state/sidecar
+      RADHOUSE_WEB_CALLBACK_ORIGIN: http://radhouse-web:8090
+      RADHOUSE_BROWSER_NETWORK_KIND: container-browser-v1
+      RADHOUSE_BROWSER_ENDPOINT: http://radhouse-browser:8080
+      RADHOUSE_BROWSER_SERVICE_TOKEN_FILE: /run/radhouse-secrets/browser_service_token
+    volumes:
+      - radhouse_sidecar_state:/state/sidecar
+      - radhouse_plugin_sock:/run/radhouse-sidecar
+      - ./state/secrets/browser_service_token:/run/radhouse-secrets/browser_service_token:ro
+    networks:
+      - radhouse-internal
+      - radhouse-browser-net
+    depends_on:
+      radhouse-browser:
+        condition: service_started
+    security_opt:
+      - no-new-privileges:true
+
+  radhouse-browser:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: radhouse-browser
+    restart: unless-stopped
+    shm_size: 2gb
+    expose:
+      - "8080"
+    environment:
+      RADHOUSE_BROWSER_MODE: container-browser-v1
+      RADHOUSE_BROWSER_STATE: /state/browser
+      RADHOUSE_CHROMIUM_BIN: /usr/bin/chromium
+      HTTP_PROXY: http://radhouse-browser-egress:18082
+      HTTPS_PROXY: http://radhouse-browser-egress:18082
+      NO_PROXY: localhost,127.0.0.1
+    volumes:
+      - radhouse_browser_state:/state/browser
+      - ./state/secrets/browser_service_token:/run/radhouse-secrets/browser_service_token:ro
+    networks:
+      - radhouse-browser-net
+    depends_on:
+      radhouse-browser-egress:
+        condition: service_started
+    security_opt:
+      - no-new-privileges:true
+
+  radhouse-browser-egress:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: radhouse-app
+    restart: unless-stopped
+    command:
+      [
+        "python",
+        "runtime/selkies/public_proxy.py",
+        "--listen",
+        "0.0.0.0",
+        "--port",
+        "18082",
+        "--client",
+        "${RADHOUSE_BROWSER_SUBNET:-172.30.0.0/24}",
+      ]
+    expose:
+      - "18082"
+    networks:
+      - radhouse-browser-net
+      - radhouse-egress
+    security_opt:
+      - no-new-privileges:true
+
+networks:
+  radhouse-internal:
+    internal: true
+  radhouse-browser-net:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${RADHOUSE_BROWSER_SUBNET:-172.30.0.0/24}
+  radhouse-egress:
+    driver: bridge
+
+volumes:
+  hermes_home:
+  radhouse_sidecar_state:
+  radhouse_browser_state:
+  radhouse_plugin_sock:

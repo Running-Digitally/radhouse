@@ -6,7 +6,7 @@ import {pathToFileURL} from "node:url";
 
 const moduleUrl = process.env.RADHOUSE_PLAYWRIGHT_MODULE
   ? pathToFileURL(process.env.RADHOUSE_PLAYWRIGHT_MODULE).href
-  : new URL("../web/node_modules/@playwright/test/index.mjs", import.meta.url).href;
+  : new URL("../node_modules/@playwright/test/index.mjs", import.meta.url).href;
 const {chromium, expect} = await import(moduleUrl);
 
 const root = new URL("../src/radhouse/chat/static/", import.meta.url);

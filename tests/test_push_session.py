@@ -1,43 +1,50 @@
+"""Notification session checks read live SQLite authority without extending expiry."""
 import hashlib
+import sqlite3
 
 import pytest
 
-from tests.test_local_reauthentication import local_client
+from tests.test_local_reauthentication import local_client  # noqa: F401
 
 
-pytestmark = pytest.mark.postgres
-
-
-def test_notification_check_does_not_extend_session(local_client, store, clock):
+def test_notification_check_does_not_extend_session(local_client, clock):
     _, auth, totp, password = local_client
     session = auth.login("alice", password, totp.at(clock()), "synthetic-source")
     digest = hashlib.sha256(session.token.encode()).hexdigest()
-    with store.transaction() as tx:
-        before = dict(tx._connection.execute("SELECT * FROM local_sessions WHERE token_hash=%s", (digest,)).fetchone())
+    with sqlite3.connect(auth.db_path) as db:
+        db.row_factory = sqlite3.Row
+        before = dict(db.execute("SELECT * FROM sessions WHERE token_hash = ?", (digest,)).fetchone())
     clock.advance(minutes=10)
-    assert auth.notification_session_active(digest, session.principal_id, session.conversation_id, session.binding_revision)
-    with store.transaction() as tx:
-        after = dict(tx._connection.execute("SELECT * FROM local_sessions WHERE token_hash=%s", (digest,)).fetchone())
+    assert auth.notification_session_active(
+        digest, session.principal_id, session.conversation_id, session.binding_revision
+    )
+    with sqlite3.connect(auth.db_path) as db:
+        db.row_factory = sqlite3.Row
+        after = dict(db.execute("SELECT * FROM sessions WHERE token_hash = ?", (digest,)).fetchone())
     assert before == after
     clock.advance(minutes=21)
-    assert not auth.notification_session_active(digest, session.principal_id, session.conversation_id, session.binding_revision)
+    assert not auth.notification_session_active(
+        digest, session.principal_id, session.conversation_id, session.binding_revision
+    )
 
 
 @pytest.mark.parametrize("change", ["revoked", "inactive", "binding", "foreign", "malformed"])
-def test_notification_check_rejects_stale_authority(local_client, store, clock, change):
+def test_notification_check_rejects_stale_authority(local_client, clock, change):
     _, auth, totp, password = local_client
     session = auth.login("alice", password, totp.at(clock()), "synthetic-source")
     digest = hashlib.sha256(session.token.encode()).hexdigest()
     owner = session.principal_id
-    with store.transaction() as tx:
+    with sqlite3.connect(auth.db_path) as db:
         if change == "revoked":
-            tx._connection.execute("UPDATE local_sessions SET revoked_at=now() WHERE token_hash=%s", (digest,))
+            db.execute("UPDATE sessions SET revoked_at = ? WHERE token_hash = ?", (clock().timestamp(), digest))
         elif change == "inactive":
-            tx._connection.execute("UPDATE actors SET active=false WHERE principal_id=%s", (owner,))
+            db.execute("UPDATE accounts SET active = 0 WHERE principal_id = ?", (owner,))
         elif change == "binding":
-            tx._connection.execute("UPDATE channel_bindings SET revision=revision+1 WHERE principal_id=%s", (owner,))
+            db.execute("UPDATE accounts SET binding_revision = binding_revision + 1 WHERE principal_id = ?", (owner,))
     if change == "foreign":
         owner = "foreign-owner"
     if change == "malformed":
         digest = "raw-session-value"
-    assert not auth.notification_session_active(digest, owner, session.conversation_id, session.binding_revision)
+    assert not auth.notification_session_active(
+        digest, owner, session.conversation_id, session.binding_revision
+    )

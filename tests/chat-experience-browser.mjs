@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {pathToFileURL} from 'node:url';
 import {startChatFixture} from './fixtures/chat-experience-server.mjs';
-const moduleUrl=process.env.RADHOUSE_PLAYWRIGHT_MODULE?pathToFileURL(process.env.RADHOUSE_PLAYWRIGHT_MODULE).href:new URL('../web/node_modules/@playwright/test/index.mjs',import.meta.url).href;
+const moduleUrl=process.env.RADHOUSE_PLAYWRIGHT_MODULE?pathToFileURL(process.env.RADHOUSE_PLAYWRIGHT_MODULE).href:new URL('../node_modules/@playwright/test/index.mjs',import.meta.url).href;
 const {chromium,expect}=await import(moduleUrl);
 await test('connected web chat searches, quotes and sends the exact OpenAI selection at desktop and phone sizes',async()=>{
   const fixture=await startChatFixture();

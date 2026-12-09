@@ -57,7 +57,7 @@ def factory(tmp_path,monkeypatch):
             "url":"https://example.org/login","title":"Example","viewport":{"width":960,"height":540},
             "control":{"mode":"human","revision":1,"can_take":False,"lease_id":"lease-1",
                 "lease_expires_at":datetime.now(timezone.utc).timestamp()+60,"next_sequence":1}})
-    config={"auth_dsn":"synthetic","auth_database":"synthetic","deployment_id":"synthetic","auth_encryption_key":"synthetic",
+    config={"auth_db_path":str(tmp_path/"auth.sqlite3"),"auth_encryption_key":"synthetic",
         "origin":"http://127.0.0.1","owner_id":"alice","hermes_endpoint":"http://127.0.0.1","hermes_bearer":"synthetic-bearer",
         "transcript_path":str(tmp_path/"chat.sqlite3"),"browser_enabled":True}
     monkeypatch.setattr(main,"_load_chat_config",lambda:config)

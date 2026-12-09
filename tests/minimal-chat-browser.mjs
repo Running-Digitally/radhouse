@@ -3,7 +3,10 @@ import {readFile} from "node:fs/promises";
 import {pathToFileURL} from "node:url";
 const {chromium, expect: baseExpect} = await import(pathToFileURL(process.env.RADHOUSE_PLAYWRIGHT_MODULE).href);
 const expect = baseExpect.configure({timeout:10000});
-const browser = await chromium.launch({headless: true});
+const browser = await chromium.launch({
+  headless: true,
+  ...(process.env.RADHOUSE_CHROMIUM_EXECUTABLE_PATH ? { executablePath: process.env.RADHOUSE_CHROMIUM_EXECUTABLE_PATH } : {}),
+});
 const context = await browser.newContext({viewport:{width:1200,height:950},permissions:["clipboard-read","clipboard-write"]});
 const page = await context.newPage(); const errors = [];
 await cover(page);

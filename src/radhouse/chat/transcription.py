@@ -4,7 +4,7 @@ import json
 from urllib.parse import urlsplit
 
 import httpx
-from radhouse.domain.tasks import Rejected
+from .types import Rejected
 from .attachments import MAX_TEXT
 
 

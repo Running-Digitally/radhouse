@@ -9,7 +9,7 @@ import stat
 import time
 from uuid import UUID
 
-from radhouse.domain.tasks import Rejected
+from .types import Rejected
 
 
 class DispatchGate:

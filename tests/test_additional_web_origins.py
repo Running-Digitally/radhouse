@@ -2,7 +2,6 @@
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 import json
-import os
 from types import SimpleNamespace
 
 from cryptography.fernet import Fernet
@@ -12,10 +11,13 @@ import pytest
 from starlette.requests import Request
 
 from radhouse.auth import local
-from radhouse.api.app import create_app
 from radhouse.chat import main
+from radhouse.chat.app import create_app
 from radhouse.chat.browser_transport import _verify_stream_origin
-from radhouse.domain.tasks import Rejected
+from radhouse.chat.service import ChatService
+from radhouse.chat.store import ChatStore
+from radhouse.chat.types import Rejected
+from tests.test_minimal_chat import SyntheticHermes
 
 
 PRIVATE = "https://private.example.test:8443"
@@ -25,10 +27,12 @@ NOW = datetime(2026, 11, 2, tzinfo=timezone.utc)
 
 def make_auth(**overrides):
     return local.LocalAuthService(
-        "host=127.0.0.1 dbname=synthetic user=synthetic",
-        expected_database="synthetic", deployment_id="synthetic",
-        encryption_key=Fernet.generate_key().decode(), expected_origin=PRIVATE,
-        clock=lambda: NOW, **overrides)
+        "synthetic-auth.sqlite3",
+        encryption_key=Fernet.generate_key().decode(),
+        expected_origin=PRIVATE,
+        clock=lambda: NOW,
+        **overrides,
+    )
 
 
 def request(origin=None, *, csrf="synthetic-csrf", method="POST"):
@@ -115,23 +119,32 @@ def test_additional_https_origins_with_explicit_ports(value):
 @pytest.fixture
 def session_auth(auth, monkeypatch):
     # Keep real origin, cookie, expiry and CSRF checks; replace only database I/O.
-    row = {"active": True, "revoked_at": None, "idle_expires_at": NOW + timedelta(minutes=20),
-           "absolute_expires_at": NOW + timedelta(hours=12), "remembered": False,
-           "csrf_hash": local._digest("synthetic-csrf"),
-           "token_hash": local._digest("synthetic-session"), "principal_id": "alice",
-           "username": "alice", "assurance_until": NOW + timedelta(minutes=10)}
+    row = {
+        "active": 1,
+        "revoked_at": None,
+        "idle_expires_at": (NOW + timedelta(minutes=20)).timestamp(),
+        "absolute_expires_at": (NOW + timedelta(hours=12)).timestamp(),
+        "remembered": 0,
+        "csrf_hash": local._digest("synthetic-csrf"),
+        "token_hash": local._digest("synthetic-session"),
+        "principal_id": "alice",
+        "username": "alice",
+        "assurance_until": (NOW + timedelta(minutes=10)).timestamp(),
+        "conversation_id": "existing-conversation",
+        "binding_revision": 1,
+        "project_id": "existing-project",
+    }
     calls = []
+
     def execute(query, _params):
         calls.append(query.split()[0])
         return SimpleNamespace(fetchone=lambda: row)
+
     @contextmanager
-    def connection():
+    def connection(*, write=False):
         yield SimpleNamespace(execute=execute)
+
     monkeypatch.setattr(auth, "_connection", connection)
-    monkeypatch.setattr(local, "_verified_connection", lambda *_: None)
-    monkeypatch.setattr(auth, "_binding", lambda *_: {
-        "conversation_id": "existing-conversation", "binding_revision": 1,
-        "project_id": "existing-project"})
     return auth, calls
 
 
@@ -167,7 +180,7 @@ def test_valid_cookie_and_csrf_cannot_admit_a_foreign_origin(session_auth, origi
 
 def test_config_loader_and_factory_pass_additional_origins(tmp_path, monkeypatch):
     config = {key: "synthetic" for key in (
-        "auth_dsn", "auth_database", "deployment_id", "auth_encryption_key",
+        "auth_db_path", "auth_encryption_key",
         "owner_id", "hermes_endpoint", "hermes_bearer", "transcript_path")}
     config.update(origin=PRIVATE, additional_origins=[PUBLIC])
     path = tmp_path / "chat.json"
@@ -175,12 +188,16 @@ def test_config_loader_and_factory_pass_additional_origins(tmp_path, monkeypatch
     path.chmod(0o600)
     monkeypatch.setenv("RADHOUSE_CHAT_CONFIG", str(path))
     assert main._load_chat_config()["additional_origins"] == [PUBLIC]
+
     class StopAfterAuth(Exception):
         """Stop before any factory health checks or network clients."""
+
     captured = {}
-    def capture_auth(_dsn, **kwargs):
+
+    def capture_auth(_db_path, **kwargs):
         captured.update(kwargs)
         raise StopAfterAuth
+
     monkeypatch.setattr(main, "LocalAuthService", capture_auth)
     with pytest.raises(StopAfterAuth):
         main.app_factory()
@@ -188,33 +205,51 @@ def test_config_loader_and_factory_pass_additional_origins(tmp_path, monkeypatch
     assert captured["additional_origins"] == [PUBLIC]
 
 
-@pytest.mark.postgres
 @pytest.mark.parametrize("origin", [PRIVATE, PUBLIC])
-def test_real_login_and_logout_keep_csrf_and_revocation_at_both_origins(store, origin):
-    run_id = os.environ["RADHOUSE_VS0_RUN_ID"]
-    dsn = os.environ["RADHOUSE_VS0_DSN"]
-    common = {"expected_database": "radhouse_vs0_" + run_id,
-              "deployment_id": "fixture-" + run_id,
-              "encryption_key": Fernet.generate_key().decode()}
+def test_real_login_and_logout_keep_csrf_and_revocation_at_both_origins(tmp_path, origin):
+    db_path = tmp_path / "auth.sqlite3"
+    key = Fernet.generate_key().decode()
     secret = pyotp.random_base32()
-    local.provision_local_user(dsn, **common, principal_id="origin-user",
-        username="origin-user", role="admin", password="synthetic password only",
-        totp_secret=secret, project_id="origin-project", project_name="Origin test",
-        bot_id="bot-alpha", bot_display_name="Fixture", bot_role_name="Fixture",
-        provider_binding="fake-local", now=NOW)
-    auth = local.LocalAuthService(dsn, **common, expected_origin=PRIVATE,
-                                 additional_origins=[PUBLIC], clock=lambda: NOW)
-    app = create_app(SimpleNamespace(), auth.auth_context, local_auth=auth)
-    with TestClient(app, base_url=origin) as client:
-        body = {"username": "origin-user", "password": "synthetic password only",
-                "totp_code": pyotp.TOTP(secret).at(NOW)}
-        assert client.post("/auth/login", json=body,
-                           headers={"Origin": "https://foreign.example.test"}).status_code == 403
-        response = client.post("/auth/login", json=body, headers={"Origin": origin})
-        assert response.status_code == 200
-        csrf = response.json()["csrf_token"]
-        assert client.post("/auth/logout", headers={"Origin": origin}).status_code == 403
-        assert client.get("/auth/session").status_code == 200
-        headers = {"Origin": origin, "X-Radhouse-CSRF": csrf}
-        assert client.post("/auth/logout", headers=headers).status_code == 204
-        assert client.get("/auth/session").status_code == 401
+    local.provision_local_user(
+        db_path,
+        encryption_key=key,
+        principal_id="origin-user",
+        username="origin-user",
+        role="admin",
+        password="synthetic password only",
+        totp_secret=secret,
+        project_id="origin-project",
+        now=NOW,
+    )
+    auth = local.LocalAuthService(
+        db_path,
+        encryption_key=key,
+        expected_origin=PRIVATE,
+        additional_origins=[PUBLIC],
+        clock=lambda: NOW,
+    )
+    hermes = SyntheticHermes()
+    service = ChatService(ChatStore(tmp_path / "chat.sqlite3"), hermes.client, owner_id="origin-user")
+    try:
+        app = create_app(auth, service)
+        with TestClient(app, base_url=origin) as client:
+            body = {
+                "username": "origin-user",
+                "password": "synthetic password only",
+                "totp_code": pyotp.TOTP(secret).at(NOW),
+            }
+            assert client.post(
+                "/auth/login",
+                json=body,
+                headers={"Origin": "https://foreign.example.test"},
+            ).status_code == 403
+            response = client.post("/auth/login", json=body, headers={"Origin": origin})
+            assert response.status_code == 200
+            csrf = response.json()["csrf_token"]
+            assert client.post("/auth/logout", headers={"Origin": origin}).status_code == 403
+            assert client.get("/auth/session").status_code == 200
+            headers = {"Origin": origin, "X-Radhouse-CSRF": csrf}
+            assert client.post("/auth/logout", headers=headers).status_code == 204
+            assert client.get("/auth/session").status_code == 401
+    finally:
+        hermes.client.close()

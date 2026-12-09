@@ -12,7 +12,7 @@ import secrets
 from uuid import NAMESPACE_URL, uuid4, uuid5
 from urllib.parse import urlsplit
 
-from radhouse.domain.tasks import Rejected
+from .types import Rejected
 from .attachments import Attachment, FILE_ID, validate_name
 
 

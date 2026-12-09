@@ -6,7 +6,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 BRAND_SOURCE = REPO_ROOT / "brand"
-COPY_DIRS = [REPO_ROOT / "web" / "assets", REPO_ROOT / "site" / "public"]
+COPY_DIRS = [REPO_ROOT / "site" / "public"]
 
 
 def _svg_names(directory: Path) -> set[str]:
