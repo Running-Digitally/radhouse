@@ -63,3 +63,39 @@ def test_recovery_refuses_symlink_and_preserves_unresolved_identity(tmp_path, mo
     assert target.is_dir()
     with sqlite3.connect(state / 'launches.sqlite3') as connection:
         assert connection.execute('SELECT state FROM launches').fetchone() == ('running',)
+
+
+def test_crash_recovery_retains_chrome_profile_and_unlinks_stale_chromium_locks(tmp_path, monkeypatch):
+    monkeypatch.setattr(bootstrap, 'UID', os.getuid())
+    state = tmp_path / 'state'
+    state.mkdir(mode=0o700)
+    identity = 'c' * 32
+    db = state / 'launches.sqlite3'
+    with sqlite3.connect(db) as connection:
+        connection.execute('CREATE TABLE launches (id TEXT PRIMARY KEY, state TEXT NOT NULL)')
+        connection.execute('CREATE TABLE profile_leases (profile_id TEXT PRIMARY KEY, epoch INTEGER NOT NULL, launch_id TEXT, state TEXT NOT NULL)')
+        connection.execute('INSERT INTO launches VALUES (?, ?)', (identity, 'running'))
+        connection.execute('INSERT INTO profile_leases VALUES (?, ?, ?, ?)', ('default', 3, identity, 'active'))
+    db.chmod(0o600)
+    (state / identity).mkdir(mode=0o700)
+    (state / identity / 'Xauthority').write_text('ephemeral')
+    profiles_dir = state / 'profiles'
+    profiles_dir.mkdir(mode=0o700)
+    default_root = profiles_dir / 'default'
+    default_root.mkdir(mode=0o700)
+    chrome_profile = default_root / 'chrome-profile'
+    chrome_profile.mkdir(mode=0o700)
+    (chrome_profile / 'Cookies').write_text('retained-cookies')
+    (chrome_profile / 'SingletonLock').symlink_to('stale-host-999')
+    (chrome_profile / 'SingletonSocket').symlink_to('/tmp/stale-socket')
+    (chrome_profile / 'SingletonCookie').symlink_to('123456')
+    (chrome_profile / 'DevToolsActivePort').write_text('9222\n/devtools/browser/' + 'a' * 36)
+    bootstrap.reconcile(state)
+    # Ephemeral launch scratch removed; retained profile preserved; only stale locks unlinked.
+    assert not (state / identity).exists()
+    assert (chrome_profile / 'Cookies').read_text() == 'retained-cookies'
+    for lock_name in bootstrap.STALE_CHROMIUM_LOCKS:
+        assert not (chrome_profile / lock_name).exists() and not (chrome_profile / lock_name).is_symlink()
+    with sqlite3.connect(db) as connection:
+        assert connection.execute('SELECT state FROM launches').fetchone() == ('retired',)
+        assert connection.execute('SELECT state, launch_id FROM profile_leases').fetchone() == ('idle', None)

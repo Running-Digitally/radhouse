@@ -157,3 +157,75 @@ def test_retirement_reconciliation_reads_receipt_without_repeating_stop():
     client.state = 'retired'
     assert chrome.reconcile_retirement() and chrome.poll() == 0
     assert client.operations == ['status', 'status']
+
+
+def test_container_browser_v1_rejects_public_http_and_supports_private_docker_network_dw2_files(tmp_path):
+    """container-browser-v1 runs DW-2 Library transfers and DW-3 ops over private HTTP without KVM."""
+    import hashlib
+    from types import SimpleNamespace
+    from uuid import uuid4
+    from aiohttp.test_utils import TestServer
+    from radhouse.chat.browser_files import BrowserFiles, supports_browser_files_network
+    from radhouse.chat.store import ChatStore
+    from tests.test_space_browser_guest import RetainedProfileGuest
+
+    credential = tmp_path / "container-cred"
+    credential.write_text("s" * 43)
+    credential.chmod(0o600)
+    # Public HTTP origins remain forbidden even in container-browser-v1.
+    for bad in ("http://example.com", "http://93.184.216.34:8080", "https://radhouse-browser:8080"):
+        with pytest.raises(p.Rejected):
+            client_module.Client(
+                {"kind": "container-browser-v1", "origin": bad, "credential_path": str(credential)},
+                lambda path, size: path.read_bytes(),
+            )
+    # Single-label Docker service hostnames and .internal are accepted.
+    docker_cfg = {"kind": "container-browser-v1", "origin": "http://radhouse-browser:8080", "credential_path": str(credential)}
+    assert supports_browser_files_network(docker_cfg)
+    docker_client = client_module.Client(docker_cfg, lambda path, size: path.read_bytes())
+    assert docker_client.kind == "container-browser-v1" and docker_client.ssl is None
+
+    async def scenario():
+        service = RetainedProfileGuest(tmp_path / "guest", "http://192.0.2.1:3128", "s" * 43)
+        server = TestServer(service.application(), scheme="http")
+        await server.start_server()
+        try:
+            cfg = {
+                "kind": "container-browser-v1",
+                "origin": str(server.make_url("/")),
+                "credential_path": str(credential),
+            }
+            client = client_module.Client(cfg, lambda path, size: path.read_bytes())
+            started = await client.call("start")
+            assert started["state"] == "running" and started["profile_id"] == "default"
+            # Attach a real Files outbox on the guest (no Chrome needed for protocol proof)
+            # and verify DW-2 download collection over container-browser-v1 HTTP + bearer auth.
+            files = guest.file_bridge.Files(service.state / "outbox" / client.launch_id, client.launch_id)
+            service.files = files
+            guid = str(uuid4())
+            payload = b"synthetic dw2 container download" * 100
+            files.begin_download({"guid": guid, "suggestedFilename": "report.txt"})
+            (files.downloads / guid).write_bytes(payload)
+            await files.complete(guid, len(payload))
+            store = ChatStore(tmp_path / "chat.sqlite3")
+            store.browser_session("alice", create=True)
+            browser_stub = SimpleNamespace(
+                store=store, owner_id="alice", files_enabled=True, clock=lambda: 1000, guest_client=client,
+            )
+            dw2 = BrowserFiles(browser_stub)
+            await asyncio.to_thread(dw2.collect)
+            library = store.library("alice")["files"]
+            assert len(library) == 1 and library[0]["name"] == "report.txt" and library[0]["private"] is True
+            saved = store.upload("alice", library[0]["file_id"])
+            assert saved.data.read_bytes() == payload and saved.sha256 == hashlib.sha256(payload).hexdigest()
+            # Stop retains profile; checkpoint and reset_profile work over container-browser-v1.
+            stopped = await client.call("stop")
+            assert stopped["state"] == "retired" and stopped["profile_retained"] is True
+            ckpt = await asyncio.to_thread(client.checkpoint)
+            assert ckpt["state"] == "checkpointed" and ckpt["generation"] == 1
+            reset = await asyncio.to_thread(client.reset_profile)
+            assert reset["state"] == "reset" and reset["vault_preserved"] is True
+        finally:
+            await server.close()
+
+    asyncio.run(scenario())

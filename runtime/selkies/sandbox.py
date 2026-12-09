@@ -1,24 +1,127 @@
 """Managed sandboxed Chrome launch. No automatic sandbox-disabling fallback."""
 import asyncio
+import json
 import os
 from pathlib import Path
+import secrets
 import shlex
+import stat
 import subprocess
 import time
 from urllib.parse import urlsplit
 
-CHROME = '/opt/browser/chrome-linux64/chrome'
+_DEFAULT_CHROME = '/opt/browser/chrome-linux64/chrome'
+CHROME = os.environ.get('RADHOUSE_CHROMIUM_BIN') or _DEFAULT_CHROME
+_INITIAL_CHROME = CHROME
 # One fixed shared display: responsive page layout at 500 CSS pixels, rendered
 # at 2x for readable phone pixels. Viewer resize remains disabled.
 DISPLAY_WIDTH, DISPLAY_HEIGHT, DEVICE_SCALE = 1000, 1440, 2
 DISPLAY_GEOMETRY = f'{DISPLAY_WIDTH}x{DISPLAY_HEIGHT}x24'
 FRAME_TREE = 'Page.getFrameTree'
+MANAGED_POLICY_PATHS = (
+    Path('/etc/chromium/policies/managed/radhouse.json'),
+    Path('/etc/opt/chrome/policies/managed/radhouse.json'),
+)
+MANAGED_POLICY = {
+    'PasswordManagerEnabled': False,
+    'CredentialsEnableService': False,
+    'PasswordLeakDetectionEnabled': False,
+    'AutofillAddressEnabled': False,
+    'AutofillCreditCardEnabled': False,
+    'SyncDisabled': True,
+}
+DISABLED_FEATURES = (
+    'PasswordManager,PasswordManagerOnboarding,PasswordImport,'
+    'AutofillServerCommunication'
+)
+ALLOWED_PAGE_SCHEMES = frozenset({'http', 'https'})
+
+
+def chromium_binary():
+    if CHROME != _INITIAL_CHROME:
+        return CHROME
+    return os.environ.get('RADHOUSE_CHROMIUM_BIN') or CHROME
+
+
+def policy_file_path():
+    return Path(__file__).with_name('radhouse-chromium-policy.json')
+
+
+def is_allowed_page_url(url):
+    """Allow only about:blank and public web HTTP(S) pages without userinfo."""
+    if not isinstance(url, str) or not url or len(url) > 8192 or any(ord(c) < 32 for c in url):
+        return False
+    if url == 'about:blank':
+        return True
+    try:
+        parsed = urlsplit(url)
+        if (parsed.scheme not in ALLOWED_PAGE_SCHEMES or not parsed.hostname
+                or parsed.username is not None or parsed.password is not None):
+            return False
+        parsed.port
+    except ValueError:
+        return False
+    return True
+
+
+def _require_private_dir(path):
+    info = path.lstat()
+    if path.is_symlink() or not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise RuntimeError('private_profile_required')
+
+
+def seed_profile_preferences(profile):
+    """Disable Chromium password saving and autofill in Default/Preferences."""
+    profile = Path(profile)
+    _require_private_dir(profile)
+    default_dir = profile / 'Default'
+    default_dir.mkdir(mode=0o700, exist_ok=True)
+    _require_private_dir(default_dir)
+    prefs_path = default_dir / 'Preferences'
+    prefs = {}
+    if prefs_path.exists() or prefs_path.is_symlink():
+        info = prefs_path.lstat()
+        if prefs_path.is_symlink() or not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+            raise RuntimeError('private_profile_required')
+        try:
+            loaded = json.loads(prefs_path.read_text(encoding='utf-8'))
+            if isinstance(loaded, dict):
+                prefs = loaded
+        except (OSError, ValueError, UnicodeError):
+            prefs = {}
+    prefs['credentials_enable_service'] = False
+    prefs['credentials_enable_autosignin'] = False
+    profile_section = prefs.get('profile')
+    if not isinstance(profile_section, dict):
+        profile_section = {}
+        prefs['profile'] = profile_section
+    profile_section['password_manager_enabled'] = False
+    profile_section['password_manager_leak_detection'] = False
+    autofill_section = prefs.get('autofill')
+    if not isinstance(autofill_section, dict):
+        autofill_section = {}
+        prefs['autofill'] = autofill_section
+    autofill_section['profile_enabled'] = False
+    autofill_section['credit_card_enabled'] = False
+    temporary = default_dir / f'Preferences.tmp.{secrets.token_hex(8)}'
+    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    try:
+        with os.fdopen(descriptor, 'w', encoding='utf-8') as stream:
+            json.dump(prefs, stream, separators=(',', ':'), sort_keys=True)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, prefs_path)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
+    return prefs_path
 
 
 def chrome_arguments(profile, proxy=None, *, start_url=None, public_only=False):
-    args = [CHROME, '--disable-extensions', '--no-first-run', '--no-default-browser-check',
+    args = [chromium_binary(), '--disable-extensions', '--no-first-run', '--no-default-browser-check',
         '--disable-background-networking', '--disable-component-update', '--disable-sync',
         '--disable-breakpad', '--disable-infobars', '--password-store=basic', '--use-mock-keychain',
+        '--disable-save-password-bubble', f'--disable-features={DISABLED_FEATURES}',
         '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0',
         '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
         f'--window-size={DISPLAY_WIDTH//DEVICE_SCALE},{DISPLAY_HEIGHT//DEVICE_SCALE}',
@@ -41,7 +144,9 @@ def chrome_arguments(profile, proxy=None, *, start_url=None, public_only=False):
 
 
 def launch(profile, env, proxy=None, *, start_url="http://127.0.0.1:18081/"):
-    profile.mkdir(mode=0o700)
+    profile = Path(profile)
+    profile.mkdir(mode=0o700, exist_ok=True)
+    seed_profile_preferences(profile)
     child = subprocess.Popen(chrome_arguments(profile, proxy, start_url=start_url), env=env,
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
@@ -85,7 +190,7 @@ def verify(browser_pid, proc=Path('/proc'), *, require_namespaces=True):
         try:
             raw = (p/'cmdline').read_bytes().replace(b'\x00', b' ').decode()
             args = shlex.split(raw)
-            if not args or args[0] != CHROME or '--type=renderer' not in args:
+            if not args or args[0] != chromium_binary() or '--type=renderer' not in args:
                 continue
             ancestor = int(s0['PPid'].strip()) if (s0 := status(p)) else 0
             for _ in range(12):
@@ -206,10 +311,45 @@ async def visible_target(endpoint):
                 tree = await _rpc(ws, FRAME_TREE)
                 frame = tree['frameTree']['frame']['id']
                 if await _isolated_boolean(ws, frame, "document.visibilityState === 'visible'"):
-                    visible.append(target)
+                    visible.append(page)
         if len(visible) != 1:
             raise RuntimeError('visible_page_unconfirmed')
-        return visible[0]
+        page = visible[0]
+        if (url := page.get('url')) is not None and not is_allowed_page_url(url):
+            raise RuntimeError('forbidden_page_scheme')
+        return page.get('id')
+
+
+async def enforce_single_visible_tab(endpoint, *, close_unshared=True):
+    """Verify the visible tab uses an allowed scheme and close unshared tabs."""
+    from aiohttp import ClientSession, ClientTimeout
+    async with asyncio.timeout(8), ClientSession(timeout=ClientTimeout(total=8)) as client:
+        pages, _ = await _targets(client, endpoint)
+        visible = []
+        for page in pages:
+            target = page.get('id')
+            async with client.ws_connect(_target_url(endpoint, target)) as ws:
+                tree = await _rpc(ws, FRAME_TREE)
+                frame = tree['frameTree']['frame']['id']
+                if await _isolated_boolean(ws, frame, "document.visibilityState === 'visible'"):
+                    visible.append(page)
+        if len(visible) != 1:
+            raise RuntimeError('visible_page_unconfirmed')
+        chosen = visible[0]
+        if (url := chosen.get('url')) is not None and not is_allowed_page_url(url):
+            raise RuntimeError('forbidden_page_scheme')
+        chosen_id = chosen.get('id')
+        others = [p.get('id') for p in pages if p.get('id') != chosen_id]
+        if others:
+            if not close_unshared:
+                raise RuntimeError('unshared_tabs_present')
+            async with client.ws_connect(await _browser_url(client, endpoint)) as ws:
+                for target_id in others:
+                    _target_url(endpoint, target_id)
+                    result = await _rpc(ws, 'Target.closeTarget', {'targetId': target_id})
+                    if result.get('success') is not True:
+                        raise RuntimeError('tab_close_unconfirmed')
+        return chosen_id
 
 
 _SENSITIVE = r"""(() => {

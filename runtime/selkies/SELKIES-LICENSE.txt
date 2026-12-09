@@ -1,0 +1,34 @@
+Selkies Upstream License Notice & Provenance
+=============================================
+
+Upstream Project: Selkies (https://github.com/selkies-project/selkies)
+Pinned Commit:    1aefc6ab475603d02a59c4ddec8790cee4c8d992
+License:          Mozilla Public License, Version 2.0 (MPL-2.0)
+License Text URL: https://mozilla.org/MPL/2.0/
+
+Notice
+------
+This component uses Selkies covered software subject to the terms of the
+Mozilla Public License, v. 2.0. If a copy of the MPL was not distributed with
+this file, you can obtain one at https://mozilla.org/MPL/2.0/ or from the
+upstream repository at:
+
+  https://github.com/selkies-project/selkies/blob/1aefc6ab475603d02a59c4ddec8790cee4c8d992/LICENSE
+
+File-Level Copyleft & Source Availability (MPL-2.0 Sections 3.1 & 3.2)
+----------------------------------------------------------------------
+- Radhouse's own Python and JavaScript integration modules in `runtime/selkies/`
+  remain licensed under the Apache License, Version 2.0 as part of a Larger Work
+  (MPL-2.0 Section 3.3).
+- Radhouse applies bounded build-time adaptations (`runtime/selkies/prepare.py`)
+  to two Selkies client files from the pinned upstream commit:
+    1. `addons/selkies-web-core/selkies-ws-core.js`
+       (deliberate paste gating, non-payload input warnings, viewer decoder recovery)
+    2. `addons/selkies-web-core/lib/clipboard-sync.js`
+       (deliberate clipboard gesture handling across Chromium and WebKit)
+- Built container images retain the complete modified Selkies web-core source
+  tree together with the full upstream MPL-2.0 `LICENSE` file inside
+  `/opt/selkies-client-source` (`runtime/selkies/prepare.py` and
+  `runtime/selkies/Dockerfile`).
+- No warranty is provided; covered software is distributed on an "AS IS" basis
+  under MPL-2.0.

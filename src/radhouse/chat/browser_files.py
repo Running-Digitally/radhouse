@@ -12,6 +12,12 @@ from radhouse.domain.tasks import Rejected
 from .attachments import classify, validate_name
 
 CHUNK = 32768
+SUPPORTED_BROWSER_NETWORK_KINDS = frozenset({"space-browser-v1", "container-browser-v1"})
+
+
+def supports_browser_files_network(network):
+    """True for remote browser containment modes that serve the DW-2 files contract."""
+    return isinstance(network, dict) and network.get("kind") in SUPPORTED_BROWSER_NETWORK_KINDS
 
 
 def download_idle_seconds():
@@ -22,10 +28,11 @@ def download_idle_seconds():
 
 
 class BrowserFiles:
-    def __init__(self, browser):
+    def __init__(self, browser, *, guest_client=None):
         self.browser = browser
         self.store = browser.store
         self.owner = browser.owner_id
+        self.guest_client = guest_client if guest_client is not None else getattr(browser, "guest_client", None)
         self.collect_lock = Lock()
         self.pending_count = 0
         self.unavailable = False
@@ -36,6 +43,11 @@ class BrowserFiles:
         self.download_idle = download_idle_seconds()
 
     def human(self, session, tab, binding, value):
+        if self.guest_client is not None:
+            result = self.guest_client.request("files", timeout=120 if value.get("action") == "commit" else 15, **value)
+            if value.get("action") == "list":
+                result = {k: v for k, v in result.items() if k != "downloads"}
+            return result
         return self.browser._call(session, tab, "files", {**binding, "file": value})
 
     def chooser(self, session, tab, binding):
@@ -64,6 +76,19 @@ class BrowserFiles:
         return {"applied": True, "file_id": file_id}
 
     def remote(self, session_id, launch_id, value):
+        if self.guest_client is not None:
+            if launch_id is None:
+                if value != {"action": "list"}:
+                    raise Rejected("browser_download_unconfirmed", 503)
+                return {"launches": [{"launch_id": self.guest_client.launch_id, "generation": self.guest_client.launch_id}]}
+            previous = self.guest_client.launch_id
+            self.guest_client.launch_id = launch_id
+            try:
+                result = self.guest_client.request("files", timeout=self.download_idle, **value)
+            finally:
+                self.guest_client.launch_id = previous
+            result.pop("chooser", None)
+            return result
         return self.browser.hermes.browser_session(session_id, "files",
             {"collector": self.owner, "launch_id": launch_id, "file": value})
 

@@ -11,7 +11,7 @@ google-crc32c==1.9.0
 idna==3.20
 msgpack==1.2.3
 multidict==7.1.0
-nvidia-ml-py==13.615.71
+nvidia-ml-py==13.615.71; platform_machine == "x86_64"
 pcmflux==2.1.0
 pillow==12.3.0
 pixelflux==2.1.0

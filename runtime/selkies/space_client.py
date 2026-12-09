@@ -1,5 +1,6 @@
 """Fixed authenticated browser transport. Never holds SPACE management credentials."""
 import asyncio
+import ipaddress
 import json
 from pathlib import Path
 import re
@@ -8,10 +9,33 @@ import threading
 import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
-from urllib.request import HTTPSHandler, HTTPRedirectHandler, ProxyHandler, Request, build_opener
+from urllib.request import HTTPHandler, HTTPSHandler, HTTPRedirectHandler, ProxyHandler, Request, build_opener
 from uuid import uuid4
 
 import radhouse_space_protocol as protocol
+
+SUPPORTED_KINDS = frozenset({"space-browser-v1", "container-browser-v1"})
+_CONTAINER_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+
+
+def _is_private_container_host(host):
+    """Allow only loopback, private RFC1918/ULA IPs, single-label Docker service names, or .internal/.local."""
+    if not isinstance(host, str) or not host or len(host) > 253:
+        return False
+    lowered = host.lower().rstrip(".")
+    try:
+        addr = ipaddress.ip_address(lowered)
+        return addr.is_loopback or addr.is_private
+    except ValueError:
+        pass
+    if lowered == "localhost":
+        return True
+    if "." not in lowered:
+        return bool(_CONTAINER_LABEL.fullmatch(lowered))
+    labels = lowered.split(".")
+    if labels[-1] in {"internal", "local"} and all(_CONTAINER_LABEL.fullmatch(part) for part in labels):
+        return True
+    return False
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -21,30 +45,49 @@ class NoRedirect(HTTPRedirectHandler):
 
 class Client:
     def __init__(self, configuration, read_file):
-        if (type(configuration) is not dict or set(configuration) != {
-                "kind", "origin", "ca_path", "credential_path"}
-                or configuration["kind"] != "space-browser-v1"):
+        if type(configuration) is not dict or configuration.get("kind") not in SUPPORTED_KINDS:
             raise protocol.Rejected("browser_configuration_unverified")
+        kind = configuration["kind"]
+        keys = set(configuration)
+        if kind == "space-browser-v1":
+            if keys != {"kind", "origin", "ca_path", "credential_path"}:
+                raise protocol.Rejected("browser_configuration_unverified")
+        else:
+            if keys not in ({"kind", "origin", "credential_path"}, {"kind", "origin", "ca_path", "credential_path"}):
+                raise protocol.Rejected("browser_configuration_unverified")
         try:
             origin = configuration["origin"]
             parsed = urlsplit(origin)
-            if (parsed.scheme != "https" or not parsed.hostname or parsed.path not in {"", "/"}
+            if (not parsed.hostname or parsed.path not in {"", "/"}
                     or parsed.username or parsed.password or parsed.query or parsed.fragment
                     or parsed.port is not None and not 1 <= parsed.port <= 65535
                     or any(c.isspace() or ord(c) < 32 or c == "\\" for c in origin)):
                 raise ValueError
-            ca = read_file(Path(configuration["ca_path"]), 65536)
+            if parsed.scheme == "https":
+                if "ca_path" not in configuration or not configuration["ca_path"]:
+                    raise ValueError
+                ca = read_file(Path(configuration["ca_path"]), 65536)
+                self.ssl = ssl.create_default_context(cadata=ca.decode("ascii"))
+            elif kind == "container-browser-v1" and parsed.scheme == "http":
+                if configuration.get("ca_path") is not None:
+                    raise ValueError
+                if not _is_private_container_host(parsed.hostname):
+                    raise ValueError
+                self.ssl = None
+            else:
+                raise ValueError
             credential_path = Path(configuration["credential_path"])
             if credential_path.lstat().st_mode & 0o007:
                 raise ValueError
             credential = read_file(credential_path, 256).decode().strip()
             protocol.token(credential)
-            self.ssl = ssl.create_default_context(cadata=ca.decode("ascii"))
         except (ValueError, TypeError, OSError, UnicodeError):
             raise protocol.Rejected("browser_configuration_unverified") from None
+        self.kind = kind
         self.origin = origin.rstrip("/")
         self.headers = {"X-Radhouse-Browser-Service": credential}
-        self.opener = build_opener(ProxyHandler({}), HTTPSHandler(context=self.ssl), NoRedirect())
+        handler = HTTPSHandler(context=self.ssl) if self.ssl is not None else HTTPHandler()
+        self.opener = build_opener(ProxyHandler({}), handler, NoRedirect())
         self.lock = threading.Lock()
         self.async_lock = asyncio.Lock()
         self.file_lock = threading.Lock()
@@ -93,6 +136,14 @@ class Client:
         # File verification cannot delay the independently expiring input lease.
         async with self.file_async_lock if operation == "files" else self.async_lock:
             return await asyncio.to_thread(self.request, operation, timeout=timeout, **body)
+
+    def checkpoint(self, *, profile_id=None, timeout=60):
+        body = {"profile_id": profile_id} if profile_id is not None else {}
+        return self.request("checkpoint", timeout=timeout, **body)
+
+    def reset_profile(self, *, profile_id=None, timeout=30):
+        body = {"profile_id": profile_id} if profile_id is not None else {}
+        return self.request("reset_profile", timeout=timeout, **body)
 
     def transport_headers(self):
         return {**self.headers, "X-Radhouse-Browser-Launch": self.launch_id}

@@ -53,3 +53,16 @@ def test_corrupted_provenance_aborts_before_creating_build_context():
 def test_viewer_recovery_rejects_incomplete_or_changed_upstream(source):
     with pytest.raises(ValueError, match='viewer_recovery_anchor_changed'):
         p.patch_viewer_recovery(source)
+
+
+def test_selkies_mpl2_license_provenance_and_source_lock_metadata():
+    selkies_dir = Path(__file__).parents[1] / 'runtime/selkies'
+    lock = json.loads((selkies_dir / 'source-lock.json').read_text())
+    license_text = (selkies_dir / 'SELKIES-LICENSE.txt').read_text()
+    assert lock['selkies_repository'] == 'https://github.com/selkies-project/selkies'
+    assert lock['selkies_license'] == 'MPL-2.0'
+    assert lock['selkies_commit'] == '1aefc6ab475603d02a59c4ddec8790cee4c8d992'
+    assert set(lock['supported_platforms']) >= {'linux/amd64', 'linux/arm64'}
+    assert 'https://github.com/selkies-project/selkies' in license_text
+    assert '1aefc6ab475603d02a59c4ddec8790cee4c8d992' in license_text
+    assert 'MPL-2.0' in license_text

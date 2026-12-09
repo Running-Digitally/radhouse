@@ -95,7 +95,7 @@ class HermesBrowserClient:
 
     def browser_session(self, session_id, operation, body):
         _identifier(session_id)
-        paths = {"open", "status", "frame", "files", "control/take", "control/heartbeat",
+        paths = {"open", "status", "frame", "files", "reset", "control/take", "control/heartbeat",
             "control/input", "control/pause", "control/close", "control/visibility", "logins/list", "logins/save", "logins/remove"}
         if operation not in paths:
             raise ValueError("invalid_browser_operation")
@@ -351,6 +351,11 @@ class BrowserSessionService:
                 raise Rejected("browser_unavailable",503)
             exposed.update(observation_mode=mode,observation_epoch=epoch)
 
+    @staticmethod
+    def _is_private_control(control):
+        return (isinstance(control, dict) and control.get("mode") == "human"
+                and control.get("observation_mode") == "private")
+
     def _public(self, payload):
         state = payload.get("state")
         if state not in {"starting", "live", "idle", "unavailable"}:
@@ -374,11 +379,20 @@ class BrowserSessionService:
             raise Rejected("browser_unavailable", 503)
         title = payload.get("title")
         page = self._page({"url": payload.get("url"), "title": title})
+        private_mode = self._is_private_control(control)
+        exposed_context = {
+            "current": None if private_mode else self._page(page_context.get("current")),
+            "previous": None if private_mode else self._page(page_context.get("previous")),
+        }
         pending = self.store.pending(self.owner_id)
-        result = {"state": state, "generation": generation, "url": url, "title": page["title"],
+        result = {"state": state, "generation": generation,
+            "url": None if private_mode else url,
+            "title": None if private_mode else page["title"],
             "control": control, "viewport": viewport,
-            "page_context": {key: self._page(page_context.get(key)) for key in ("current", "previous")},
+            "page_context": exposed_context,
             "can_return": pending is None, "vault_enabled": self.credential_vault_enabled}
+        if payload.get("profile_reset") is True:
+            result["profile_reset"] = True
         if self.files_enabled:
             result["files_enabled"] = True
             result["downloads"] = {"saving": self.files.pending_count, "unavailable": self.files.unavailable,
@@ -402,6 +416,44 @@ class BrowserSessionService:
 
     def open(self, session, tab_id):
         return self._public(self._call(session, tab_id, "open", create=True))
+
+    def reset(self, session, tab_id, values=None):
+        """Explicitly wipe retained browser cookies/storage/history; Vault stays intact."""
+        binding = self.binding(session, tab_id)
+        values = {} if values is None else values
+        if type(values) is not dict or not set(values) <= {"generation", "revision", "lease_id"}:
+            raise Rejected("invalid_request", 422)
+        if "generation" in values and values["generation"] is not None:
+            try:
+                _identifier(values["generation"])
+            except HermesGatewayError:
+                raise Rejected("invalid_request", 422) from None
+        if "revision" in values and values["revision"] is not None:
+            if type(values["revision"]) is not int or values["revision"] < 1:
+                raise Rejected("invalid_request", 422)
+        if "lease_id" in values and values["lease_id"] is not None:
+            try:
+                _identifier(values["lease_id"])
+            except HermesGatewayError:
+                raise Rejected("invalid_request", 422) from None
+        clean = {k: v for k, v in values.items() if v is not None}
+        native_session = self.store.browser_session(self.owner_id, create=False)
+        if native_session is None:
+            if hasattr(self.store, "clear_browser_history"):
+                self.store.clear_browser_history(self.owner_id)
+            return self._public({"state": "idle", "generation": None, "url": None, "title": None,
+                "control": None, "viewport": None,
+                "page_context": {"current": None, "previous": None}, "profile_reset": True})
+        try:
+            payload = self.hermes.browser_session(native_session, "reset", {**binding, **clean})
+        except HermesGatewayError as exc:
+            status = 409 if exc.code == "runtime_conflict" else 503
+            raise Rejected("browser_control_changed" if status == 409 else "browser_unavailable", status) from None
+        if payload.get("session_id") not in (None, native_session):
+            raise Rejected("browser_unavailable", 503)
+        if hasattr(self.store, "clear_browser_history"):
+            self.store.clear_browser_history(self.owner_id)
+        return self._public({**payload, "page_context": {"current": None, "previous": None}, "profile_reset": True})
 
     def control(self, session, tab_id, operation, values):
         if operation not in {"take", "heartbeat", "input", "pause", "close", "visibility"}:
@@ -456,7 +508,10 @@ class BrowserSessionService:
         if run and run.get("run_id"):
             context["previous_run_id"] = run["run_id"]
         result["browser_context"] = context
-        result["page"] = {"url": status["url"], "title": status["title"]}
+        # Never forward pre-handback Private-mode URL/title into prompt context;
+        # the agent receives only the fresh post-handback snapshot after return.
+        if not (return_to_agent and self._is_private_control(status.get("control"))):
+            result["page"] = {"url": status["url"], "title": status["title"]}
         return result
 
     @staticmethod
@@ -515,7 +570,8 @@ class BrowserSessionService:
                 context["previous_run_id"] = run["run_id"]
             result.update(browser_context=context, implicit_browser_context=True)
         if use_previous:
-            if status.get("stream") and control.get("mode") == "human" and control.get("observation_mode") != "observe":
+            if (self._is_private_control(control)
+                    or status.get("stream") and control.get("mode") == "human" and control.get("observation_mode") != "observe"):
                 raise Rejected("browser_private", 409)
             previous = status.get("page_context", {}).get("previous")
             if previous is not None:

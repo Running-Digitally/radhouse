@@ -3,7 +3,7 @@ import {readFile} from "node:fs/promises";
 import {pathToFileURL} from "node:url";
 const moduleUrl=process.env.RADHOUSE_PLAYWRIGHT_MODULE ? pathToFileURL(process.env.RADHOUSE_PLAYWRIGHT_MODULE).href : new URL("../web/node_modules/@playwright/test/index.mjs",import.meta.url).href;
 const {chromium,expect}=await import(moduleUrl);
-const browser=await chromium.launch({headless:true}),origin="http://127.0.0.1:61485";
+const browser=await chromium.launch({headless:true,...(process.env.RADHOUSE_CHROMIUM_EXECUTABLE_PATH?{executablePath:process.env.RADHOUSE_CHROMIUM_EXECUTABLE_PATH}:{})}),origin="http://127.0.0.1:61485";
 try {
   const native=await browser.newPage({viewport:{width:960,height:540}});
   await native.setContent("<body>Disposable browser page</body>");

@@ -21,7 +21,10 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parents[2]
-STATE = Path(os.environ.get("RADHOUSE_QUALIFICATION_STATE", "/state"))
+STATE = Path(os.environ.get("RADHOUSE_QUALIFICATION_STATE") or os.environ.get("RADHOUSE_BROWSER_STATE") or "/state")
+AGENT_BROWSER_BIN = os.environ.get("RADHOUSE_AGENT_BROWSER_BIN") or "/opt/browser/agent-browser"
+AGENT_BROWSER_CONFIG = os.environ.get("RADHOUSE_AGENT_BROWSER_CONFIG") or "/opt/browser/empty.json"
+SELKIES_WEB_ROOT = os.environ.get("RADHOUSE_SELKIES_WEB_ROOT") or "/opt/selkies-web"
 FIXTURE = "http://127.0.0.1:18081/"
 NATIVE_NAME = "h_" + secrets.token_hex(5)
 SOCKETS = STATE / ("native-" + NATIVE_NAME)
@@ -56,7 +59,7 @@ def prepare_environment():
     settings = {
         "SELKIES_MASTER_TOKEN": secrets.token_urlsafe(32),
         "SELKIES_MODE": "websockets", "SELKIES_SUBFOLDER": "/stream",
-        "SELKIES_WEB_ROOT": "/opt/selkies-web", "SELKIES_ADDR": "0.0.0.0",
+        "SELKIES_WEB_ROOT": os.environ.get("RADHOUSE_SELKIES_WEB_ROOT") or SELKIES_WEB_ROOT, "SELKIES_ADDR": "0.0.0.0",
         "SELKIES_ENABLE_BASIC_AUTH": "false", "SELKIES_ENABLE_DUAL_MODE": "false",
         "SELKIES_AUDIO_ENABLED": "false", "SELKIES_ENABLE_RESIZE": "false",
         "SELKIES_GAMEPAD_ENABLED": DISABLED_SETTING, "SELKIES_PRINTING_ENABLED": DISABLED_SETTING,
@@ -86,7 +89,9 @@ def launch_native():
     env.update(AGENT_BROWSER_SOCKET_DIR=str(SOCKETS))
     # Attach to our already sandboxed process. The native driver's automatic
     # container launch heuristic adds --no-sandbox, so it must not launch Chrome.
-    result = subprocess.run(["/opt/browser/agent-browser", "--config", "/opt/browser/empty.json",
+    agent_bin = os.environ.get("RADHOUSE_AGENT_BROWSER_BIN") or AGENT_BROWSER_BIN
+    agent_cfg = os.environ.get("RADHOUSE_AGENT_BROWSER_CONFIG") or AGENT_BROWSER_CONFIG
+    result = subprocess.run([agent_bin, "--config", agent_cfg,
         "--cdp", endpoint, "--session", NATIVE_NAME, "--pin-tab", "--json", "open", "--", FIXTURE],
         env=env, capture_output=True, timeout=45, check=False)
     value = json.loads(result.stdout or b"{}")
@@ -217,9 +222,14 @@ async def run():
         data.input_handler._clipboard_self_write = None
         return all(display.get_selection_owner(selection) == 0 for selection in selections)
 
+    async def scrub_handback():
+        nonlocal aligned_target
+        aligned_target = None
+        await sandbox.enforce_single_visible_tab(CHROME_ENDPOINT, close_unshared=True)
+
     boundary = stream.StreamingControl(c, identity, fence=fence, observe=observe,
         publish=publish, resume=resume, current=generation, clear_clipboard=clear_clipboard,
-        sensitive_clear=sensitive_clear)
+        sensitive_clear=sensitive_clear, scrub_handback=scrub_handback)
     desktop = boundary.add_viewer(control.OwnerBinding("qualification-owner", "a"*64, 1, "desktop"), can_take=True, persistent=True)
     phone = boundary.add_viewer(control.OwnerBinding("qualification-owner", "b"*64, 1, "phone"), persistent=True)
 
@@ -299,6 +309,7 @@ async def run():
         native.tool_command(name, args)
         if name == "browser_navigate":
             url = args.get("url", "")
+            stream.validate_agent_url(url)
             parsed = urlsplit(url)
             if not url.startswith(FIXTURE) and not (BROWSER_MODE == "public_web"
                     and parsed.scheme in {"http", "https"} and parsed.hostname

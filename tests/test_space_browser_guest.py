@@ -220,3 +220,143 @@ def test_initial_session_publication_precedes_input_handler_initialization():
         assert service.sessions.user_tokens == {} and service.sessions.active_mk_token is None
         assert service.data.config_gate.is_set() and reconciled
     asyncio.run(scenario())
+
+
+class RetainedProfileGuest(guest.Guest):
+    """Uses real DW-3 profile locking/epoch/persistence without spawning Xvfb/Chrome."""
+    def launch_display_and_chrome(self):
+        profile = self.profile_dir or self.chrome_profile_dir(self.profile_id)
+        guest.clean_stale_singleton_artifacts(profile, processes_gone=True)
+        guest.sandbox.seed_profile_preferences(profile)
+        (self.directory / "Xauthority").write_text("ephemeral-xauth")
+        (profile / "DevToolsActivePort").write_text("9222\n/devtools/browser/" + "a" * 36 + "\n")
+        self.child = Process()
+        self.endpoint = "http://127.0.0.1:9222"
+        self.browser_path = "/devtools/browser/" + "a" * 36
+        self.proof = {"enabled": True, "proof_level": "pid_namespace_and_bpf", "renderer_count": 1}
+
+    async def start_files(self):
+        self.files = None
+
+    async def start_stream(self):
+        self.boundary = SimpleNamespace(_blocked=False)
+        self.permissions = {}
+
+    async def update_sessions(self):
+        return
+
+    async def drain(self):
+        return
+
+
+def test_dw3_profile_persists_across_close_and_reopen_while_scratch_is_cleaned(tmp_path):
+    async def scenario():
+        service = RetainedProfileGuest(tmp_path / "guest", "http://192.0.2.1:3128", "s" * 43)
+        first = await call(service, "start", identity="1" * 32)
+        assert first["profile_id"] == "default" and first["profile_epoch"] == 1
+        chrome_profile = service.chrome_profile_dir("default")
+        assert (chrome_profile / "Default" / "Preferences").is_file()
+        cookie_marker = chrome_profile / "Default" / "Cookies"
+        cookie_marker.write_text("synthetic-retained-session")
+        # Ephemeral scratch exists during launch.
+        assert (service.state / ("1" * 32) / "Xauthority").is_file()
+        stopped = await call(service, "stop", identity="1" * 32)
+        assert stopped["state"] == "retired" and stopped["profile_retained"] is True
+        # Launch scratch is gone; retained chrome-profile survives; DevToolsActivePort cleaned.
+        assert not (service.state / ("1" * 32)).exists()
+        assert cookie_marker.read_text() == "synthetic-retained-session"
+        assert not (chrome_profile / "DevToolsActivePort").exists()
+        # Reopen with new launch_id retains profile and advances lease epoch.
+        second = await call(service, "start", identity="2" * 32, sequence=1)
+        assert second["profile_epoch"] == 2
+        assert cookie_marker.read_text() == "synthetic-retained-session"
+        await call(service, "stop", identity="2" * 32)
+    asyncio.run(scenario())
+
+
+def test_profile_lock_prevents_concurrent_start_checkpoint_and_reset(tmp_path):
+    import fcntl, os
+    async def scenario():
+        service = RetainedProfileGuest(tmp_path / "guest", "http://192.0.2.1:3128", "s" * 43)
+        lock_path = service.profile_root("default") / "profile.lock"
+        fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            with pytest.raises(p.Rejected, match="browser_profile_locked"):
+                await call(service, "start", identity="3" * 32)
+            with pytest.raises(p.Rejected, match="browser_profile_locked"):
+                await call(service, "checkpoint", identity="3" * 32, sequence=2)
+            with pytest.raises(p.Rejected, match="browser_profile_locked"):
+                await call(service, "reset_profile", identity="3" * 32, sequence=3)
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+            os.close(fd)
+    asyncio.run(scenario())
+
+
+def test_quiesced_checkpoint_prunes_caches_and_retains_two_generations(tmp_path):
+    import json, tarfile
+    async def scenario():
+        service = RetainedProfileGuest(tmp_path / "guest", "http://192.0.2.1:3128", "s" * 43)
+        await call(service, "start", identity="4" * 32)
+        # Running browser must refuse both checkpoint and reset_profile.
+        with pytest.raises(p.Rejected, match="browser_running_checkpoint_refused"):
+            await call(service, "checkpoint", identity="4" * 32)
+        with pytest.raises(p.Rejected, match="browser_running_reset_refused"):
+            await call(service, "reset_profile", identity="4" * 32)
+        chrome_profile = service.chrome_profile_dir("default")
+        (chrome_profile / "Default" / "Cookies").write_text("keep-cookies")
+        for cache_rel in ("Cache", "Code Cache", "GPUCache", "ShaderCache", "Crashpad", "Default/Cache", "Default/Code Cache"):
+            cache_dir = chrome_profile / cache_rel
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            (cache_dir / "junk.bin").write_bytes(b"transient")
+        await call(service, "stop", identity="4" * 32)
+        # Create 3 quiesced checkpoints; only gen 3 (current) + gen 2 (previous) survive.
+        receipts = []
+        for idx in range(1, 4):
+            (chrome_profile / "Default" / "Cookies").write_text(f"keep-cookies-{idx}")
+            receipts.append(await call(service, "checkpoint", identity="4" * 32, sequence=idx + 10))
+        assert receipts[0]["generation"] == 1 and receipts[0]["retained_generations"] == [1]
+        assert receipts[2]["generation"] == 3 and receipts[2]["retained_generations"] == [3, 2]
+        checkpoints_dir = service.profile_root("default") / "checkpoints"
+        assert not (checkpoints_dir / "gen-000001.tar.gz").exists()
+        assert (checkpoints_dir / "gen-000002.tar.gz").is_file()
+        assert (checkpoints_dir / "gen-000003.tar.gz").is_file()
+        manifest = json.loads((checkpoints_dir / "manifest.json").read_text())
+        assert manifest["current"]["generation"] == 3
+        assert manifest["previous"]["generation"] == 2
+        assert manifest["current"]["sha256"] == receipts[2]["sha256"]
+        with tarfile.open(checkpoints_dir / "gen-000003.tar.gz", "r:gz") as archive:
+            names = archive.getnames()
+        assert "chrome-profile/Default/Cookies" in names
+        assert not any("Cache" in name or "Crashpad" in name for name in names)
+        # Explicit reset_profile wipes cookies and checkpoints while reseeding hardened Preferences.
+        reset = await call(service, "reset_profile", identity="4" * 32, sequence=99)
+        assert reset["state"] == "reset" and reset["vault_preserved"] is True and reset["profile_epoch"] == 2
+        assert not (chrome_profile / "Default" / "Cookies").exists()
+        assert not checkpoints_dir.exists()
+        prefs = json.loads((chrome_profile / "Default" / "Preferences").read_text())
+        assert prefs["credentials_enable_service"] is False
+        assert prefs["profile"]["password_manager_enabled"] is False
+    asyncio.run(scenario())
+
+
+def test_stale_singleton_cleanup_refuses_running_chrome_in_proc(tmp_path):
+    profile = tmp_path / "chrome-profile"
+    profile.mkdir(mode=0o700)
+    (profile / "SingletonLock").symlink_to("host-12345")
+    (profile / "SingletonSocket").symlink_to("/tmp/fake-sock")
+    (profile / "SingletonCookie").symlink_to("99999")
+    (profile / "DevToolsActivePort").write_text("9222\n/devtools/browser/" + "a" * 36 + "\n")
+    proc = tmp_path / "proc"
+    (proc / "4242").mkdir(parents=True)
+    (proc / "4242" / "cmdline").write_bytes(b"/usr/bin/chromium\x00--user-data-dir=" + str(profile).encode() + b"\x00")
+    with pytest.raises(p.Rejected, match="browser_processes_remain"):
+        guest.clean_stale_singleton_artifacts(profile, processes_gone=False, proc=proc)
+    assert (profile / "SingletonLock").is_symlink()
+    # Once Chrome exits from /proc, only the stale lock entries are unlinked.
+    (proc / "4242" / "cmdline").write_bytes(b"/bin/sleep\x0010\x00")
+    (profile / "KeepMe").write_text("retained")
+    cleaned = guest.clean_stale_singleton_artifacts(profile, processes_gone=False, proc=proc)
+    assert set(cleaned) == set(guest.STALE_CHROMIUM_LOCKS)
+    assert (profile / "KeepMe").read_text() == "retained"

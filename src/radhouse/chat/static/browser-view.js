@@ -183,6 +183,7 @@
 
     stop() {
       this.streamPresenter?.clear();
+      if(this.resetDialog?.open){this.resetDialog.returnValue="";this.resetDialog.close();}
       this.actionGeneration++;this.actionToken=null;this.actionPending=false;
       this._cancel(); this._clearImage();
       this._clearSecrets(); this.control = null; this.lease = null; this.actionNotice=null;
@@ -194,7 +195,7 @@
       this.site.textContent = ""; this._label(""); this.container.hidden = true;
     }
 
-    destroy() { this.stop(); this.streamPresenter?.destroy(); document.removeEventListener("visibilitychange", this.visibility); }
+    destroy() { this.stop(); this.resetDialog?.remove(); this.streamPresenter?.destroy(); document.removeEventListener("visibilitychange", this.visibility); }
 
     _decorate(button,icon,label,compact=false) {
       if(window.RadhouseIcons && icon)window.RadhouseIcons.decorate(button,icon,label,{compact});
@@ -221,7 +222,10 @@
       this.openButton = this._button("Open browser",()=>this._act("/chat/browser/open",{}),"browser");
       this.openButton.classList.add("primary");
       this.reconnectBrowser = this._button("Reconnect browser",()=>this._act("/chat/browser",undefined,{method:"GET"}),"refresh");
-      this.launcher.append(this.illustration,this.launchCaption,this.openButton,this.reconnectBrowser);
+      this.launcherResetButton = this._button("Reset browser data",()=>this._openResetDialog(),"refresh");
+      this.launcherResetButton.classList.add("browser-reset-trigger");
+      this.launcherResetButton.hidden = true;
+      this.launcher.append(this.illustration,this.launchCaption,this.openButton,this.reconnectBrowser,this.launcherResetButton);
       this.toolbar = document.createElement("form"); this.toolbar.className = "browser-address";
       this.address = document.createElement("input"); this.address.type="text";
       this.address.placeholder="Search or enter address"; this.address.setAttribute("aria-label","Search or enter address");
@@ -247,8 +251,11 @@
       this.returnButton = this._button("Return to agent",()=>this._return(),"agent");
       this.closeButton = this._button("Close browser",()=>this._act("/chat/browser/control/close",this._binding()),"close");
       this.closeButton.classList.add("browser-close");
+      this.resetButton = this._button("Reset browser data",()=>this._openResetDialog(),"refresh");
+      this.resetButton.classList.add("browser-reset");
       this.reconnectButton = this._button("Reconnect controls",()=>this._reconnectControls(),"refresh");
-      this.sessionActions.append(this.take,this.returnButton,this.reconnectButton,this.closeButton);
+      this.sessionActions.append(this.take,this.returnButton,this.reconnectButton,this.resetButton,this.closeButton);
+      this._createResetDialog();
       this.actions.append(this.owner,this.connection,this.sessionActions);
       this.controlStatus = document.createElement("p"); this.controlStatus.className="browser-control-status";
       this.controlStatus.setAttribute("role","status"); this.controlStatus.setAttribute("aria-live","polite");
@@ -300,6 +307,57 @@
       });
     }
 
+    _createResetDialog() {
+      const uid = crypto.randomUUID();
+      const dialog = document.createElement("dialog");
+      dialog.className = "browser-reset-dialog";
+      dialog.setAttribute("aria-labelledby", "browser-reset-title-" + uid);
+      dialog.setAttribute("aria-describedby", "browser-reset-desc-" + uid);
+      const heading = document.createElement("h1");
+      heading.id = "browser-reset-title-" + uid;
+      heading.textContent = "Reset browser data?";
+      const summary = document.createElement("p");
+      summary.id = "browser-reset-desc-" + uid;
+      summary.textContent = "This erases saved cookies, site storage, and browsing history in your isolated browser profile and starts fresh. Saved logins in your encrypted Vault remain intact.";
+      const form = document.createElement("form");
+      form.method = "dialog";
+      form.className = "browser-reset-actions";
+      const cancel = document.createElement("button");
+      cancel.type = "submit";
+      cancel.value = "cancel";
+      cancel.autofocus = true;
+      cancel.textContent = "Cancel";
+      const confirm = document.createElement("button");
+      confirm.type = "submit";
+      confirm.value = "reset";
+      confirm.className = "browser-reset-confirm";
+      confirm.textContent = "Reset browser data";
+      form.append(cancel, confirm);
+      dialog.append(heading, summary, form);
+      dialog.addEventListener("close", () => {
+        const choice = dialog.returnValue;
+        dialog.returnValue = "";
+        if (choice === "reset") void this._resetBrowserData();
+      });
+      document.body.append(dialog);
+      this.resetDialog = dialog;
+    }
+
+    _openResetDialog() {
+      if (!this.controlEnabled || this.actionPending || this._canMove() || !this.resetDialog) return;
+      if (!this.resetDialog.open) this.resetDialog.showModal();
+    }
+
+    async _resetBrowserData() {
+      if (!this.controlEnabled || this.actionPending || this._canMove()) return;
+      const body = this.active ? this._binding() : {};
+      const value = await this._act("/chat/browser/reset", body);
+      if (value) {
+        this.actionNotice = "Browser data reset. Cookies, site storage, and history were erased; Vault logins remain intact.";
+        this._renderControlState();
+      }
+    }
+
     _clearSecrets() {
       if(this.typeField)this.typeField.value="";
       if(this.loginFields)for(const field of Object.values(this.loginFields))field.value="";
@@ -328,6 +386,8 @@
       this.reconnectBrowser.hidden=!unavailable;
       this.openButton.disabled=!this.controlEnabled || this.actionPending || unavailable;
       this.illustration.disabled=this.openButton.disabled;
+      this.launcherResetButton.hidden=!this.controlEnabled || unavailable || this.active;
+      this.launcherResetButton.disabled=this.actionPending;
       this.launchCaption.textContent=unavailable ? "The browser connection is unavailable. Reconnect to check it again." : this.controlEnabled
         ? "Open a browser to explore, sign in, or share a page with your assistant."
         : "Browser control needs the upgraded Hermes runtime. You can still watch an active agent browser.";
@@ -368,6 +428,8 @@
       this.openButton.disabled=!this.controlEnabled || this.actionPending || this.state==="unavailable";
       this.illustration.disabled=this.openButton.disabled;
       this.reconnectBrowser.disabled=this.actionPending;
+      this.launcherResetButton.hidden=!this.controlEnabled || this.state==="unavailable" || this.active;
+      this.launcherResetButton.disabled=this.actionPending;
       this.viewport.classList.toggle("browser-interactive",input);
       this.take.hidden=!(this.control?.can_take || this._canMove()) || human;
       this.take.disabled=this.actionPending;
@@ -376,6 +438,9 @@
       this.reconnectButton.hidden=!this.inputUnconfirmed || !human;
       this.reconnectButton.disabled=this.actionPending;
       this.returnButton.title=this.canReturn ? "" : "Your assistant’s current reply is still finishing.";
+      this.resetButton.hidden=!this.active || !this.controlEnabled;
+      this.resetButton.disabled=this.actionPending || this._canMove();
+      this.resetButton.title=this._canMove()?"Move control here before resetting browser data.":"";
       this.closeButton.disabled=this.actionPending || this._canMove();
       this.closeButton.title=this._canMove()?"Move control here before closing this browser.":"";
       this.loginToggle.hidden=!human || !this.vaultEnabled;

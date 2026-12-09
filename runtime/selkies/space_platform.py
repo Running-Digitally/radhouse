@@ -103,7 +103,8 @@ def create(platform, bridge, owned):
             self.boundary = boundary = Boundary(bridge._controller, owned.identity,
                 fence=fence, observe=self.snapshot, publish=publish, resume=resume,
                 current=lambda: owned.identity.generation if self.chrome.poll() is None and not self.chrome.unavailable else None,
-                clear_clipboard=clear_clipboard, sensitive_clear=self.sensitive_clear)
+                clear_clipboard=clear_clipboard, sensitive_clear=self.sensitive_clear,
+                scrub_handback=self.scrub_handback)
             boundary.remote = self.remote
             boundary.chrome = self.chrome
             # No local X11 input. All injection and held-input tracking is in the guest.

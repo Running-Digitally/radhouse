@@ -11,10 +11,51 @@ import secrets
 import time
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from urllib.parse import urlsplit
 
 
 class StreamRejected(ValueError):
     pass
+
+
+ALLOWED_AGENT_SCHEMES = frozenset({"http", "https"})
+FORBIDDEN_AGENT_SCHEMES = frozenset({
+    "chrome", "chrome-extension", "chrome-search", "devtools", "file",
+    "view-source", "data", "javascript", "blob", "edge", "brave",
+})
+
+
+def is_private_human_mode(state):
+    """True whenever a human holds the browser in Private (default) mode."""
+    if state is None or getattr(state, "mode", None) != "human":
+        return False
+    lease = getattr(state, "lease", None)
+    return lease is None or getattr(lease, "observation_mode", "private") != "observe"
+
+
+def should_suppress_page_metadata(state):
+    """True when recording current_page/previous_page would leak private or unsettled state."""
+    if state is None:
+        return True
+    if getattr(state, "mode", None) in {"recovering", "takeover_pending"}:
+        return True
+    return is_private_human_mode(state)
+
+
+def validate_agent_url(url):
+    """Allow only public HTTP(S) URLs without credentials; block chrome:// and file://."""
+    if not isinstance(url, str) or not url or len(url) > 8192 or any(ord(c) < 32 for c in url):
+        raise StreamRejected("forbidden_browser_url")
+    try:
+        parsed = urlsplit(url)
+        scheme = parsed.scheme.lower()
+        if (scheme not in ALLOWED_AGENT_SCHEMES or scheme in FORBIDDEN_AGENT_SCHEMES
+                or not parsed.hostname or parsed.username is not None or parsed.password is not None):
+            raise ValueError
+        parsed.port
+    except ValueError:
+        raise StreamRejected("forbidden_browser_url") from None
+    return url
 
 
 @dataclass(frozen=True)
@@ -28,13 +69,14 @@ class StreamingControl:
     # A closed allowlist excludes resize, shell, gamepads, media and file APIs.
     INPUT = frozenset({"kd", "ku", "kr", "kh", "m", "m2", "co", "cw", "cws", "cwd", "cwe", "REQUEST_CLIPBOARD"})
 
-    def __init__(self, controller, identity, *, fence, observe, publish, resume, current, clear_clipboard, sensitive_clear):
+    def __init__(self, controller, identity, *, fence, observe, publish, resume, current, clear_clipboard, sensitive_clear, scrub_handback=None):
         self.controller, self.identity = controller, identity
         self.fence, self.observe, self.publish = fence, observe, publish
         self.resume = resume
         self.current = current
         self.clear_clipboard = clear_clipboard
         self.sensitive_clear = sensitive_clear
+        self.scrub_handback = scrub_handback
         self.viewers = {}
         self._viewer_last_seen = {}
         self._pinned_viewers = set()
@@ -362,6 +404,7 @@ class StreamingControl:
                 if (state.mode != "human" or state.lease is None or state.lease.owner != viewer.owner
                         or state.lease.lease_id != lease_id or state.revision != revision):
                     raise StreamRejected("control_lease_unavailable")
+                was_private = is_private_human_mode(state)
                 if not await self.sensitive_clear():
                     self.phase = "idle"
                     raise StreamRejected("sensitive_fields_present")
@@ -374,6 +417,11 @@ class StreamingControl:
                 await self._publish()
                 self.phase = "drain"
                 await self._drain()
+                self.phase = "scrub"
+                if was_private and hasattr(self.controller, "record_page"):
+                    self.controller.record_page(self.identity, None, None)
+                if self.scrub_handback is not None:
+                    await self.scrub_handback()
                 self.phase = "observe"
                 observation = await self.observe()
                 self.phase = "resume"
