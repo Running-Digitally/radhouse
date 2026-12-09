@@ -47,7 +47,7 @@ await page.addInitScript(() => {
 });
 
 try {
-  // 1. Primary page load & strict CSP / link hygiene
+  // 1. Primary page load & strict CSP / link / self-describing chrome hygiene
   const response = await page.goto(origin, { waitUntil: 'networkidle' });
   assert.equal(response.status(), 200);
   const cspHeader = response.headers()['content-security-policy'] || '';
@@ -55,6 +55,7 @@ try {
 
   const audit = await page.evaluate(() => {
     const html = document.documentElement.outerHTML;
+    const visibleText = document.body.innerText;
     const inlineStyles = document.querySelectorAll('[style], style').length;
     const dataImages = [...document.querySelectorAll('img')].filter(img => (img.getAttribute('src') || '').startsWith('data:')).length;
     const handoverLinks = [...document.querySelectorAll('a[href]')].filter(a => a.getAttribute('href').includes('codex/browser-handover')).length;
@@ -66,9 +67,43 @@ try {
     const twitterCard = document.querySelector('meta[name="twitter:card"]')?.content || '';
     const twitterImage = document.querySelector('meta[name="twitter:image"]')?.content || '';
     const iconNames = window.RadhouseIcons?.names || [];
+
+    // Self-describing chrome & decorative clutter regression audit
+    const bannedSelectors = [
+      '.eyebrow', '.section-eyebrow', '.header-pill', '.compat-pills',
+      '.terminal-dots', '.sim-dots', '.journey-caption', '.studio-summary',
+      '.card-index', '.sim-detail-eyebrow', '.workspace-number', '.workspace-live-label'
+    ];
+    const presentChrome = bannedSelectors.filter(sel => document.querySelector(sel) !== null);
+    const visibleFallback = [...document.querySelectorAll('.sim-fallback')].some(el => el.getBoundingClientRect().height > 0);
+    const noJsBanner = visibleText.includes('no JavaScript required');
+
+    // Internal engineering jargon check in visible page text
+    const bannedJargon = [
+      'Topology A2+', 'DW-3', 'DW-2', 'ADR-0005', 'pre_tool_call', '409 Fenced',
+      'VaultBridge', 'space_guest.py', 'radhouse-sidecard', 'container-browser-v1',
+      'space-browser-v1', 'public_proxy.py', 'fcntl.flock', 'previous_page'
+    ];
+    const leakedJargon = bannedJargon.filter(term => visibleText.includes(term));
+
+    // Heading hierarchy check (single H1, no skipped levels)
+    const headings = [...document.querySelectorAll('main h1, main h2, main h3, main h4, main h5, main h6')];
+    const h1Count = document.querySelectorAll('h1').length;
+    let skippedHeading = null;
+    let prevLevel = 0;
+    for (const h of headings) {
+      const level = Number(h.tagName.slice(1));
+      if (prevLevel > 0 && level > prevLevel + 1) {
+        skippedHeading = `h${prevLevel} -> h${level} (${h.textContent.trim()})`;
+        break;
+      }
+      prevLevel = level;
+    }
+
     return {
       inlineStyles, dataImages, handoverLinks, designPreviewText, brokenImages,
-      jsonLd, ogImage, twitterCard, twitterImage, iconNames
+      jsonLd, ogImage, twitterCard, twitterImage, iconNames,
+      presentChrome, visibleFallback, noJsBanner, leakedJargon, h1Count, skippedHeading
     };
   });
 
@@ -77,6 +112,12 @@ try {
   assert.equal(audit.handoverLinks, 0, 'Must have zero codex/browser-handover links');
   assert.equal(audit.designPreviewText, false, 'Stale "Design preview" copy must be removed');
   assert.deepEqual(audit.brokenImages, [], 'All images must load cleanly');
+  assert.deepEqual(audit.presentChrome, [], `Self-describing chrome selectors must be removed: ${audit.presentChrome.join(', ')}`);
+  assert.equal(audit.visibleFallback, false, 'No-JS browser fallback must not be visible when JS runs');
+  assert.equal(audit.noJsBanner, false, '"no JavaScript required" banner must not be visible');
+  assert.deepEqual(audit.leakedJargon, [], `Internal engineering jargon leaked into visible copy: ${audit.leakedJargon.join(', ')}`);
+  assert.equal(audit.h1Count, 1, 'Page must have exactly one <h1>');
+  assert.equal(audit.skippedHeading, null, `Heading hierarchy skipped a level: ${audit.skippedHeading}`);
 
   // Verify synced 26-glyph RadhouseIcons
   assert.equal(audit.iconNames.length, 26, `Expected 26 RadhouseIcons glyphs, got ${audit.iconNames.length}`);
@@ -142,8 +183,8 @@ try {
   assert.equal(await sim.getAttribute('data-sim-state'), 'private');
   assert.equal(await page.locator('#sim-owner-badge').textContent(), 'Private · Human only');
   assert.equal(await page.locator('#sim-agent-icon .rh-icon').getAttribute('data-agent-state'), 'paused');
-  assert.ok((await page.locator('#sim-metric-frames').textContent()).includes('Fenced'));
-  assert.ok((await page.locator('#sim-metric-tools').textContent()).includes('409'));
+  assert.ok((await page.locator('#sim-metric-frames').textContent()).includes('Hidden'));
+  assert.ok((await page.locator('#sim-metric-tools').textContent()).includes('Blocked'));
 
   // Step 3: Fill from Vault
   await page.locator('#sim-next-action').click();
@@ -159,7 +200,7 @@ try {
   await page.locator('#sim-next-action').click();
   assert.equal(await sim.getAttribute('data-sim-state'), 'returned');
   assert.equal(await page.locator('#sim-agent-icon .rh-icon').getAttribute('data-agent-state'), 'complete');
-  assert.ok((await page.locator('#sim-metric-history').textContent()).includes('previous_page scrubbed'));
+  assert.ok((await page.locator('#sim-metric-history').textContent()).includes('Private history cleared'));
 
   // Keyboard jump back to step 1 via Home
   await page.locator('#sim-step-returned').focus();
@@ -187,6 +228,7 @@ try {
   assert.equal(await preview.getAttribute('data-accent'), 'fern');
   await page.locator('[data-surface-choice="night"]').click();
   assert.equal(await preview.getAttribute('data-surface'), 'night');
+  assert.ok((await page.locator('#studio-status').textContent()).includes('Evening surface'));
   await page.waitForFunction(() => getComputedStyle(document.getElementById('studio-preview')).backgroundColor === 'rgb(32, 45, 40)');
   const nightBg = await preview.evaluate(el => getComputedStyle(el).backgroundColor);
   assert.equal(nightBg, 'rgb(32, 45, 40)', 'Evening preview background must resolve to #202d28');
@@ -316,15 +358,20 @@ try {
   const noJsResp = await noJsPage.goto(`${origin}/__qa/no-js`, { waitUntil: 'load' });
   assert.equal(noJsResp.status(), 200);
   assert.ok((await noJsPage.locator('.no-script-note').textContent()).includes('Four containment layers'));
+  assert.equal(await noJsPage.locator('#browser-takeover-fallback').isVisible(), true);
   await noJsPage.locator('#browser-takeover-fallback summary').click();
   assert.equal(await noJsPage.locator('#browser-takeover-fallback').getAttribute('open'), '');
+  // Also verify real disabled-JS root page renders <noscript> fallback cleanly
+  await noJsPage.goto(origin, { waitUntil: 'load' });
+  assert.equal(await noJsPage.locator('#browser-takeover-fallback').isVisible(), true);
   await noJsContext.close();
 
-  // 12. 404 route check
+  // 12. 404 route check (including zero eyebrow chrome)
   const notFoundPage = await context.newPage();
   const notFoundResp = await notFoundPage.goto(`${origin}/does-not-exist`, { waitUntil: 'load' });
   assert.equal(notFoundResp.status(), 404);
   assert.ok((await notFoundPage.locator('h1').textContent()).includes('Page not found'));
+  assert.equal(await notFoundPage.locator('.eyebrow').count(), 0);
   await notFoundPage.close();
 
   assert.deepEqual(cspViolations, [], `CSP violations detected: ${JSON.stringify(cspViolations)}`);
@@ -338,6 +385,8 @@ try {
     ogCard: ogDim,
     contrastChecks: contrastReport.map(c => `${c.name}: ${c.val}:1`),
     viewports: [320, 390, 700, 900, 1280],
+    selfDescribingChromeCount: audit.presentChrome.length,
+    leakedJargonCount: audit.leakedJargon.length,
     cspViolations: 0,
     pageErrors: 0,
     consoleErrors: 0

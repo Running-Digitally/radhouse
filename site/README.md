@@ -9,37 +9,37 @@ rollout is authorized.
 
 ## Structure
 
-- **Header & Hero (`#top`):** Brand wordmark (`radhouse-logo.svg`),
-  `Built for Hermes Agent v1.0 · Apache-2.0` pill, primary navigation targeting
-  on-page sections and `main` repository docs, primary CTAs, and an interactive
-  4-tab **Containment Boundary Diagram** (`journey.js`: `01 Boundary`,
-  `02 Private Takeover`, `03 Public-Only Egress`, `04 Calm Governance`) with
-  keyboard navigation, polite ARIA live announcements, and a `<noscript>`
-  fallback.
+- **Header & Hero (`#top`):** Brand wordmark (`radhouse-logo.svg`), compact
+  primary navigation targeting on-page sections and `main` repository docs,
+  primary CTAs, and an interactive 4-tab **Containment Boundary Diagram**
+  (`journey.js`: `Boundary`, `Private Takeover`, `Public-Only Egress`,
+  `Calm Governance`) with keyboard navigation, polite ARIA live announcements,
+  and a `<noscript>` fallback.
 - **`<5-Minute` Self-Hosted Quickstart (`#quickstart`):** High-contrast Evening
   (`#202d28`) terminal card on Warm Paper (`#f3efe5`) with two tabs
-  (`Docker Compose Quickstart` vs. `Existing Hermes v1.0 Host`), acknowledged
-  `RadhouseIcons` copy control (`clipboard` → hand-drawn `check` + live status),
-  and compatibility pills.
+  (`Docker Compose Quickstart` vs. `Existing Hermes v1.0 Host`) and an
+  acknowledged `RadhouseIcons` copy control (`clipboard` → hand-drawn `check` +
+  live status).
 - **Interactive Private-Takeover Browser Simulator (`#browser`):** Pure
   client-side, zero-network, CSP-safe inline-SVG state machine
   (`browser-demo.js`) walking through `Agent browsing` → `Take control privately`
-  (terracotta Private shield fencing frames, DOM, and downloads) →
+  (terracotta Private shield hiding frames, page structure, and downloads) →
   `Fill from Vault` (`0` secret bytes in model context) → `Let agent observe` →
-  `Return to agent` (capability rotation and `previous_page` scrub), paired with
-  a native `<details>` no-JS walkthrough.
+  `Return to agent` (session rotation and cleared private history), paired with
+  a `<noscript>` `<details>` walkthrough when JavaScript is disabled.
 - **Defense-in-Depth Containment (`#containment`):** Four architectural cards
-  contrasting OS/container/SPACE microVM isolation, ADR-0005 public-only browser
-  egress, bounded 50 MB+ Library reads, and secret-scrubbed human Terminal
-  against tool-level prompt fences.
+  contrasting container/microVM browser isolation, public-only browser egress,
+  bounded 50 MB+ Library reads, and secret-scrubbed human Terminal against
+  tool-level prompt fences.
 - **Calm Governance (`#governance`):** Interactive Standing Responsibility card
   specimen (`Confirm`, `Snooze`, `Pause responsibility`, `Reset`) demonstrating
   explicit read scope, coverage caveats, and quiet-hours discipline.
 - **Personal Workspace & Characters (`#workspace`, `#characters`):** Live
   interactive **Warm Paper ↔ Evening + 4-accent (`Fern`, `Clay`, `Tide`, `Plum`)**
-  workspace theme studio, native Hermes v1.0 feature highlights, the 3D Blender
-  **Echo** continuous shuffled video centerpiece (`echo.js`), and the native
-  `<dialog id="character-gallery">` modal (`gallery.js`).
+  workspace theme studio with screen-reader status announcements, native Hermes
+  v1.0 feature highlights, the 3D Blender **Echo** continuous shuffled video
+  centerpiece (`echo.js`), and the native `<dialog id="character-gallery">`
+  modal (`gallery.js`).
 - **SEO, Open Graph & Privacy:** Metadata-stripped `1200×630` `og-card.png`
   (`summary_large_image`), `SoftwareApplication` JSON-LD, repository links on
   `main`, and a 1-click footer `Analytics: On/Off` opt-out button wired to
@@ -108,6 +108,10 @@ node site/test/site-walkthrough.mjs
 - **Strict CSP (`public/_headers`):** Zero inline `style` attributes or `<style>`
   blocks, zero inline executable `<script>` blocks, zero `data:image/` URIs, and
   zero external origins beyond first-party analytics (`connect-src https://posthog.sati.sh`).
+- **Editorial restraint:** Avoid self-describing chrome (blanket uppercase
+  eyebrow kickers, fake window dots, redundant meta-pills, arbitrary card
+  numbers, and always-visible no-JS banners) and internal engineering codenames
+  in user-facing copy.
 - **Analytics & privacy:** Production requires exact hostname
   `radhouse.runningdigitally.com`. Loopback requires `?analytics=preview`. DNT,
   Global Privacy Control, and the footer `Analytics: On/Off` toggle

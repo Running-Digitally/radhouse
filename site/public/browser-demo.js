@@ -144,10 +144,9 @@
     const states = {
       agent: {
         stepIndex: 1,
-        eyebrow: 'Step 1 of 5 · Agent Lease',
         title: 'Hermes browses inside its own sandbox.',
-        body: 'The assistant navigates public pages through the isolated browser guest. When it reaches an account sign-in or sensitive form, it pauses—credentials are never placed in prompts.',
-        guarantee: 'Enforced outside the prompt: space_guest.py runs in a separate container or SPACE microVM with managed Chromium policies disabling plaintext password storage.',
+        body: 'The assistant navigates public pages inside a separate isolated browser. When it encounters an account sign-in or sensitive form, it pauses—credentials are never handed to the prompt.',
+        guarantee: 'Enforced outside the model: the browser runs in a separate container or microVM with browser password saving turned off.',
         ownerBadge: 'Agent browsing',
         url: 'https://billing.example.test/invoices',
         lease: 'Lease #14 · Agent',
@@ -156,55 +155,52 @@
         secrets: '0 bytes',
         tools: 'Allowed (Lease #14)',
         history: 'No private steps',
-        svgDesc: 'The assistant views a public billing page inside the isolated browser guest and waits for human takeover before sign-in.',
+        svgDesc: 'The assistant views a public billing page inside the isolated browser and waits for human takeover before sign-in.',
         nextLabel: 'Take control privately',
         nextIcon: 'pointer',
         nextState: 'private'
       },
       private: {
         stepIndex: 2,
-        eyebrow: 'Step 2 of 5 · Private Shield Active',
-        title: 'Human takeover defaults to Private.',
-        body: 'The moment you take control, the terracotta Private shield drops between the browser guest and Hermes. Frames, DOM snapshots, downloads, and intermediate URLs are fenced off by default.',
-        guarantee: 'pre_tool_call rejects every Hermes browser call with HTTP 409 while the 0600 SQLite lease belongs to the human owner.',
+        title: 'Taking control starts Private by default.',
+        body: 'The moment you take the wheel, a terracotta Private shield separates the browser from Hermes. Live frames, page structure, downloads, and intermediate URLs stay hidden by default.',
+        guarantee: 'While you hold control, the policy supervisor rejects every Hermes browser tool call until you choose to share or return control.',
         ownerBadge: 'Private · Human only',
         url: 'https://auth.example.test/sign-in',
         lease: 'Lease #14 · Human Private',
         agentIconState: 'paused',
-        frames: 'Fenced (0 frames)',
+        frames: 'Hidden (0 frames)',
         secrets: '0 bytes',
-        tools: 'Blocked (pre_tool_call 409)',
-        history: 'Suppressed during Private',
-        svgDesc: 'Private shield active. You see the sign-in form while Hermes is blindfolded from frames, DOM, downloads, and navigation history.',
+        tools: 'Blocked while private',
+        history: 'Hidden during takeover',
+        svgDesc: 'Private shield active. You see the sign-in form while Hermes is blindfolded from frames, page structure, downloads, and navigation history.',
         nextLabel: 'Fill from Vault',
         nextIcon: 'key',
         nextState: 'vault'
       },
       vault: {
         stepIndex: 3,
-        eyebrow: 'Step 3 of 5 · Zero-Secret Vault Fill',
         title: 'Exact-origin credentials fill without touching the model.',
-        body: 'VaultBridge verifies the exact origin (https://auth.example.test) and fills the password directly into the isolated browser guest. Zero secret bytes ever enter model context or chat transcripts.',
-        guarantee: 'Managed Chromium policy enforces PasswordManagerEnabled: false so DW-3 retained profiles never persist plaintext passwords on disk.',
+        body: 'Your local vault verifies the exact site origin (https://auth.example.test) and fills the password directly into the isolated browser. Zero secret bytes ever enter model context or chat transcripts.',
+        guarantee: 'Managed browser policy keeps plaintext password storage disabled, even when your signed-in profile persists across restarts.',
         ownerBadge: 'Private · Vault filled',
         url: 'https://auth.example.test/sign-in',
         lease: 'Lease #14 · Vault Fill',
         agentIconState: 'paused',
-        frames: 'Fenced (0 frames)',
+        frames: 'Hidden (0 frames)',
         secrets: '0 bytes (exact-origin)',
-        tools: 'Blocked (pre_tool_call 409)',
-        history: 'Suppressed during Private',
-        svgDesc: 'VaultBridge injects masked exact-origin credentials directly into the isolated browser with zero secret bytes sent to Hermes.',
+        tools: 'Blocked while private',
+        history: 'Hidden during takeover',
+        svgDesc: 'The local vault injects masked exact-origin credentials directly into the isolated browser with zero secret bytes sent to Hermes.',
         nextLabel: 'Let agent observe',
         nextIcon: 'eye',
         nextState: 'observe'
       },
       observe: {
         stepIndex: 4,
-        eyebrow: 'Step 4 of 5 · Optional Observation',
         title: 'Choose when Hermes can look—while you keep the keyboard.',
         body: 'After signing in and navigating to your invoice table, you can optionally toggle view-only observation. Hermes sees the current page snapshot, but cannot click, type, or inspect prior private login URLs.',
-        guarantee: 'Explicit view-only state keeps keyboard and pointer authority locked to the human until you deliberately return control.',
+        guarantee: 'Explicit view-only state keeps keyboard and pointer control locked to you until you deliberately return control.',
         ownerBadge: 'Human · Agent observing',
         url: 'https://billing.example.test/dashboard',
         lease: 'Lease #14 · Human + View',
@@ -220,19 +216,18 @@
       },
       returned: {
         stepIndex: 5,
-        eyebrow: 'Step 5 of 5 · Capability Rotated',
-        title: 'Clean handback with private history scrubbed.',
-        body: 'Returning control rotates the browser capability token, scrubs intermediate private previous_page metadata, closes unshared private tabs, and resumes Hermes strictly on the page you chose to share.',
-        guarantee: 'DW-3 retains your signed-in profile across Close/Open with an explicit Reset browser data control whenever you want a fresh slate.',
-        ownerBadge: 'Returned · Capability rotated',
+        title: 'Clean handback with private history cleared.',
+        body: 'Returning control rotates the browser session token, clears intermediate private navigation history, closes unshared private tabs, and resumes Hermes strictly on the page you chose to share.',
+        guarantee: 'Your signed-in browser profile stays ready across restarts, with an explicit Reset browser data control whenever you want a fresh slate.',
+        ownerBadge: 'Returned · Session rotated',
         url: 'https://billing.example.test/dashboard',
         lease: 'Lease #15 · Agent Active',
         agentIconState: 'complete',
-        frames: 'Fresh returned page only',
+        frames: 'Returned page only',
         secrets: '0 bytes',
-        tools: 'Active (Lease #15 rotated)',
-        history: 'previous_page scrubbed',
-        svgDesc: 'Control returned to Hermes with rotated capability Lease #15, scrubbed private history, and only the chosen billing dashboard exposed.',
+        tools: 'Active (Lease #15)',
+        history: 'Private history cleared',
+        svgDesc: 'Control returned to Hermes with rotated Lease #15, cleared private history, and only the chosen billing dashboard shared.',
         nextLabel: 'Replay walkthrough',
         nextIcon: 'refresh',
         nextState: 'agent'
@@ -250,7 +245,6 @@
     const metricTools = document.getElementById('sim-metric-tools');
     const metricHistory = document.getElementById('sim-metric-history');
     const detailBox = document.getElementById('sim-detail-box');
-    const detailEyebrow = document.getElementById('sim-detail-eyebrow');
     const detailTitle = document.getElementById('sim-detail-title');
     const detailBody = document.getElementById('sim-detail-body');
     const detailGuarantee = document.getElementById('sim-detail-guarantee');
@@ -277,7 +271,6 @@
       if (metricSecrets) metricSecrets.textContent = data.secrets;
       if (metricTools) metricTools.textContent = data.tools;
       if (metricHistory) metricHistory.textContent = data.history;
-      if (detailEyebrow) detailEyebrow.textContent = data.eyebrow;
       if (detailTitle) detailTitle.textContent = data.title;
       if (detailBody) detailBody.textContent = data.body;
       if (detailGuarantee) detailGuarantee.textContent = data.guarantee;
@@ -411,7 +404,6 @@
   const studio = document.getElementById('workspace-theme-studio');
   if (studio) {
     const preview = document.getElementById('studio-preview');
-    const summary = document.getElementById('studio-summary');
     const status = document.getElementById('studio-status');
     const surfaceButtons = [...studio.querySelectorAll('[data-surface-choice]')];
     const accentButtons = [...studio.querySelectorAll('[data-accent-choice]')];
@@ -426,18 +418,8 @@
       preview.dataset.accent = accent;
       surfaceButtons.forEach(btn => btn.setAttribute('aria-pressed', String(btn.dataset.surfaceChoice === surface)));
       accentButtons.forEach(btn => btn.setAttribute('aria-pressed', String(btn.dataset.accentChoice === accent)));
-      const labelText = `Previewing ${surfaceNames[surface]} with ${accentNames[accent]} accent`;
-      if (summary) {
-        summary.replaceChildren(
-          document.createTextNode('Previewing '),
-          Object.assign(document.createElement('strong'), { textContent: surfaceNames[surface] }),
-          document.createTextNode(' with '),
-          Object.assign(document.createElement('strong'), { textContent: accentNames[accent] }),
-          document.createTextNode(' accent')
-        );
-      }
-      if (announce) {
-        if (status) status.textContent = labelText;
+      if (announce && status) {
+        status.textContent = `${surfaceNames[surface]} surface with ${accentNames[accent]} accent`;
         emit('workspace_theme_selected', { step: `${surface}:${accent}`, source: 'studio' });
       }
     }
