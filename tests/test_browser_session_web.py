@@ -562,3 +562,71 @@ def test_explicit_device_move_is_typed_authenticated_and_csrf_bound(app):
         assert client.post('/chat/browser/control/take',headers=HEADERS,json={**body,'move_here':flag}).status_code==422
     assert client.post('/chat/browser/control/take',headers={**HEADERS,'X-Radhouse-CSRF':'wrong'},json=body).status_code==403
     assert len(native.calls)==before
+
+
+def test_private_mode_suppresses_previous_page_and_handback_metadata_leak(app):
+    client, auth, native, store, browser = app
+    native.active = True
+    _enable_stream(native)
+    original = native.browser_session
+
+    def private_with_history(*args):
+        result = original(*args)
+        if result.get("state") == "live":
+            result["page_context"] = {
+                "current": {"url": "https://private.example.org/bank", "title": "Private Bank"},
+                "previous": {"url": "https://private.example.org/otp", "title": "Secret OTP"},
+            }
+        return result
+
+    native.browser_session = private_with_history
+    assert client.post("/chat/browser/open", headers=HEADERS).status_code == 200
+    status = client.get("/chat/browser", headers=HEADERS).json()
+    assert status["control"]["observation_mode"] == "private"
+    assert status["url"] is None and status["title"] is None
+    assert status["page_context"] == {"current": None, "previous": None}
+    session = auth.session(type("Request", (), {
+        "method": "GET", "cookies": {auth.cookie_name: "synthetic-cookie"}, "headers": HEADERS,
+    })())
+    # Return-to-agent dispatch from Private mode must NOT embed stale private URL/title in prompt data.
+    returned = browser.dispatch_data(session, TAB, CONTROL, return_to_agent=True)
+    assert returned["browser_context"]["return_to_agent"] is True
+    assert "page" not in returned
+    # use_previous during Private mode is rejected.
+    with pytest.raises(Rejected, match="browser_private"):
+        browser.dispatch_data(session, TAB, use_previous=True)
+
+
+def test_browser_reset_clears_history_and_relays_explicit_reset(app):
+    client, auth, native, store, browser = app
+    session = auth.session(type("Request", (), {
+        "method": "GET", "cookies": {auth.cookie_name: "synthetic-cookie"}, "headers": HEADERS,
+    })())
+    store.record_browser_visit("alice", "https://example.org/private", 1000)
+    assert len(store.browser_preferences("alice")["history"]) == 1
+    # Idle reset before any browser session exists still clears local history cleanly.
+    idle_reset = browser.reset(session, TAB)
+    assert idle_reset["state"] == "idle" and idle_reset["profile_reset"] is True
+    assert store.browser_preferences("alice")["history"] == []
+    # Active browser reset forwards reset op and clears page_context + history.
+    client.post("/chat/browser/open", headers=HEADERS)
+    store.record_browser_visit("alice", "https://example.org/after-open", 1001)
+    original = native.browser_session
+
+    def reset_handler(sess, op, body):
+        if op == "reset":
+            native.active = False
+            native.calls.append((sess, op, deepcopy(body)))
+            return {"session_id": sess, "state": "idle", "generation": None, "url": None, "title": None,
+                    "control": None, "viewport": None,
+                    "page_context": {"current": None, "previous": None}, "profile_reset": True}
+        return original(sess, op, body)
+
+    native.browser_session = reset_handler
+    result = browser.reset(session, TAB, CONTROL)
+    assert result["state"] == "idle" and result["profile_reset"] is True
+    assert result["page_context"] == {"current": None, "previous": None}
+    assert native.calls[-1][1] == "reset"
+    assert store.browser_preferences("alice")["history"] == []
+    with pytest.raises(Rejected, match="invalid_request"):
+        browser.reset(session, TAB, {"unexpected": True})

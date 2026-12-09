@@ -16,6 +16,8 @@
 .browser-illustration .rh-icon{width:68px;height:68px;stroke-width:1.1}
 .browser-illustration[data-tooltip]::after{display:none}
 .browser-launcher .primary{padding:10px 20px}
+.browser-launcher .browser-reset-trigger{margin-top:14px;padding:8px 14px;min-height:44px;font-size:13px;border-color:transparent;background:transparent;color:var(--muted,#526357)}
+.browser-session-actions .browser-reset{color:var(--muted,#526357)}
 .browser-address{display:flex;align-items:center;gap:4px;margin:0;padding:8px;border-bottom:1px solid var(--line,#d9ddd4);background:#f2f3ed;border-radius:14px 14px 0 0}
 .browser-address input{flex:1;min-width:0;height:42px;border:1px solid #d9ddd4;border-radius:9px;padding:8px 12px;font-size:14px;background:#fffef9;margin:0}
 .browser-address button{border-color:transparent;color:#526357;min-height:44px;flex:none}
@@ -65,6 +67,7 @@
 @media(hover:hover){
   .browser-illustration:hover:not(:disabled){background:#e2eade;box-shadow:0 10px 24px #315d4b12}
   .browser-illustration:hover:not(:disabled) .rh-icon{transform:translateY(-3px)}
+  .browser-launcher .browser-reset-trigger:hover:not(:disabled),.browser-session-actions .browser-reset:hover:not(:disabled){background:#f5e9df;color:#75451f}
   .browser-session-actions .browser-close:hover:not(:disabled){background:#f5e9df;color:#75451f}
 }
 @media(max-width:760px){
@@ -93,6 +96,18 @@
 }
 /* One file picker for device and Library originals. */
 .browser-file-picker { width:min(36rem,90vw); max-height:80vh; overflow:auto; border:1px solid #bbb; border-radius:1rem; padding:1.5rem; }
-.browser-file-picker::backdrop { background:rgb(0 0 0 / 40%); }
+.browser-file-picker:modal { overscroll-behavior:contain; }
+.browser-file-picker::backdrop { background:rgb(0 0 0 / 40%); overflow:hidden; overscroll-behavior:contain; }
 .browser-file-list { display:grid; gap:.5rem; margin:1rem 0; }
 .browser-file-list button { text-align:left; overflow-wrap:anywhere; }
+/* Explicit confirmation modal for erasing retained browser profile data. */
+.browser-reset-dialog { width:min(28rem,calc(100vw - 32px)); max-height:85dvh; overflow:auto; border:1px solid var(--line,#d9ddd4); border-radius:16px; background:var(--panel,#fffef9); color:var(--ink,#202b25); padding:24px; box-shadow:0 20px 56px rgb(32 43 37 / 22%); }
+.browser-reset-dialog:modal { overscroll-behavior:contain; }
+.browser-reset-dialog::backdrop { background:rgb(32 43 37 / 42%); overflow:hidden; overscroll-behavior:contain; }
+.browser-reset-dialog h1 { margin:0 0 10px; font-size:18px; font-weight:600; line-height:1.3; }
+.browser-reset-dialog p { margin:0 0 20px; font-size:14px; line-height:1.6; color:var(--muted,#526357); }
+.browser-reset-actions { display:flex; justify-content:flex-end; gap:10px; flex-wrap:wrap; margin:0; }
+.browser-reset-actions button { min-height:44px; padding:9px 16px; border-radius:10px; font-size:13px; font-weight:550; }
+.browser-reset-confirm { background:#9b3d20; border-color:#9b3d20; color:#fffef9; }
+.browser-reset-confirm:hover:not(:disabled) { background:#7f3119; border-color:#7f3119; }
+.browser-reset-dialog button:focus-visible { outline:2px solid #315d4b; outline-offset:2px; }

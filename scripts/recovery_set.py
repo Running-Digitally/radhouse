@@ -15,7 +15,7 @@ import shutil
 import stat
 import tarfile
 
-ROLES = {"hermes", "chat", "originals", "authentication", "configuration", "workspace", "runtime"}
+ROLES = {"hermes", "chat", "originals", "authentication", "configuration", "workspace", "runtime", "browser_profile"}
 SCHEMA = "radhouse.recovery-set.v1"
 
 

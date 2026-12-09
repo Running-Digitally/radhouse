@@ -78,3 +78,15 @@ def test_protocol_accepts_only_fixed_operations_and_fields():
                     {"launch_id": "../"}, {"sequence": True}, {"destination": "https://elsewhere.test"}):
         with pytest.raises(protocol.Rejected):
             protocol.request({**value, **changes})
+
+
+@pytest.mark.parametrize("op", ["checkpoint", "reset_profile"])
+def test_protocol_supports_checkpoint_and_reset_profile_with_strict_profile_id(op):
+    base = {"schema": protocol.SCHEMA, "launch_id": "a" * 32, "request_id": "b" * 32, "sequence": 1, "op": op}
+    assert protocol.request({**base, "body": {}})["op"] == op
+    assert protocol.request({**base, "body": {"profile_id": "default"}})["body"] == {"profile_id": "default"}
+    for bad in ("../escape", "UPPER", "", "a" * 65, 123, None):
+        with pytest.raises(protocol.Rejected):
+            protocol.request({**base, "body": {"profile_id": bad}})
+    with pytest.raises(protocol.Rejected):
+        protocol.request({**base, "body": {"profile_id": "default", "extra": True}})

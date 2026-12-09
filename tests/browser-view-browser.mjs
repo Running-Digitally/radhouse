@@ -38,7 +38,7 @@ const origin = `http://127.0.0.1:${server.address().port}`;
 let browser;
 const errors = [];
 try {
-  browser = await chromium.launch({headless:true});
+  browser = await chromium.launch({headless:true,...(process.env.RADHOUSE_CHROMIUM_EXECUTABLE_PATH?{executablePath:process.env.RADHOUSE_CHROMIUM_EXECUTABLE_PATH}:{})});
   const agentContext = await browser.newContext({viewport:{width:960,height:540}});
   const agentPage = await agentContext.newPage();
 await cover(agentPage);

@@ -4,12 +4,14 @@ The package is installed separately from Hermes' immutable environment. No
 model-facing arbitrary evaluation, X11, clipboard or HTTP proxy is exposed.
 """
 import asyncio
+import base64
 import hashlib
 import importlib.util
 import json
 import logging
 import os
 from pathlib import Path
+import re
 import secrets
 import subprocess
 import sys
@@ -28,6 +30,33 @@ SPACE_CLIENT = 'space_client.py'
 SANDBOX_MODULE = 'sandbox.py'
 DISABLED_SETTING = 'false|locked'
 API_PATH = '/api/'
+REMOTE_NETWORK_KINDS = frozenset({'space-browser-v1', 'container-browser-v1'})
+
+
+def is_remote_network(network):
+    return isinstance(network, dict) and network.get('kind') in REMOTE_NETWORK_KINDS
+
+
+def _selkies_web_root():
+    return os.environ.get('RADHOUSE_SELKIES_WEB_ROOT') or (str(_root / 'web') if _root is not None else '/opt/selkies-web')
+
+
+def _handshake_session_token(request):
+    try:
+        from selkies.stream_server import handshake_session_token
+        return handshake_session_token(request)
+    except ImportError:
+        raw = request.headers.get('Sec-WebSocket-Protocol', '')
+        for part in (p.strip() for p in raw.split(',')):
+            if part.startswith('selkies.token.'):
+                encoded = part.removeprefix('selkies.token.')
+                try:
+                    token = base64.b64decode(encoded + '=' * (-len(encoded) % 4), altchars=b'-_', validate=True).decode()
+                except (ValueError, UnicodeError):
+                    return None
+                if re.fullmatch(r'[A-Za-z0-9_-]{32,128}', token):
+                    return token
+        return None
 
 
 def load(name, path):
@@ -46,11 +75,13 @@ def configure(bridge, path):
     if set(value) != {'schema', 'root', 'files', 'dependencies', 'network'} or value['schema'] != 'radhouse.selkies-platform.v2':
         raise ValueError('stream_installation_unverified')
     network = value['network']
-    remote = isinstance(network, dict) and network.get('kind') == 'space-browser-v1'
+    remote = is_remote_network(network)
     if not remote and network != {'kind':'isolated-public-web-v1','worker_socket':'/run/radhouse-browser-worker/control.sock'}:
         raise ValueError('stream_network_unverified')
     root = Path(value['root'])
-    if not root.is_absolute() or not str(root).startswith('/opt/radhouse-selkies/'):
+    container_mode = isinstance(network, dict) and network.get('kind') == 'container-browser-v1'
+    if (not root.is_absolute() or '..' in root.parts
+            or (not container_mode and not str(root).startswith('/opt/radhouse-selkies/'))):
         raise ValueError('stream_installation_unverified')
     for name, digest in value['files'].items():
         if Path(name).is_absolute() or '..' in Path(name).parts:
@@ -84,7 +115,7 @@ def _require_launch_available():
     # A failed start retains its exact remote identity even before a stream or
     # native driver exists. Cold recovery can later publish a retirement receipt.
     # Observe that receipt; never replay start/stop or replace a live/unknown guest.
-    if (configuration['network'].get('kind') == 'space-browser-v1'
+    if (is_remote_network(configuration['network'])
             and runtime is None and _chrome.endpoint is None
             and _chrome.reconcile_retirement()):
         return
@@ -118,7 +149,7 @@ def launch(bridge, _directory, environment):
     global _display, _chrome, _endpoint
     _require_launch_available()
     _finish_previous_stream(bridge)
-    if configuration['network'].get('kind') == 'space-browser-v1':
+    if is_remote_network(configuration['network']):
         load('radhouse_space_protocol', Path(__file__).with_name(SPACE_PROTOCOL))
         client = load('radhouse_space_client', Path(__file__).with_name(SPACE_CLIENT))
         _chrome = client.RemoteChrome(client.Client(configuration['network'], bridge._root_file))
@@ -148,7 +179,7 @@ def launch(bridge, _directory, environment):
     environment['DISPLAY'] = os.environ['DISPLAY']
     environment['XAUTHORITY'] = os.environ['XAUTHORITY']
     sandbox = load('radhouse_platform_sandbox', Path(__file__).with_name(SANDBOX_MODULE))
-    sandbox.CHROME = bridge._browser_configuration['chromium_path']
+    sandbox.CHROME = os.environ.get('RADHOUSE_CHROMIUM_BIN') or bridge._browser_configuration['chromium_path']
     client = load('radhouse_isolated_browser_client',Path(__file__).with_name('network_client.py'))
     _chrome = client.RemoteChrome(configuration['network']['worker_socket'])
     try:
@@ -174,10 +205,22 @@ def retire():
     _chrome = _endpoint = None
 
 
+def reset_profile(bridge, *, profile_id=None):
+    """Explicitly wipe the retained remote browser profile after confirming retirement."""
+    if not configuration or not is_remote_network(configuration.get('network')):
+        raise ValueError('stream_reset_unsupported')
+    if runtime is not None or (_chrome is not None and _chrome.poll() is None):
+        raise ValueError('stream_browser_busy')
+    load('radhouse_space_protocol', Path(__file__).with_name(SPACE_PROTOCOL))
+    client_mod = load('radhouse_space_client', Path(__file__).with_name(SPACE_CLIENT))
+    remote = client_mod.Client(configuration['network'], bridge._root_file)
+    return remote.reset_profile(profile_id=profile_id)
+
+
 async def ensure(bridge, owned):
     global runtime
     if runtime is None:
-        if configuration and configuration.get('network', {}).get('kind') == 'space-browser-v1':
+        if configuration and is_remote_network(configuration.get('network')):
             remote = load('radhouse_space_platform', Path(__file__).with_name('space_platform.py'))
             runtime = remote.create(sys.modules[__name__], bridge, owned)
         else:
@@ -262,7 +305,7 @@ class Platform:
         os.environ.update({
             'SELKIES_MASTER_TOKEN':secrets.token_urlsafe(32),
             'SELKIES_MODE':'websockets','SELKIES_SUBFOLDER':'/chat/browser/stream',
-            'SELKIES_WEB_ROOT':str(_root / 'web'),'SELKIES_UNIX_SOCKET':str(self.socket),
+            'SELKIES_WEB_ROOT':_selkies_web_root(),'SELKIES_UNIX_SOCKET':str(self.socket),
             'SELKIES_JS_SOCKET_PATH':str(self.socket.parent),
             'SELKIES_WEBCAM_SOCKET_PATH':str(self.socket.parent),
             'SELKIES_ENABLE_BASIC_AUTH':'false','SELKIES_ENABLE_DUAL_MODE':'false',
@@ -323,7 +366,8 @@ class Platform:
         self.boundary = boundary = stream.StreamingControl(bridge._controller, owned.identity,
             fence=fence, observe=self.snapshot, publish=publish, resume=resume,
             current=lambda: owned.identity.generation if _chrome and _chrome.poll() is None else None,
-            clear_clipboard=clear_clipboard, sensitive_clear=self.sensitive_clear)
+            clear_clipboard=clear_clipboard, sensitive_clear=self.sensitive_clear,
+            scrub_handback=self.scrub_handback)
         @web.middleware
         async def closed(request, handler):
             if API_PATH in request.path and request.path not in {
@@ -397,6 +441,14 @@ class Platform:
         self.aligned = None
         target = await self.visible()
         return await self.sandbox.sensitive_clear(_endpoint,target)
+
+    async def scrub_handback(self):
+        """Close unshared private background tabs and clear stale previous_page before observe."""
+        self.aligned = None
+        if hasattr(self.owned, 'previous_page'):
+            self.owned.previous_page = None
+        if _endpoint is not None and hasattr(self.sandbox, 'enforce_single_visible_tab'):
+            await self.sandbox.enforce_single_visible_tab(_endpoint, close_unshared=True)
 
     async def snapshot(self):
         if not await self.sensitive_clear():
@@ -560,8 +612,7 @@ async def relay(_bridge, adapter, request):
     path = '/chat/browser/stream/'+tail
     # The service-authenticated web relay asserts its freshly checked cookie
     # binding. A token from another auth session cannot cross this boundary.
-    from selkies.stream_server import handshake_session_token
-    token = handshake_session_token(request) if request.headers.get('Upgrade','').lower()=='websocket' else request.headers.get('X-Radhouse-Stream-Token','')
+    token = _handshake_session_token(request) if request.headers.get('Upgrade','').lower()=='websocket' else request.headers.get('X-Radhouse-Stream-Token','')
     try:
         bound = json.loads(request.headers['X-Radhouse-Stream-Owner'])
         if bound.get('conversation_id') != current.owned.identity.conversation_id:

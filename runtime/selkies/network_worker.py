@@ -8,6 +8,7 @@ import asyncio
 import base64
 from collections import deque
 import contextlib
+import fcntl
 import hashlib
 import importlib.util
 import json
@@ -121,6 +122,8 @@ class Worker:
         self.cdp_connections = set()
         self.cdp_tasks = set()
         self.profile = None
+        self.chrome_profile = None
+        self._profile_lock_fd = None
         self.reply = None
         self.clients = 0
         self.proxy_clients = 0
@@ -196,8 +199,27 @@ class Worker:
             sandbox.CHROME = selected_chrome()
             env = {'PATH': '/usr/bin:/bin', 'LANG': 'C.UTF-8', 'HOME': str(home),
                    'DISPLAY': body['display'], 'XAUTHORITY': str(auth)}
-            browser_profile = self.profile / 'chrome-profile'
-            browser_profile.mkdir(mode=0o700)
+            state_root = os.environ.get('RADHOUSE_BROWSER_STATE')
+            if state_root:
+                persistent_root = Path(state_root) / 'profiles' / 'default'
+                persistent_root.mkdir(mode=0o700, parents=True, exist_ok=True)
+                lock_path = persistent_root / 'profile.lock'
+                fd = os.open(lock_path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    os.close(fd)
+                    raise ValueError('browser_profile_locked') from None
+                self._profile_lock_fd = fd
+                browser_profile = persistent_root / 'chrome-profile'
+                browser_profile.mkdir(mode=0o700, exist_ok=True)
+                for lock_name in ('SingletonLock', 'SingletonSocket', 'SingletonCookie', 'DevToolsActivePort'):
+                    (browser_profile / lock_name).unlink(missing_ok=True)
+            else:
+                browser_profile = self.profile / 'chrome-profile'
+                browser_profile.mkdir(mode=0o700)
+            self.chrome_profile = browser_profile
+            sandbox.seed_profile_preferences(browser_profile)
             # Assign the child before awaiting readiness; even a lost/failed
             # observer must retain the real child for affirmative cleanup.
             self.chrome = subprocess.Popen(sandbox.chrome_arguments(browser_profile, 'http://127.0.0.1:18082',
@@ -214,7 +236,7 @@ class Worker:
                     await asyncio.sleep(.1)
             else:
                 raise ValueError('worker_sandbox_unverified')
-            lines = (self.profile / 'chrome-profile/DevToolsActivePort').read_text().splitlines()
+            lines = (browser_profile / 'DevToolsActivePort').read_text().splitlines()
             if len(lines) != 2 or re.fullmatch(r'/devtools/browser/[A-Fa-f0-9-]{36}', lines[1]) is None:
                 raise ValueError('worker_browser_unverified')
             port = int(lines[0])
@@ -296,13 +318,22 @@ class Worker:
                 await asyncio.gather(self.file_observer, return_exceptions=True)
             await self.files.close()
             self.files = self.file_observer = None
+        if self.chrome_profile is not None and self.chrome_profile.exists() and not self.chrome_profile.is_symlink():
+            for lock_name in ('SingletonLock', 'SingletonSocket', 'SingletonCookie', 'DevToolsActivePort'):
+                (self.chrome_profile / lock_name).unlink(missing_ok=True)
+        if self._profile_lock_fd is not None:
+            try:
+                fcntl.flock(self._profile_lock_fd, fcntl.LOCK_UN)
+            finally:
+                os.close(self._profile_lock_fd)
+                self._profile_lock_fd = None
         if self.profile is not None:
             shutil.rmtree(self.profile)
         self.retired.add(identity)
         self.retired_order.append(identity)
         if len(self.retired_order) > 128:
             self.retired.discard(self.retired_order.popleft())
-        self.chrome = self.launch_id = self.profile = self.reply = self.cdp = None
+        self.chrome = self.launch_id = self.profile = self.chrome_profile = self.reply = self.cdp = None
         return {'state': 'retired', 'launch_id': identity}
 
     @staticmethod

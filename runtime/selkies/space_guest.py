@@ -7,12 +7,14 @@ injection, and loss of renewal retires every transport capability.
 import argparse
 import asyncio
 import contextlib
+import fcntl
+import hashlib
 import hmac
 import importlib.util
 import json
 import logging
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import secrets
 import shutil
 import signal
@@ -20,12 +22,137 @@ import sqlite3
 import stat
 import subprocess
 import sys
+import tarfile
 import time
 from urllib.parse import urlsplit
 
 HERE = Path(__file__).parent
 DISABLED_SETTING = "false|locked"
 STREAM_SOCKET = "stream.sock"
+DEFAULT_PROFILE_ID = "default"
+DEFAULT_SELKIES_WEB_ROOT = "/opt/selkies-web"
+STALE_CHROMIUM_LOCKS = ("SingletonLock", "SingletonSocket", "SingletonCookie", "DevToolsActivePort")
+PRUNE_CACHE_DIRS = (
+    "Cache",
+    "Code Cache",
+    "GPUCache",
+    "ShaderCache",
+    "GrShaderCache",
+    "GraphiteDawnCache",
+    "Crashpad",
+    "BrowserMetrics",
+)
+PRUNE_DEFAULT_SUBDIRS = (
+    "Service Worker/CacheStorage",
+    "Service Worker/ScriptCache",
+)
+CHECKPOINT_SCHEMA = "radhouse.browser-profile-checkpoints.v1"
+
+
+def selkies_web_root():
+    return os.environ.get("RADHOUSE_SELKIES_WEB_ROOT") or os.environ.get("SELKIES_WEB_ROOT") or DEFAULT_SELKIES_WEB_ROOT
+
+
+def _require_private_dir(path, *, error="private_state_required"):
+    info = path.lstat()
+    if path.is_symlink() or not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise RuntimeError(error)
+
+
+def _require_private_file(path, *, error="private_state_required"):
+    info = path.lstat()
+    if path.is_symlink() or not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise RuntimeError(error)
+
+
+def _safe_archive_member(name):
+    path = PurePosixPath(name)
+    return bool(name) and not path.is_absolute() and ".." not in path.parts and str(path) == name
+
+
+def _sha256_file(path):
+    with path.open("rb") as stream_file:
+        return hashlib.file_digest(stream_file, "sha256").hexdigest()
+
+
+def _write_private_json(path, value):
+    temporary = path.with_name(f"{path.name}.tmp.{secrets.token_hex(8)}")
+    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as stream_file:
+            json.dump(value, stream_file, indent=2, sort_keys=True)
+            stream_file.write("\n")
+            stream_file.flush()
+            os.fsync(stream_file.fileno())
+        os.replace(temporary, path)
+        dfd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(dfd)
+        finally:
+            os.close(dfd)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
+
+
+def has_running_chrome_processes(profile_path, proc=Path("/proc")):
+    """Return True if any live process owned by this UID uses profile_path."""
+    if not proc.is_dir():
+        return False
+    marker = ("--user-data-dir=" + str(Path(profile_path))).encode("utf-8")
+    uid = os.getuid()
+    for entry in proc.glob("[0-9]*"):
+        try:
+            if entry.stat().st_uid != uid:
+                continue
+            raw = (entry / "cmdline").read_bytes()
+            if marker in raw:
+                return True
+        except (FileNotFoundError, ProcessLookupError, PermissionError, OSError):
+            continue
+    return False
+
+
+def clean_stale_singleton_artifacts(chrome_profile, *, processes_gone=False, proc=Path("/proc")):
+    """Unlink stale Chromium Singleton* and DevToolsActivePort entries only after confirming exit."""
+    chrome_profile = Path(chrome_profile)
+    _require_private_dir(chrome_profile, error="private_profile_required")
+    if not processes_gone:
+        if not proc.is_dir():
+            raise protocol.Uncertain("chrome_process_check_unavailable")
+        if has_running_chrome_processes(chrome_profile, proc=proc):
+            raise protocol.Rejected("browser_processes_remain")
+    cleaned = []
+    for name in STALE_CHROMIUM_LOCKS:
+        artifact = chrome_profile / name
+        if artifact.exists() or artifact.is_symlink():
+            artifact.unlink(missing_ok=True)
+            cleaned.append(name)
+    return cleaned
+
+
+def prune_transient_caches(chrome_profile):
+    """Remove transient Chromium caches prior to a quiesced checkpoint."""
+    chrome_profile = Path(chrome_profile)
+    _require_private_dir(chrome_profile, error="private_profile_required")
+    pruned = []
+    targets = [chrome_profile / name for name in PRUNE_CACHE_DIRS]
+    default_dir = chrome_profile / "Default"
+    if default_dir.exists() and not default_dir.is_symlink():
+        _require_private_dir(default_dir, error="private_profile_required")
+        targets.extend(default_dir / name for name in PRUNE_CACHE_DIRS)
+        targets.extend(default_dir / rel for rel in PRUNE_DEFAULT_SUBDIRS)
+    for target in targets:
+        if not (target.exists() or target.is_symlink()):
+            continue
+        if target.is_symlink():
+            target.unlink(missing_ok=True)
+            continue
+        info = target.lstat()
+        if stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid():
+            shutil.rmtree(target)
+            pruned.append(str(target.relative_to(chrome_profile)))
+    return pruned
 
 
 def load(name, path):
@@ -66,12 +193,29 @@ class Guest:
         if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
             raise RuntimeError("private_state_required")
         self.proxy, self.credential = proxy, credential
-        self.database = sqlite3.connect(self.state / "launches.sqlite3")
+        self.profiles_dir = self.state / "profiles"
+        self.profiles_dir.mkdir(mode=0o700, exist_ok=True)
+        _require_private_dir(self.profiles_dir)
+        db_path = self.state / "launches.sqlite3"
+        if not db_path.exists():
+            fd = os.open(db_path, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            os.close(fd)
+        self.database = sqlite3.connect(db_path)
         self.database.execute("CREATE TABLE IF NOT EXISTS launches (id TEXT PRIMARY KEY, state TEXT NOT NULL)")
+        self.database.execute("""CREATE TABLE IF NOT EXISTS profile_leases (
+            profile_id TEXT PRIMARY KEY,
+            epoch INTEGER NOT NULL DEFAULT 0,
+            launch_id TEXT,
+            state TEXT NOT NULL DEFAULT 'idle'
+        )""")
         self.database.commit()
         # A service restart is not permission to silently adopt or replace a
         # previously active browser. Its recorded identity must be retired first.
         self.launch_id = None
+        self.profile_id = DEFAULT_PROFILE_ID
+        self.profile_epoch = 0
+        self.profile_dir = None
+        self._profile_lock_fd = None
         self.sequence = 0
         self.command_lock = asyncio.Lock()
         self.grants = protocol.GrantFence()
@@ -84,6 +228,70 @@ class Guest:
         self.started_at = None
         self.files = None
         self.file_sweeps = {}
+
+    def profile_root(self, profile_id=DEFAULT_PROFILE_ID):
+        profile_id = protocol.profile_identifier(profile_id)
+        _require_private_dir(self.profiles_dir)
+        root = self.profiles_dir / profile_id
+        root.mkdir(mode=0o700, exist_ok=True)
+        _require_private_dir(root, error="private_profile_required")
+        return root
+
+    def chrome_profile_dir(self, profile_id=DEFAULT_PROFILE_ID):
+        root = self.profile_root(profile_id)
+        profile = root / "chrome-profile"
+        profile.mkdir(mode=0o700, exist_ok=True)
+        _require_private_dir(profile, error="private_profile_required")
+        return profile
+
+    def acquire_profile_lock(self, profile_id=DEFAULT_PROFILE_ID):
+        lock_path = self.profile_root(profile_id) / "profile.lock"
+        fd = os.open(lock_path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+                raise RuntimeError("private_profile_required")
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            os.close(fd)
+            raise protocol.Rejected("browser_profile_locked") from None
+        except BaseException:
+            os.close(fd)
+            raise
+        return fd
+
+    def release_profile_lock(self, fd=None):
+        if fd is None:
+            fd = self._profile_lock_fd
+            self._profile_lock_fd = None
+        if fd is not None:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            finally:
+                os.close(fd)
+
+    def claim_profile_epoch(self, profile_id, launch_id):
+        profile_id = protocol.profile_identifier(profile_id)
+        with self.database:
+            row = self.database.execute(
+                "SELECT epoch, state FROM profile_leases WHERE profile_id=?", (profile_id,)
+            ).fetchone()
+            if row is not None and row[1] != "idle":
+                raise protocol.Rejected("previous_browser_unresolved")
+            epoch = (row[0] if row is not None else 0) + 1
+            self.database.execute(
+                """INSERT INTO profile_leases(profile_id, epoch, launch_id, state) VALUES (?, ?, ?, 'active')
+                   ON CONFLICT(profile_id) DO UPDATE SET epoch=excluded.epoch, launch_id=excluded.launch_id, state='active'""",
+                (profile_id, epoch, launch_id),
+            )
+        return epoch
+
+    def release_profile_epoch(self, profile_id):
+        with self.database:
+            self.database.execute(
+                "UPDATE profile_leases SET state='idle', launch_id=NULL WHERE profile_id=?",
+                (profile_id,),
+            )
 
     def record(self, identity, state):
         self.database.execute("INSERT INTO launches VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET state=excluded.state", (identity, state))
@@ -102,11 +310,22 @@ class Guest:
         return {"state": state, "connected": connected,
                 "faulted": self.faulted}
 
-    async def start(self, identity):
+    async def start(self, identity, *, profile_id=DEFAULT_PROFILE_ID):
+        profile_id = protocol.profile_identifier(profile_id)
         if self.launch_id is not None:
             raise protocol.Rejected("browser_already_owned")
         if self.database.execute("SELECT 1 FROM launches WHERE id=? OR state!='retired'", (identity,)).fetchone():
             raise protocol.Rejected("previous_browser_unresolved")
+        lock_fd = self.acquire_profile_lock(profile_id)
+        try:
+            epoch = self.claim_profile_epoch(profile_id, identity)
+        except BaseException:
+            self.release_profile_lock(lock_fd)
+            raise
+        self._profile_lock_fd = lock_fd
+        self.profile_id = profile_id
+        self.profile_epoch = epoch
+        self.profile_dir = self.chrome_profile_dir(profile_id)
         self.launch_id = identity
         self.record(identity, "starting")
         self.directory = self.state / identity
@@ -121,7 +340,8 @@ class Guest:
             self.record(identity, "running")
             self.watcher = asyncio.create_task(self.watch())
             return {**self.status(), "browser_path": self.browser_path,
-                    "sandbox": self.proof, "public_egress": True}
+                    "sandbox": self.proof, "public_egress": True,
+                    "profile_id": self.profile_id, "profile_epoch": self.profile_epoch}
         except BaseException:
             await self.stop()
             raise
@@ -155,8 +375,10 @@ class Guest:
         else:
             raise RuntimeError("display_unavailable")
         os.environ.update(DISPLAY=display, XAUTHORITY=str(authority))
-        profile = self.directory / "profile"
-        profile.mkdir(mode=0o700)
+        profile = self.profile_dir or self.chrome_profile_dir(self.profile_id)
+        # Clean stale Chromium singleton artifacts only after confirming no Chrome process remains.
+        clean_stale_singleton_artifacts(profile, processes_gone=not Path("/proc").is_dir())
+        sandbox.seed_profile_preferences(profile)
         self.child = subprocess.Popen(sandbox.chrome_arguments(profile, self.proxy,
             start_url="about:blank", public_only=True), env=env,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -175,7 +397,7 @@ class Guest:
         os.environ.update({
             "SELKIES_MASTER_TOKEN": secrets.token_urlsafe(32),
             "SELKIES_MODE": "websockets", "SELKIES_SUBFOLDER": "/chat/browser/stream",
-            "SELKIES_WEB_ROOT": "/opt/selkies-web", "SELKIES_UNIX_SOCKET": str(self.directory / STREAM_SOCKET),
+            "SELKIES_WEB_ROOT": selkies_web_root(), "SELKIES_UNIX_SOCKET": str(self.directory / STREAM_SOCKET),
             "SELKIES_JS_SOCKET_PATH": str(self.directory), "SELKIES_WEBCAM_SOCKET_PATH": str(self.directory),
             "SELKIES_ENABLE_BASIC_AUTH": "false", "SELKIES_ENABLE_DUAL_MODE": "false",
             "SELKIES_AUDIO_ENABLED": "false", "SELKIES_ENABLE_RESIZE": "false",
@@ -346,20 +568,202 @@ class Guest:
                 await self.files.close()
                 self.files = None
         if self.launch_id is not None:
-            # Match the current local worker's ephemeral-profile contract.
-            # Retirement must not silently turn browsing history and cookies
-            # into an indefinitely retained archive on the guest disk.
+            # DW-3: Remove ephemeral per-launch scratch (Xauthority, sockets,
+            # launch home) while retaining <state>/profiles/<profile_id>/chrome-profile.
             directory = self.state / self.launch_id
             if directory.exists():
                 info = directory.lstat()
                 if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
                     raise protocol.Uncertain("browser_retirement_unconfirmed")
                 shutil.rmtree(directory)
+            if self.profile_dir is not None and self.profile_dir.exists() and not self.profile_dir.is_symlink():
+                clean_stale_singleton_artifacts(self.profile_dir, processes_gone=True)
             self.record(self.launch_id, "retired")
+            self.release_profile_epoch(self.profile_id)
+        self.release_profile_lock()
         self.child = self.display = self.server = self.data = self.boundary = None
         self.launch_id = None
+        self.profile_dir = None
         self.sequence = 0
-        return {"state": "retired", "connected": []}
+        return {"state": "retired", "connected": [], "profile_retained": True, "profile_id": self.profile_id}
+
+    def _require_quiesced(self, profile_id, *, error):
+        if self.launch_id is not None or self.running() or self.child is not None or self.display is not None:
+            raise protocol.Rejected(error)
+        if self.database.execute("SELECT 1 FROM launches WHERE state!='retired'").fetchone():
+            raise protocol.Rejected(error)
+        if self.database.execute("SELECT 1 FROM profile_leases WHERE profile_id=? AND state!='idle'", (profile_id,)).fetchone():
+            raise protocol.Rejected(error)
+
+    def _checkpoint_files(self, profile_id, epoch):
+        chrome_profile = self.chrome_profile_dir(profile_id)
+        if Path("/proc").is_dir() and has_running_chrome_processes(chrome_profile):
+            raise protocol.Rejected("browser_running_checkpoint_refused")
+        clean_stale_singleton_artifacts(chrome_profile, processes_gone=True)
+        pruned = prune_transient_caches(chrome_profile)
+        checkpoints_dir = self.profile_root(profile_id) / "checkpoints"
+        checkpoints_dir.mkdir(mode=0o700, exist_ok=True)
+        _require_private_dir(checkpoints_dir, error="private_profile_required")
+        manifest_path = checkpoints_dir / "manifest.json"
+        prior_current = None
+        generation = 1
+        if manifest_path.exists() or manifest_path.is_symlink():
+            _require_private_file(manifest_path, error="private_profile_required")
+            existing = json.loads(manifest_path.read_text(encoding="utf-8"))
+            if (not isinstance(existing, dict) or existing.get("schema") != CHECKPOINT_SCHEMA
+                    or existing.get("profile_id") != profile_id):
+                raise RuntimeError("invalid_checkpoint_manifest")
+            prior_current = existing.get("current")
+            if isinstance(prior_current, dict) and type(prior_current.get("generation")) is int:
+                generation = prior_current["generation"] + 1
+        archive_name = f"gen-{generation:06d}.tar.gz"
+        archive_path = checkpoints_dir / archive_name
+        temporary = checkpoints_dir / f"{archive_name}.tmp.{secrets.token_hex(8)}"
+        try:
+            descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            os.close(descriptor)
+            with tarfile.open(temporary, "w:gz", dereference=False) as archive:
+                def accept(member):
+                    if not (member.isfile() or member.isdir()) or not _safe_archive_member(member.name):
+                        return None
+                    member.uid = member.gid = 0
+                    member.uname = member.gname = ""
+                    member.mode = 0o700 if member.isdir() else 0o600
+                    return member
+                archive.add(chrome_profile, arcname="chrome-profile", filter=accept)
+            os.chmod(temporary, 0o600)
+            with temporary.open("rb") as stream_file:
+                os.fsync(stream_file.fileno())
+            os.replace(temporary, archive_path)
+        except BaseException:
+            temporary.unlink(missing_ok=True)
+            raise
+        digest = _sha256_file(archive_path)
+        size = archive_path.stat().st_size
+        current_entry = {
+            "generation": generation,
+            "file": archive_name,
+            "size": size,
+            "sha256": digest,
+            "created_at": time.time(),
+        }
+        manifest = {
+            "schema": CHECKPOINT_SCHEMA,
+            "profile_id": profile_id,
+            "epoch": epoch,
+            "current": current_entry,
+            "previous": prior_current,
+        }
+        _write_private_json(manifest_path, manifest)
+        retained_files = {archive_name, "manifest.json"}
+        if isinstance(prior_current, dict) and isinstance(prior_current.get("file"), str):
+            retained_files.add(prior_current["file"])
+        for entry in checkpoints_dir.iterdir():
+            if entry.name not in retained_files:
+                if entry.is_dir() and not entry.is_symlink():
+                    shutil.rmtree(entry)
+                else:
+                    entry.unlink(missing_ok=True)
+        retained_generations = [g["generation"] for g in (current_entry, prior_current) if isinstance(g, dict)]
+        return {
+            "state": "checkpointed",
+            "profile_id": profile_id,
+            "profile_epoch": epoch,
+            "generation": generation,
+            "file": archive_name,
+            "size": size,
+            "sha256": digest,
+            "pruned_caches": pruned,
+            "retained_generations": retained_generations,
+        }
+
+    def checkpoint(self, profile_id=DEFAULT_PROFILE_ID):
+        """Create a quiesced, cache-pruned generation archive retaining current + previous."""
+        profile_id = protocol.profile_identifier(profile_id)
+        self._require_quiesced(profile_id, error="browser_running_checkpoint_refused")
+        row = self.database.execute(
+            "SELECT epoch FROM profile_leases WHERE profile_id=?", (profile_id,)
+        ).fetchone()
+        epoch = row[0] if row is not None else 0
+        lock_fd = self.acquire_profile_lock(profile_id)
+        try:
+            return self._checkpoint_files(profile_id, epoch)
+        finally:
+            self.release_profile_lock(lock_fd)
+
+    async def checkpoint_async(self, profile_id=DEFAULT_PROFILE_ID):
+        profile_id = protocol.profile_identifier(profile_id)
+        self._require_quiesced(profile_id, error="browser_running_checkpoint_refused")
+        row = self.database.execute(
+            "SELECT epoch FROM profile_leases WHERE profile_id=?", (profile_id,)
+        ).fetchone()
+        epoch = row[0] if row is not None else 0
+        lock_fd = self.acquire_profile_lock(profile_id)
+        try:
+            return await asyncio.to_thread(self._checkpoint_files, profile_id, epoch)
+        finally:
+            self.release_profile_lock(lock_fd)
+
+    def _wipe_profile_files(self, profile_id):
+        root = self.profile_root(profile_id)
+        chrome_profile = root / "chrome-profile"
+        if chrome_profile.exists() or chrome_profile.is_symlink():
+            _require_private_dir(chrome_profile, error="private_profile_required")
+            if Path("/proc").is_dir() and has_running_chrome_processes(chrome_profile):
+                raise protocol.Rejected("browser_running_reset_refused")
+            shutil.rmtree(chrome_profile)
+        chrome_profile.mkdir(mode=0o700)
+        sandbox.seed_profile_preferences(chrome_profile)
+        checkpoints_dir = root / "checkpoints"
+        if checkpoints_dir.exists() or checkpoints_dir.is_symlink():
+            _require_private_dir(checkpoints_dir, error="private_profile_required")
+            shutil.rmtree(checkpoints_dir)
+
+    def _bump_idle_epoch(self, profile_id):
+        with self.database:
+            row = self.database.execute(
+                "SELECT epoch FROM profile_leases WHERE profile_id=?", (profile_id,)
+            ).fetchone()
+            epoch = (row[0] if row is not None else 0) + 1
+            self.database.execute(
+                """INSERT INTO profile_leases(profile_id, epoch, launch_id, state) VALUES (?, ?, NULL, 'idle')
+                   ON CONFLICT(profile_id) DO UPDATE SET epoch=excluded.epoch, launch_id=NULL, state='idle'""",
+                (profile_id, epoch),
+            )
+        return epoch
+
+    def reset_profile(self, profile_id=DEFAULT_PROFILE_ID):
+        """Explicitly wipe retained cookies/site storage/history and checkpoints; Vault is external."""
+        profile_id = protocol.profile_identifier(profile_id)
+        self._require_quiesced(profile_id, error="browser_running_reset_refused")
+        lock_fd = self.acquire_profile_lock(profile_id)
+        try:
+            self._wipe_profile_files(profile_id)
+            epoch = self._bump_idle_epoch(profile_id)
+            return {
+                "state": "reset",
+                "profile_id": profile_id,
+                "profile_epoch": epoch,
+                "vault_preserved": True,
+            }
+        finally:
+            self.release_profile_lock(lock_fd)
+
+    async def reset_profile_async(self, profile_id=DEFAULT_PROFILE_ID):
+        profile_id = protocol.profile_identifier(profile_id)
+        self._require_quiesced(profile_id, error="browser_running_reset_refused")
+        lock_fd = self.acquire_profile_lock(profile_id)
+        try:
+            await asyncio.to_thread(self._wipe_profile_files, profile_id)
+            epoch = self._bump_idle_epoch(profile_id)
+            return {
+                "state": "reset",
+                "profile_id": profile_id,
+                "profile_epoch": epoch,
+                "vault_preserved": True,
+            }
+        finally:
+            self.release_profile_lock(lock_fd)
 
     def schedule_file_sweep(self, identity, deadline):
         previous = self.file_sweeps.pop(identity, None)
@@ -410,7 +814,13 @@ class Guest:
                 if self.launch_id is not None:
                     raise protocol.Rejected("browser_already_owned")
                 self.sequence = value["sequence"]
+                if "profile_id" in body:
+                    return await self.start(identity, profile_id=body["profile_id"])
                 return await self.start(identity)
+            if operation == "checkpoint":
+                return await self.checkpoint_async(body.get("profile_id", DEFAULT_PROFILE_ID))
+            if operation == "reset_profile":
+                return await self.reset_profile_async(body.get("profile_id", DEFAULT_PROFILE_ID))
             # A lost stop reply is reconciled from the durable retirement receipt.
             # This never repeats launch or replaces a newer generation.
             if identity != self.launch_id and operation in {"status", "stop"}:
@@ -586,7 +996,12 @@ class Guest:
 async def run(args):
     from aiohttp import web
     os.umask(0o077)
-    guest = Guest(args.state, args.proxy, Path(args.credential_file).read_text().strip())
+    credential = (
+        Path(args.credential_file).read_text().strip()
+        if args.credential_file
+        else os.environ.get("RADHOUSE_BROWSER_CREDENTIAL", "").strip()
+    )
+    guest = Guest(args.state, args.proxy, credential)
     guest.restore_file_sweeps()
     runner = web.AppRunner(guest.application(), access_log=None)
     await runner.setup()
@@ -606,12 +1021,15 @@ async def run(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--state", required=True)
-    parser.add_argument("--proxy", required=True)
-    parser.add_argument("--credential-file", required=True)
-    parser.add_argument("--bind", default="0.0.0.0")
-    parser.add_argument("--port", type=int, default=8080)
-    asyncio.run(run(parser.parse_args()))
+    parser.add_argument("--state", default=os.environ.get("RADHOUSE_BROWSER_STATE"))
+    parser.add_argument("--proxy", default=os.environ.get("RADHOUSE_PUBLIC_PROXY"))
+    parser.add_argument("--credential-file", default=os.environ.get("RADHOUSE_BROWSER_CREDENTIAL_FILE"))
+    parser.add_argument("--bind", default=os.environ.get("RADHOUSE_BROWSER_BIND", "0.0.0.0"))
+    parser.add_argument("--port", type=int, default=int(os.environ.get("RADHOUSE_BROWSER_PORT", "8080")))
+    args = parser.parse_args()
+    if not args.state or not args.proxy or (not args.credential_file and not os.environ.get("RADHOUSE_BROWSER_CREDENTIAL")):
+        parser.error("--state, --proxy, and --credential-file (or corresponding RADHOUSE_* env vars) are required")
+    asyncio.run(run(args))
 
 
 if __name__ == "__main__":

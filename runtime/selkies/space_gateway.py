@@ -63,6 +63,10 @@ class LaunchJournal:
                 raise protocol.Rejected('previous_browser_unresolved')
             with self.database:
                 self.database.execute('INSERT INTO launches(id,sandbox) VALUES (?,?)', (identity,self.sandbox))
+        elif operation in {'checkpoint', 'reset_profile'}:
+            if self.database.execute('SELECT 1 FROM launches WHERE sandbox=? AND retired=0', (self.sandbox,)).fetchone():
+                raise protocol.Rejected('browser_running')
+            return None
         elif row is not None and row[0] == self.sandbox and operation == 'files':
             return None  # A retired launch retains only its acknowledgement-driven outbox.
         elif (row is not None and row[0] != self.sandbox and row[1] == 1 and operation == 'files'

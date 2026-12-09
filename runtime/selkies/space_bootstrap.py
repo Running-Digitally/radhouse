@@ -17,6 +17,8 @@ import subprocess
 ROOT = Path('/opt/radhouse-browser-root')
 CGROUP = '/system.slice/radhouse-space-browser.service'
 UID = 1000
+STALE_CHROMIUM_LOCKS = ('SingletonLock', 'SingletonSocket', 'SingletonCookie', 'DevToolsActivePort')
+PIVOT_ROOT_SYSCALL = {'x86_64': 155, 'aarch64': 41}
 
 
 def verify_empty_service(proc=Path('/proc'), cgroups=Path('/sys/fs/cgroup')):
@@ -40,36 +42,78 @@ def verify_empty_service(proc=Path('/proc'), cgroups=Path('/sys/fs/cgroup')):
         raise RuntimeError('previous_browser_processes_remain')
 
 
+def clean_retained_profiles(state):
+    """Retain chrome-profile dirs after process death; unlink stale Chromium locks only."""
+    profiles_dir = state / 'profiles'
+    cleaned = 0
+    if not (profiles_dir.exists() or profiles_dir.is_symlink()):
+        return cleaned
+    info = profiles_dir.lstat()
+    if profiles_dir.is_symlink() or not stat.S_ISDIR(info.st_mode) or info.st_uid != UID or info.st_mode & 0o077:
+        raise RuntimeError('private_browser_profile_required')
+    for entry in sorted(profiles_dir.iterdir()):
+        if re.fullmatch(r'[a-z0-9][a-z0-9_-]{0,63}', entry.name) is None:
+            raise RuntimeError('browser_profile_identity_unconfirmed')
+        entry_info = entry.lstat()
+        if entry.is_symlink() or not stat.S_ISDIR(entry_info.st_mode) or entry_info.st_uid != UID or entry_info.st_mode & 0o077:
+            raise RuntimeError('private_browser_profile_required')
+        chrome_profile = entry / 'chrome-profile'
+        if not (chrome_profile.exists() or chrome_profile.is_symlink()):
+            continue
+        profile_info = chrome_profile.lstat()
+        if (chrome_profile.is_symlink() or not stat.S_ISDIR(profile_info.st_mode)
+                or profile_info.st_uid != UID or profile_info.st_mode & 0o077):
+            raise RuntimeError('private_browser_profile_required')
+        for name in STALE_CHROMIUM_LOCKS:
+            artifact = chrome_profile / name
+            if artifact.exists() or artifact.is_symlink():
+                # Never follow symlinks; unlink the exact lock entry only.
+                artifact.unlink(missing_ok=True)
+                cleaned += 1
+    return cleaned
+
+
 def reconcile(state):
     database = state / 'launches.sqlite3'
-    if not database.exists():
-        return
-    info = database.lstat()
-    if not stat.S_ISREG(info.st_mode) or info.st_uid != UID or info.st_mode & 0o077:
-        raise RuntimeError('private_browser_database_required')
-    with sqlite3.connect(database) as connection:
-        rows = connection.execute('SELECT id, state FROM launches').fetchall()
-        for identity, _ in rows:
-            if re.fullmatch(r'[a-f0-9]{32}', identity) is None:
-                raise RuntimeError('browser_identity_unconfirmed')
-            directory = state / identity
-            if directory.exists() or directory.is_symlink():
-                info = directory.lstat()
-                if not stat.S_ISDIR(info.st_mode) or info.st_uid != UID:
-                    raise RuntimeError('private_browser_generation_required')
-                shutil.rmtree(directory)
-        connection.execute("UPDATE launches SET state='retired' WHERE state!='retired'")
+    retired_launches = 0
+    if database.exists():
+        info = database.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != UID or info.st_mode & 0o077:
+            raise RuntimeError('private_browser_database_required')
+        with sqlite3.connect(database) as connection:
+            rows = connection.execute('SELECT id, state FROM launches').fetchall()
+            for identity, _ in rows:
+                if re.fullmatch(r'[a-f0-9]{32}', identity) is None:
+                    raise RuntimeError('browser_identity_unconfirmed')
+                directory = state / identity
+                if directory.exists() or directory.is_symlink():
+                    info = directory.lstat()
+                    if not stat.S_ISDIR(info.st_mode) or info.st_uid != UID:
+                        raise RuntimeError('private_browser_generation_required')
+                    shutil.rmtree(directory)
+            connection.execute("UPDATE launches SET state='retired' WHERE state!='retired'")
+            has_leases = connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='profile_leases'"
+            ).fetchone()
+            if has_leases is not None:
+                connection.execute("UPDATE profile_leases SET state='idle', launch_id=NULL WHERE state!='idle'")
+            retired_launches = sum(value != 'retired' for _, value in rows)
+    cleaned_locks = clean_retained_profiles(state)
     # Counts only: no URLs, credentials, input or profile content in the journal.
-    print(json.dumps({'browser_startup_reconciled': True,
-                      'retired_launches': sum(value != 'retired' for _, value in rows)}), flush=True)
+    if database.exists() or cleaned_locks:
+        print(json.dumps({'browser_startup_reconciled': True,
+                          'retired_launches': retired_launches,
+                          'cleaned_profile_locks': cleaned_locks}), flush=True)
 
 
 def main():
-    if os.geteuid() != 0 or os.uname().machine != 'x86_64':
+    machine = os.uname().machine
+    if os.geteuid() != 0 or machine not in PIVOT_ROOT_SYSCALL:
         raise RuntimeError('guest_bootstrap_platform_required')
     os.umask(0o077)
     verify_empty_service()
-    reconcile(ROOT / 'state/browser')
+    state_rel = os.environ.get('RADHOUSE_BROWSER_STATE', '/state/browser').lstrip('/')
+    reconcile(ROOT / state_rel)
     subprocess.run(['mount', '--make-rprivate', '/'], check=True)
     subprocess.run(['mount', '--bind', str(ROOT), str(ROOT)], check=True)
     for name in ('proc', 'dev', 'sys'):
@@ -81,7 +125,7 @@ def main():
     os.chdir(ROOT)
     Path('.oldroot').mkdir(exist_ok=True)
     libc = ctypes.CDLL(None, use_errno=True)
-    if libc.syscall(155, ctypes.c_char_p(b'.'), ctypes.c_char_p(b'.oldroot')) != 0:
+    if libc.syscall(PIVOT_ROOT_SYSCALL[machine], ctypes.c_char_p(b'.'), ctypes.c_char_p(b'.oldroot')) != 0:
         raise OSError(ctypes.get_errno(), 'browser_pivot_failed')
     os.chdir('/')
     if libc.umount2(ctypes.c_char_p(b'/.oldroot'), 2) != 0:
@@ -90,8 +134,9 @@ def main():
     os.setgroups([]); os.setgid(UID); os.setuid(UID)
     os.chdir('/opt/candidate')
     os.execv('/usr/local/bin/python', ['python', '-P', 'runtime/selkies/space_guest.py',
-        '--state', '/state/browser', '--proxy', os.environ['RADHOUSE_PUBLIC_PROXY'],
-        '--credential-file', '/state/browser-credential'])
+        '--state', os.environ.get('RADHOUSE_BROWSER_STATE', '/state/browser'),
+        '--proxy', os.environ['RADHOUSE_PUBLIC_PROXY'],
+        '--credential-file', os.environ.get('RADHOUSE_BROWSER_CREDENTIAL_FILE', '/state/browser-credential')])
 
 
 if __name__ == '__main__':

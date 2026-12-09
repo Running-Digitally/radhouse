@@ -9,7 +9,10 @@ SCHEMA = "radhouse.space-browser.v1"
 MAX_BODY = 64 * 1024
 MAX_FRAME = 8 * 1024 * 1024
 GRANT_SECONDS = 3.0
-OPERATIONS = frozenset({"start", "status", "stop", "publish", "renew", "freeze", "thaw", "drain", "files"})
+OPERATIONS = frozenset({
+    "start", "status", "stop", "publish", "renew", "freeze", "thaw", "drain",
+    "files", "checkpoint", "reset_profile",
+})
 
 
 class Rejected(ValueError):
@@ -32,6 +35,12 @@ def token(value):
     return value
 
 
+def profile_identifier(value):
+    if type(value) is not str or re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", value) is None:
+        raise Rejected("invalid_profile_id")
+    return value
+
+
 def request(value):
     if type(value) is not dict or set(value) != {"schema", "launch_id", "request_id", "sequence", "op", "body"}:
         raise Rejected("invalid_request")
@@ -50,6 +59,8 @@ def request(value):
         module.validate(body)
         return value
     fields = {"publish": {"table", "ttl", "not_after"}, "renew": {"ttl", "not_after"}, "thaw": {"freeze_id"}}.get(value["op"], set())
+    if value["op"] in {"start", "checkpoint", "reset_profile"} and type(body) is dict and "profile_id" in body:
+        fields = fields | {"profile_id"}
     if value["op"] == "publish" and type(body) is dict and "files" in body:
         fields = fields | {"files"}
         if (type(body["files"]) is not dict or set(body["files"]) != {"private", "producer"}
@@ -57,6 +68,8 @@ def request(value):
             raise Rejected("invalid_file_visibility")
     if type(body) is not dict or set(body) != fields:
         raise Rejected("invalid_request")
+    if "profile_id" in fields:
+        profile_identifier(body["profile_id"])
     if "ttl" in fields:
         duration(body["ttl"])
         if type(body["not_after"]) not in {int, float} or not math.isfinite(body["not_after"]) or body["not_after"] <= 0:

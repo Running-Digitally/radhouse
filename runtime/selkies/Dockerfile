@@ -1,4 +1,6 @@
 FROM python@sha256:9bed8554e926c07c6f908841d5ee88c33e8df9236b191526bbce81a9062ab43a
+ARG TARGETARCH=amd64
+ARG RADHOUSE_INSTALL_NVIDIA=false
 RUN apt-get update && apt-get install --no-install-recommends -y \
     xvfb xauth xclip xdotool libgbm1 libegl1 libxkbcommon0 libxkbcommon-x11-0 \
     libnss3 libatk1.0-0 libatk-bridge2.0-0 libatspi2.0-0 libxcomposite1 \
@@ -9,15 +11,33 @@ RUN apt-get update && apt-get install --no-install-recommends -y \
 COPY selkies-src /build/src
 COPY pyproject.toml README.md LICENSE /build/
 COPY requirements.txt /build/requirements.txt
-RUN python -m pip install --no-cache-dir -r /build/requirements.txt && python -m pip install --no-cache-dir --no-deps /build && python -m pip check && python -m pip freeze > /opt/python-dependencies.txt
+RUN if [ "${TARGETARCH}" = "arm64" ] || [ "${RADHOUSE_INSTALL_NVIDIA}" != "true" ]; then \
+        grep -v -E '^nvidia-ml-py([=<>!~; ]|$)' /build/requirements.txt > /build/requirements-resolved.txt; \
+    else \
+        cp /build/requirements.txt /build/requirements-resolved.txt; \
+    fi && \
+    python -m pip install --no-cache-dir -r /build/requirements-resolved.txt && \
+    python -m pip install --no-cache-dir --no-deps /build && \
+    python -c "import subprocess, sys; r = subprocess.run([sys.executable, '-m', 'pip', 'check'], capture_output=True, text=True); bad = [l for l in r.stdout.splitlines() if l.strip() and 'nvidia-ml-py' not in l]; assert not bad, r.stdout" && \
+    python -m pip freeze > /opt/python-dependencies.txt
 COPY selkies-web /opt/selkies-web
 COPY browser /opt/browser
 COPY candidate /opt/candidate
 COPY build-inputs.json /opt/build-inputs.json
 COPY client-source /opt/selkies-client-source
-RUN useradd --uid 1000 --create-home radhouse && mkdir /state && chown radhouse /state
+RUN mkdir -p /etc/chromium/policies/managed /etc/opt/chrome/policies/managed
+COPY candidate/runtime/selkies/radhouse-chromium-policy.json /etc/chromium/policies/managed/radhouse.json
+COPY candidate/runtime/selkies/radhouse-chromium-policy.json /etc/opt/chrome/policies/managed/radhouse.json
+RUN chmod 0444 /etc/chromium/policies/managed/radhouse.json /etc/opt/chrome/policies/managed/radhouse.json
+RUN useradd --uid 1000 --create-home radhouse && mkdir -p /state && chown radhouse:radhouse /state && chmod 0700 /state
 USER radhouse
-ENV RADHOUSE_BROWSER_MODE=fixture HOME=/home/radhouse LANG=C.UTF-8
+ENV RADHOUSE_BROWSER_MODE=fixture \
+    RADHOUSE_CHROMIUM_BIN=/opt/browser/chrome-linux64/chrome \
+    RADHOUSE_AGENT_BROWSER_BIN=/opt/browser/agent-browser \
+    RADHOUSE_SELKIES_WEB_ROOT=/opt/selkies-web \
+    RADHOUSE_BROWSER_STATE=/state \
+    HOME=/home/radhouse \
+    LANG=C.UTF-8
 WORKDIR /opt/candidate
 EXPOSE 8080
 ENTRYPOINT ["python", "-P", "runtime/selkies/qualification.py"]

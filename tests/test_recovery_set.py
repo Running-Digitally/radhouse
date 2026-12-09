@@ -168,3 +168,29 @@ def test_seal_refuses_untrusted_sources_without_manifest(tmp_path, source_type):
     proposal["sources"]["hermes"] = "relative" if source_type == "relative" else str(source)
     with pytest.raises(ValueError): recovery.seal(proposal, tmp_path / "sealed")
     assert not (tmp_path / "sealed/manifest.json").exists()
+
+
+def test_browser_profile_role_seals_and_restores_quiesced_checkpoint(tmp_path):
+    import asyncio
+    from tests.test_space_browser_guest import RetainedProfileGuest, call
+    assert "browser_profile" in recovery.ROLES
+
+    async def make_checkpoint():
+        service = RetainedProfileGuest(tmp_path / "guest", "http://192.0.2.1:3128", "s" * 43)
+        await call(service, "start", identity="5" * 32)
+        chrome_profile = service.chrome_profile_dir("default")
+        (chrome_profile / "Default" / "Cookies").write_text("retained-session-cookie")
+        await call(service, "stop", identity="5" * 32)
+        receipt = await call(service, "checkpoint", identity="5" * 32, sequence=2)
+        return service.profile_root("default") / "checkpoints", receipt
+
+    checkpoints_dir, receipt = asyncio.run(make_checkpoint())
+    proposal = plan(tmp_path)
+    proposal["sources"]["browser_profile"] = str(checkpoints_dir)
+    output, restored = tmp_path / "sealed", tmp_path / "restored"
+    manifest = recovery.seal(proposal, output)
+    assert "browser_profile" in manifest["components"]
+    extract(output, restored)
+    restored_manifest = json.loads((restored / "browser_profile" / "manifest.json").read_text())
+    assert restored_manifest["current"]["sha256"] == receipt["sha256"]
+    assert (restored / "browser_profile" / receipt["file"]).is_file()

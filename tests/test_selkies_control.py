@@ -477,3 +477,46 @@ def test_malformed_phone_transfer_preserves_current_human_lease(tmp_path, change
         assert f.boundary.input_token == token and f.boundary.authorized(token)
         assert not f.boundary._blocked
     asyncio.run(scenario())
+
+
+def test_private_mode_handback_scrubs_previous_page_and_runs_tab_scrub(tmp_path):
+    async def scenario():
+        f = fixture(tmp_path)
+        state = await take(f)
+        assert stream.is_private_human_mode(state)
+        assert stream.should_suppress_page_metadata(state)
+        # Simulate stale/private page metadata recorded before handback.
+        f.c.record_page(
+            f.identity,
+            {"url": "https://private.example.test/account", "title": "Private Bank"},
+            {"url": "https://private.example.test/login", "title": "Private Login"},
+        )
+        scrubbed = []
+        async def scrub():
+            scrubbed.append(f.c.state(f.identity).previous_page)
+            f.events.append("scrub-tabs")
+        f.boundary.scrub_handback = scrub
+        await f.boundary.handback(f.desktop, lease_id=state.lease.lease_id, revision=state.revision)
+        after = f.c.state(f.identity)
+        assert after.previous_page is None
+        assert after.current_page is None
+        assert scrubbed == [None]
+        assert f.events.index("scrub-tabs") < f.events.index("fresh-observation")
+        assert not stream.is_private_human_mode(after)
+        assert not stream.should_suppress_page_metadata(after)
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("url", [
+    "chrome://history",
+    "chrome://settings",
+    "file:///etc/passwd",
+    "devtools://devtools/bundled/inspector.html",
+    "view-source:https://example.org/",
+    "javascript:alert(1)",
+    "data:text/html,secret",
+])
+def test_validate_agent_url_blocks_internal_and_file_schemes(url):
+    with pytest.raises(stream.StreamRejected, match="forbidden_browser_url"):
+        stream.validate_agent_url(url)
+    assert stream.validate_agent_url("https://example.org/docs") == "https://example.org/docs"

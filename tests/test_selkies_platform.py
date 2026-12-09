@@ -269,3 +269,48 @@ def test_ensure_cannot_teardown_a_previous_generation_after_rebind(monkeypatch):
         with pytest.raises(ValueError,match='stream_browser_busy'):
             await platform.ensure(bridge,object())
     asyncio.run(scenario())
+
+
+def test_container_browser_v1_configuration_and_fallback_ws_token_parser(tmp_path, monkeypatch):
+    import base64, hashlib, json
+    from aiohttp.test_utils import make_mocked_request
+    adapter_dir = tmp_path / 'runtime' / 'selkies'
+    adapter_dir.mkdir(parents=True)
+    # Build verified file manifest matching platform.py's own directory.
+    selkies_root = Path(platform.__file__).parent
+    repo_root = selkies_root.parents[1]
+    required = ('platform.py', 'space_protocol.py', 'space_client.py', 'space_platform.py',
+                'control.py', 'sandbox.py', 'browser_files.py')
+    files = {}
+    for name in required:
+        rel = str(Path('runtime/selkies') / name)
+        files[rel] = hashlib.sha256((repo_root / rel).read_bytes()).hexdigest()
+    cred = tmp_path / 'browser-cred'
+    cred.write_text('s' * 43)
+    cred.chmod(0o600)
+    manifest = tmp_path / 'platform.json'
+    manifest.write_text(json.dumps({
+        'schema': 'radhouse.selkies-platform.v2',
+        'root': str(repo_root),
+        'files': files,
+        'dependencies': {},
+        'network': {
+            'kind': 'container-browser-v1',
+            'origin': 'http://radhouse-browser:8080',
+            'credential_path': str(cred),
+        },
+    }))
+    bridge = SimpleNamespace(_root_file=lambda p, maximum: Path(p).read_bytes())
+    prev_config, prev_root = platform.configuration, platform._root
+    try:
+        platform.configure(bridge, manifest)
+        assert platform.is_remote_network(platform.configuration['network'])
+        assert platform.configuration['network']['kind'] == 'container-browser-v1'
+    finally:
+        platform.configuration, platform._root = prev_config, prev_root
+    # Pure-Python WebSocket subprotocol token extraction works without selkies installed.
+    token = 'y' * 43
+    encoded = base64.urlsafe_b64encode(token.encode()).decode().rstrip('=')
+    req = make_mocked_request('GET', '/v1/browser-stream/api/websockets',
+                              headers={'Sec-WebSocket-Protocol': f'selkies, selkies.token.{encoded}'})
+    assert platform._handshake_session_token(req) == token
