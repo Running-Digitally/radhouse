@@ -17,12 +17,19 @@ const browser = await chromium.launch({ headless: true,
 const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
 const page = await context.newPage();
 const errors = [];
+const consoleErrors = [];
+const cspViolations = [];
 page.on('pageerror', error => errors.push(error.message));
+page.on('console', msg => { if (msg.type() === 'error') consoleErrors.push(msg.text()); });
 
 try {
   await page.addInitScript(() => {
     // Repeatable shuffle with real, continuous video playback.
     Math.random = () => .25;
+    window.__echoCspViolations = [];
+    document.addEventListener('securitypolicyviolation', event => {
+      window.__echoCspViolations.push(event.effectiveDirective);
+    });
     document.addEventListener('DOMContentLoaded', () => {
       window.echoTransitions = [];
       window.echoEndings = [];
@@ -40,6 +47,7 @@ try {
   await page.goto(`${origin}/#characters`);
   assert.equal(await page.locator('.visual-theme').count(), 3);
   assert.equal(await page.locator('#collection-paper').count(), 0);
+  assert.equal(await page.locator('#characters .eyebrow, #character-gallery .eyebrow, .workspace-number').count(), 0);
   await page.waitForFunction(() => window.echoTransitions?.filter(item => item.phase === 'playing').length >= 4,
     null, { timeout: 30000 });
   const transitions = await page.evaluate(() => window.echoTransitions);
@@ -134,7 +142,10 @@ try {
   await page.locator('#gallery-close').press('Escape');
   await page.locator('#top').scrollIntoViewIfNeeded();
   await page.waitForFunction(() => document.querySelector('[data-echo-avatar]').dataset.echoPhase === 'neutral');
+  cspViolations.push(...(await page.evaluate(() => window.__echoCspViolations)));
   assert.deepEqual(errors, []);
+  assert.deepEqual(consoleErrors, []);
+  assert.deepEqual(cspViolations, []);
 
   const unavailable = await context.newPage();
   await unavailable.route('**/characters/echo-*.webm', route => route.abort());

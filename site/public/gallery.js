@@ -5,7 +5,7 @@
   if (icons) {
     for (const host of document.querySelectorAll('[data-site-icon]')) {
       if (!host.querySelector('.rh-icon')) host.append(icons.create(host.dataset.siteIcon));
-      const target = host.closest('a, button, .workspace-feature-item, .containment-card, .compat-pills li, .governance-pillars li') || host;
+      const target = host.closest('a, button, .workspace-feature-item, .containment-card, .governance-pillars li') || host;
       target.addEventListener('pointerenter', event => {
         if (event.pointerType !== 'touch') icons.hover(host);
       });

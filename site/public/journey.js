@@ -15,10 +15,10 @@
     'Start again'
   ];
   const descriptions = [
-    'Stock Hermes Agent v1.0 connects through a 0600 Unix socket plugin and fail-closed sidecar supervisor across a hard isolation wall to the browser guest.',
-    'Private takeover activates a terracotta fence around the isolated browser guest: frames, DOM snapshots, and downloads are blocked from Hermes while VaultBridge fills credentials with zero secret bytes in model context.',
-    'The isolated browser guest runs on an internal Docker network or SPACE microVM with no default gateway; ADR-0005 public_proxy.py blocks private LAN, loopback, and cloud metadata endpoints.',
-    'Standing responsibilities in radhouse-web declare exact source scope and coverage caveats, respect quiet hours, and wait for human confirmation.'
+    'Stock Hermes Agent v1.0 connects through a standard plugin and fail-closed policy supervisor across a hard isolation boundary to the isolated browser.',
+    'Private takeover activates a shield around the isolated browser: live frames, page structure, and downloads stay hidden from Hermes while your local vault fills passwords with zero secret bytes in model context.',
+    'The isolated browser runs on an internal-only Docker network or microVM with no direct gateway; a public-only egress proxy blocks private LAN, localhost, and cloud metadata endpoints.',
+    'Standing responsibilities in the Radhouse workspace show their exact read scope and coverage caveats, respect quiet hours, and wait for human confirmation.'
   ];
   let selected = 0;
 
