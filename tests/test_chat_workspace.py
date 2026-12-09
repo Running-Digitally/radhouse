@@ -9,7 +9,7 @@ import pytest
 from radhouse.chat.app import create_app
 from radhouse.chat.service import ChatService
 from radhouse.chat.store import ChatStore
-from radhouse.domain.tasks import Rejected
+from radhouse.chat.types import Rejected
 from radhouse.integrations.hermes import HermesGatewayError, HermesInferenceAdmissionRejected, HermesRunsClient
 import httpx
 from tests.test_minimal_chat import SyntheticAuth, SyntheticHermes
@@ -85,7 +85,7 @@ def test_retry_keeps_original_model_and_excerpt_without_new_catalog_or_capture(w
     assert first["provider"] == "fixture-engine" and first["model"] == "fixture-alpha"
     assert first["model_options"] == {"reasoning": {"enabled": True, "effort": "high"}}
     assert first["radhouse_inference"] is True
-    assert "captured output" in first["input"] and "not a live terminal" in first["input"]
+    assert "captured output" in first["instructions"] and "not a live terminal" in first["instructions"]
     assert first["disable_tools"] is True
     inference.current, inference.offline = "fixture-beta", True
     before = len(inference.calls), terminal.calls

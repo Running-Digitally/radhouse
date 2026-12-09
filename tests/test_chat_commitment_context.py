@@ -5,7 +5,7 @@ import pytest
 
 from radhouse.chat.service import ChatService
 from radhouse.chat.store import ChatStore
-from radhouse.domain.tasks import Rejected
+from radhouse.chat.types import Rejected
 from tests.test_minimal_chat import SyntheticHermes
 
 
@@ -22,13 +22,14 @@ def test_capability_context_is_frozen_without_changing_owner_text_or_tools(tmp_p
         context[0] = 'Responsibility paused.'
         service.retry('owner', request_id)
         first, retried = [body for _, body in hermes.requests]
-        assert first['input'] == retried['input']
-        assert 'permission enabled; review failed' in first['input']
+        assert first['input'] == retried['input'] == 'What can you do?'
+        assert first['instructions'] == retried['instructions']
+        assert 'permission enabled; review failed' in first['instructions']
         assert first['disable_tools'] is True
         assert service.store.find('owner', request_id)['text'] == 'What can you do?'
         hermes.status = 'completed'
         service.poll('owner')
         service.send('owner', str(uuid4()), 'And now?')
-        assert 'Responsibility paused.' in hermes.requests[-1][1]['input']
+        assert 'Responsibility paused.' in hermes.requests[-1][1]['instructions']
     finally:
         hermes.client.close()

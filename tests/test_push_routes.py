@@ -12,7 +12,7 @@ from radhouse.auth.local import LocalSession
 from radhouse.chat.push import PushOutbox, PushResult
 from radhouse.chat.push_routes import install_push
 from radhouse.chat.store import ChatStore
-from radhouse.domain.tasks import Rejected
+from radhouse.chat.types import Rejected
 
 
 @pytest.fixture

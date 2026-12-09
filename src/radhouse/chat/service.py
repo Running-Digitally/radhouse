@@ -5,7 +5,7 @@ import json
 from threading import Lock
 import time
 
-from radhouse.domain.tasks import Rejected
+from .types import Rejected
 from radhouse.integrations.hermes import (
     HermesBrowserAdmissionRejected,
     HermesGatewayError,

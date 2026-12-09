@@ -13,7 +13,7 @@ import pytest
 
 from radhouse.chat.admin import AdminService, AssistantSignal, DocumentSignal, EffectiveSettings, create_admin_router
 from radhouse.chat.store import ChatStore
-from radhouse.domain.tasks import Rejected
+from radhouse.chat.types import Rejected
 from radhouse.chat.app import create_app
 from radhouse.chat.service import ChatService
 from tests.test_minimal_chat import SyntheticAuth, SyntheticHermes

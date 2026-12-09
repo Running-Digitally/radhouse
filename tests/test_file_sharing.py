@@ -14,7 +14,7 @@ from radhouse.chat.app import create_app
 from radhouse.chat.document_bridge import DocumentBridge, FileShareCall
 from radhouse.chat.service import ChatService
 from radhouse.chat.store import ChatStore
-from radhouse.domain.tasks import Rejected
+from radhouse.chat.types import Rejected
 from tests.test_document_bridge import Runtime, complete, context, original, token
 from tests.test_minimal_chat import SyntheticAuth
 
@@ -52,7 +52,7 @@ def call(runtime, *, name="report.md", content="# Report\nA real shared result: 
 def test_shared_callback_publishes_real_bytes_history_library_and_future_scope(sharing):
     service, runtime, bridge, _ = sharing
     assert runtime.requests[0]["allowed_tools"] == ["document_search", "document_read", "file_share"]
-    assert "file_share(name, content)" in runtime.requests[0]["input"]
+    assert "file_share(name, content)" in runtime.requests[0]["instructions"]
     before = bridge.grant(token(runtime))["files"]
     result = bridge.share(token(runtime), call(runtime))
     assert result["kind"] == "file"

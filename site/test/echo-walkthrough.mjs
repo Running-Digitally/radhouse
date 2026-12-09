@@ -1,11 +1,18 @@
 import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
+import { pathToFileURL } from 'node:url';
 
-const { chromium } = await import(process.env.RADHOUSE_PLAYWRIGHT_MODULE);
+const moduleUrl = process.env.RADHOUSE_PLAYWRIGHT_MODULE
+  ? (process.env.RADHOUSE_PLAYWRIGHT_MODULE.startsWith('file://')
+      ? process.env.RADHOUSE_PLAYWRIGHT_MODULE
+      : pathToFileURL(process.env.RADHOUSE_PLAYWRIGHT_MODULE).href)
+  : new URL('../../node_modules/@playwright/test/index.mjs', import.meta.url).href;
+const { chromium } = await import(moduleUrl);
 const origin = process.env.RADHOUSE_BROWSER_ORIGIN || 'http://127.0.0.1:8934';
 const output = process.env.RADHOUSE_ECHO_OUTPUT || '/tmp/radhouse-echo-checks';
 await mkdir(output, { recursive: true });
 const browser = await chromium.launch({ headless: true,
+  ...(process.env.RADHOUSE_CHROMIUM_EXECUTABLE_PATH ? { executablePath: process.env.RADHOUSE_CHROMIUM_EXECUTABLE_PATH } : {}),
   ...(process.env.RADHOUSE_BROWSER_CHANNEL ? { channel: process.env.RADHOUSE_BROWSER_CHANNEL } : {}) });
 const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
 const page = await context.newPage();

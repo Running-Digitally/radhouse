@@ -4,7 +4,7 @@ import {createServer} from "node:http";
 import {pathToFileURL} from "node:url";
 import assert from "node:assert/strict";
 import {cover,closeBrowser} from "./browser-coverage.mjs";
-const modulePath=process.env.RADHOUSE_PLAYWRIGHT_MODULE || new URL("../web/node_modules/@playwright/test/index.mjs",import.meta.url).pathname;
+const modulePath=process.env.RADHOUSE_PLAYWRIGHT_MODULE || new URL("../node_modules/@playwright/test/index.mjs",import.meta.url).pathname;
 const {chromium,expect}=await import(pathToFileURL(modulePath));
 const assets=new URL("../src/radhouse/chat/static/",import.meta.url);
 const file={file_id:"00000000-0000-4000-8000-000000000001",name:"<img src=x onerror=alert(1)>.txt",private:true,origin:"browser",source:"user",download_url:"/original"};

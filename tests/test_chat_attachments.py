@@ -24,7 +24,7 @@ from radhouse.chat.documents import extract_document
 from radhouse.chat.service import ChatService
 from radhouse.chat.store import ChatStore
 from radhouse.chat.transcription import Transcriber
-from radhouse.domain.tasks import Rejected
+from radhouse.chat.types import Rejected
 from tests.test_minimal_chat import SyntheticAuth, SyntheticHermes
 
 PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aX1sAAAAASUVORK5CYII=")

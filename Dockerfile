@@ -35,6 +35,9 @@ FROM radhouse-app AS radhouse-browser
 
 USER root
 
+COPY runtime/selkies/radhouse-chromium-policy.json /etc/chromium/policies/managed/radhouse.json
+COPY runtime/selkies/radhouse-chromium-policy.json /etc/opt/chrome/policies/managed/radhouse.json
+
 RUN apt-get update && apt-get install --no-install-recommends -y \
     chromium \
     xvfb \
@@ -46,16 +49,7 @@ RUN apt-get update && apt-get install --no-install-recommends -y \
     libnss3 \
     libasound2 \
     && rm -rf /var/lib/apt/lists/* \
-    && mkdir -p /etc/chromium/policies/managed /etc/opt/chrome/policies/managed /state/browser \
-    && printf '%s\n' '{' \
-        '  "PasswordManagerEnabled": false,' \
-        '  "CredentialsEnableService": false,' \
-        '  "PasswordLeakDetectionEnabled": false,' \
-        '  "AutofillAddressEnabled": false,' \
-        '  "AutofillCreditCardEnabled": false,' \
-        '  "SyncDisabled": true' \
-        '}' > /etc/chromium/policies/managed/radhouse.json \
-    && cp /etc/chromium/policies/managed/radhouse.json /etc/opt/chrome/policies/managed/radhouse.json \
+    && mkdir -p /state/browser \
     && chmod 0444 /etc/chromium/policies/managed/radhouse.json /etc/opt/chrome/policies/managed/radhouse.json \
     && chown -R radhouse:radhouse /state/browser \
     && chmod 0700 /state/browser

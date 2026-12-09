@@ -7,8 +7,8 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from radhouse.domain import research_contract as contract
-from radhouse.domain.tasks import Rejected
+from radhouse.chat import research_contract as contract
+from radhouse.chat.types import Rejected
 from tests.test_commitment_review import pilot, worker, web_pilot  # noqa: F401
 from tests.test_commitment_followup import activate, output
 

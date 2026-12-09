@@ -8,7 +8,7 @@ from cryptography.fernet import Fernet
 
 from radhouse.chat.commitment_review import CommitmentReview
 from radhouse.chat.push import PushBinding, PushOutbox, PushResult
-from radhouse.domain.tasks import Rejected
+from radhouse.chat.types import Rejected
 from tests.test_commitment_review import pilot, message, suggestion, web_pilot, worker  # noqa: F401
 
 DAY = 86400

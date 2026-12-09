@@ -16,7 +16,7 @@ const binding={terminal_id:"d282655b-3e6c-4205-bfca-f5eeea345bbf",generation:"8c
 let opened=false,openCount=0,lastSequence=0,sent=[],turns=[],output="fixture@agent:~$ hello 🌿\r\n",capturing=null,releaseCapture;
 const status=()=>({state:opened?"open":"closed",...(opened?binding:{terminal_id:null,generation:null,attach_epoch:0}),
   next_cursor:Buffer.byteLength(output),last_sequence:lastSequence,last_outcome:lastSequence?"written":"none"});
-const browser=await chromium.launch({headless:true});
+const browser=await chromium.launch({headless:true,...(process.env.RADHOUSE_CHROMIUM_EXECUTABLE_PATH?{executablePath:process.env.RADHOUSE_CHROMIUM_EXECUTABLE_PATH}:{})});
 const context=await browser.newContext({viewport:{width:1280,height:900}}),page=await context.newPage(),errors=[];
 page.on("pageerror",error=>errors.push(error.message));
 await context.route(`${origin}/**`,async route=>{
@@ -74,6 +74,8 @@ try{
   await page.locator(".xterm-helper-textarea").pressSequentially("pwd\r");
   await expect.poll(()=>lastSequence).toBeGreaterThan(0);
   await page.getByRole("link",{name:"Chat",exact:true}).click();assert.equal(openCount,1);
+  const openOptions=async()=>{if(!await page.locator("#message-options").evaluate(e=>e.open))await page.locator("#message-options-toggle").click();};
+  await openOptions();
   await expect(page.locator("#terminal-context-chip .rh-icon[data-icon='terminal-context']")).toBeVisible();
   await expect(page.getByRole("button",{name:"Refresh models",exact:true}).locator("svg")).toHaveAttribute("data-icon","refresh");
   await page.getByLabel("Model",{exact:true}).selectOption("fixture-alpha");
@@ -92,6 +94,7 @@ try{
   const first=structuredClone(sent[0]);assert.equal(first.inference.model,"fixture-alpha");
   assert.equal(first.inference.thinking,"high");assert.match(first.terminal_context.text,/hello 🌿/);
   output+="a later terminal result\r\n";
+  await openOptions();
   await page.getByLabel("Model",{exact:true}).selectOption("fixture-beta");
   await page.getByRole("button",{name:"Retry message",exact:true}).click();
   await expect(page.getByText("Fixture reply",{exact:true})).toBeVisible();assert.deepEqual(sent[1],first);
@@ -104,6 +107,7 @@ try{
   // A delayed capture from a signed-out session must not fence the new login,
   // or clear the new capture's edit/file guard when its stale response arrives.
   await page.getByRole("link",{name:"Chat",exact:true}).click();
+  await openOptions();
   await page.locator("#use-terminal-context").check();
   await page.locator("#message").fill("Old session capture");
   let releaseOld;
@@ -115,6 +119,7 @@ try{
   await page.getByRole("link",{name:"Terminal",exact:true}).click();
   await expect(page.locator(".xterm")).toBeVisible();
   await page.getByRole("link",{name:"Chat",exact:true}).click();
+  await openOptions();
   await page.locator("#use-terminal-context").check();
   await page.locator("#message").fill("New session capture");
   let releaseNew;

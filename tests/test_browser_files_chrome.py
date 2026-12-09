@@ -26,10 +26,10 @@ async def eventually(probe):
 
 
 def test_real_chooser_original_upload_download_and_private_outbox(tmp_path):
-    executable = os.environ.get("RADHOUSE_TEST_CHROME")
+    executable = os.environ.get("RADHOUSE_TEST_CHROME") or os.environ.get("RADHOUSE_CHROMIUM_EXECUTABLE_PATH")
     if not executable:
         root = Path(__file__).parents[1]
-        module = os.environ.get("RADHOUSE_PLAYWRIGHT_MODULE", str(root / "web/node_modules/@playwright/test/index.mjs"))
+        module = os.environ.get("RADHOUSE_PLAYWRIGHT_MODULE", str(root / "node_modules/@playwright/test/index.mjs"))
         result = subprocess.run(["node", "--input-type=module", "-e",
             "import{pathToFileURL}from'node:url';const{chromium}=await import(pathToFileURL(process.argv[1]));console.log(chromium.executablePath());", module],
             capture_output=True, text=True, check=True, timeout=15)

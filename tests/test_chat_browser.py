@@ -11,7 +11,7 @@ from radhouse.chat.browser import (
     HermesBrowserClient,
 )
 from radhouse.chat.store import ChatStore
-from radhouse.domain.tasks import Rejected
+from radhouse.chat.types import Rejected
 from radhouse.integrations.hermes import HermesGatewayError
 
 

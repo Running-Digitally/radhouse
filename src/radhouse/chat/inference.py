@@ -2,7 +2,7 @@
 from copy import deepcopy
 from datetime import datetime
 
-from radhouse.domain.tasks import Rejected
+from .types import Rejected
 
 SCHEMA = "radhouse.inference.v1"
 REASONS = {None, "transport_unsupported", "not_offered", "catalog_unavailable"}

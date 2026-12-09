@@ -15,7 +15,7 @@ from radhouse.auth.local import LocalSession
 from radhouse.chat.app import create_app
 from radhouse.chat.service import ChatService
 from radhouse.chat.store import ChatStore
-from radhouse.domain.tasks import Rejected
+from radhouse.chat.types import Rejected
 from radhouse.integrations.hermes import HermesRunsClient
 
 

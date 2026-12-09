@@ -7,7 +7,7 @@ import pytest
 
 from radhouse.chat.app import create_app
 from radhouse.chat.service import ChatService
-from radhouse.domain.tasks import Rejected
+from radhouse.chat.types import Rejected
 from tests.test_browser_session_web import app, dispatch_client, HEADERS  # noqa: F401
 
 

@@ -12,7 +12,7 @@ from radhouse.chat.agent_profile import AgentProfileBody, DEFAULT_PROFILE, portr
 from radhouse.chat.app import create_app
 from radhouse.chat.service import ChatService
 from radhouse.chat.store import ChatStore
-from radhouse.domain.tasks import Rejected
+from radhouse.chat.types import Rejected
 from tests.test_minimal_chat import SyntheticAuth, SyntheticHermes
 
 

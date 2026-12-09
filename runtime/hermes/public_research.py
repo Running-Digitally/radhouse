@@ -46,10 +46,7 @@ def contract_path() -> Path:
     adjacent = Path(__file__).with_name("research_contract.py")
     if adjacent.is_file():
         return adjacent
-    chat_contract = Path(__file__).parents[2] / "src/radhouse/chat/research_contract.py"
-    if chat_contract.is_file():
-        return chat_contract
-    return Path(__file__).parents[2] / "src/radhouse/domain/research_contract.py"
+    return Path(__file__).parents[2] / "src/radhouse/chat/research_contract.py"
 
 
 def load_contract():

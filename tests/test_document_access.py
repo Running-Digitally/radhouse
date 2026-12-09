@@ -17,7 +17,7 @@ from pypdf.generic import DictionaryObject, NameObject, DecodedStreamObject
 from radhouse.chat.attachments import Attachment, classify, MAX_TEXT
 from radhouse.chat.document_access import DocumentAccess, MAX_RESULT_BYTES
 from radhouse.chat import document_parser
-from radhouse.domain.tasks import Rejected
+from radhouse.chat.types import Rejected
 
 CURSOR_KEY = b"test-server-scoped-secret-not-upload-content"  # Supplied by the future persisted grant.
 

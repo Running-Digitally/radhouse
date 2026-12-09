@@ -9,7 +9,7 @@ import httpx
 import pytest
 
 from radhouse.chat.about_you import AboutYouService, create_router
-from radhouse.domain.tasks import Rejected
+from radhouse.chat.types import Rejected
 from radhouse.integrations.hermes import HermesGatewayError, HermesRunsClient
 
 

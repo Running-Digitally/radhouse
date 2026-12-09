@@ -13,7 +13,7 @@ from radhouse.chat.app import create_app
 from radhouse.chat.document_bridge import DocumentBridge, DocumentCall
 from radhouse.chat.service import ChatService
 from radhouse.chat.store import ChatStore
-from radhouse.domain.tasks import Rejected
+from radhouse.chat.types import Rejected
 from radhouse.integrations.hermes import HermesRunsClient
 from tests.test_minimal_chat import SyntheticAuth
 

@@ -18,9 +18,11 @@ services:
       RADHOUSE_CHAT_CONFIG: /state/chat.json
       RADHOUSE_WEB_HOST: 0.0.0.0
       RADHOUSE_WEB_PORT: "8090"
+      RADHOUSE_ALLOW_INTERNAL_HTTP: "1"
     volumes:
       - ./state:/state
     networks:
+      - radhouse-edge
       - radhouse-internal
     depends_on:
       radhouse-sidecar:
@@ -91,13 +93,13 @@ services:
       RADHOUSE_SIDECAR_TOKEN: ${RADHOUSE_SIDECAR_BEARER:-replace-before-start}
       RADHOUSE_SIDECAR_PLUGIN_SOCKET: /run/radhouse-sidecar/plugin.sock
       RADHOUSE_SIDECAR_STATE_DIR: /state/sidecar
-      RADHOUSE_WEB_CALLBACK_ORIGIN: http://radhouse-web:8090
-      RADHOUSE_BROWSER_NETWORK_KIND: container-browser-v1
-      RADHOUSE_BROWSER_ENDPOINT: http://radhouse-browser:8080
-      RADHOUSE_BROWSER_SERVICE_TOKEN_FILE: /run/radhouse-secrets/browser_service_token
+      RADHOUSE_HERMES_ENDPOINT: http://hermes-v1:8642
+      RADHOUSE_HERMES_TOKEN: ${RADHOUSE_HERMES_BEARER:-replace-before-start}
+      HERMES_HOME: /home/radhouse/.hermes
     volumes:
       - radhouse_sidecar_state:/state/sidecar
       - radhouse_plugin_sock:/run/radhouse-sidecar
+      - hermes_home:/home/radhouse/.hermes:ro
       - ./state/secrets/browser_service_token:/run/radhouse-secrets/browser_service_token:ro
     networks:
       - radhouse-internal
@@ -105,6 +107,18 @@ services:
     depends_on:
       radhouse-browser:
         condition: service_started
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8643/health', timeout=3)",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
     security_opt:
       - no-new-privileges:true
 
@@ -120,6 +134,8 @@ services:
     environment:
       RADHOUSE_BROWSER_MODE: container-browser-v1
       RADHOUSE_BROWSER_STATE: /state/browser
+      RADHOUSE_PUBLIC_PROXY: http://radhouse-browser-egress:18082
+      RADHOUSE_BROWSER_CREDENTIAL_FILE: /run/radhouse-secrets/browser_service_token
       RADHOUSE_CHROMIUM_BIN: /usr/bin/chromium
       HTTP_PROXY: http://radhouse-browser-egress:18082
       HTTPS_PROXY: http://radhouse-browser-egress:18082
@@ -161,6 +177,8 @@ services:
       - no-new-privileges:true
 
 networks:
+  radhouse-edge:
+    driver: bridge
   radhouse-internal:
     internal: true
   radhouse-browser-net:

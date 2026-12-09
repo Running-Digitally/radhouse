@@ -7,7 +7,7 @@ import pytest
 
 from radhouse.chat.app import create_app
 from radhouse.chat.document_bridge import FileContentCall
-from radhouse.domain.tasks import Rejected
+from radhouse.chat.types import Rejected
 from tests.test_browser_session_web import app, HEADERS, CONTROL
 from tests.test_browser_files import original
 from tests.test_document_bridge import stack, context, token

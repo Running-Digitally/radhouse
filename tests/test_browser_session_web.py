@@ -15,7 +15,7 @@ from radhouse.chat.app import create_app
 from radhouse.chat.browser import BrowserSessionService, HermesBrowserClient
 from radhouse.chat.service import ChatService
 from radhouse.chat.store import ChatStore
-from radhouse.domain.tasks import Rejected
+from radhouse.chat.types import Rejected
 from radhouse.integrations.hermes import HermesBrowserAdmissionRejected, HermesGatewayError, HermesRunsClient
 from tests.test_chat_browser import JPEG
 from tests.test_minimal_chat import SyntheticAuth
@@ -444,12 +444,14 @@ def test_chat_browser_tools_follow_authoritative_control_status(app, mode):
         assert len(calls) == 1
         _, body = calls[0]
         blocked = mode in {"human", "paused"}
-        assert ("Open browser to return" in body["input"]) is blocked
+        instructions = body.get("instructions") or ""
+        assert ("Open browser to return" in instructions) is blocked
         assert ("browser_navigate" in body.get("allowed_tools", [])) is not blocked
         assert ("browser_login_list" in body.get("allowed_tools", [])) is not blocked
         assert ("browser_context" in body) is (mode == "agent")
         assert ("browser_owner" in body) is not blocked
         assert "Example sign-in" not in body["input"]
+        assert "Example sign-in" not in instructions
         assert all(call[1] == "status" for call in native.calls)
     finally:
         runtime.close()

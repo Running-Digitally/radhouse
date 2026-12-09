@@ -11,7 +11,7 @@ import pytest
 
 from radhouse.chat.owner_terminal import HermesTerminalClient, OwnerTerminalService, create_router
 from radhouse.auth.local import LocalSession
-from radhouse.domain.tasks import Rejected
+from radhouse.chat.types import Rejected
 
 TAB, TERMINAL, GENERATION = (str(uuid4()) for _ in range(3))
 SESSION = LocalSession("cookie-never-forwarded", "csrf", "owner", "owner",

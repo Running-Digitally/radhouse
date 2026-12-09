@@ -22,7 +22,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from radhouse.domain.tasks import InputFile, Rejected
+from radhouse.chat.types import InputFile, Rejected
 
 
 MAX_INPUT_BYTES = 262_144

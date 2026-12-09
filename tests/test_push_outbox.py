@@ -8,7 +8,7 @@ import pytest
 
 from radhouse.chat.push import PushBinding, PushOutbox, PushResult, notification
 from radhouse.chat.store import ChatStore
-from radhouse.domain.tasks import Rejected
+from radhouse.chat.types import Rejected
 
 
 @pytest.fixture

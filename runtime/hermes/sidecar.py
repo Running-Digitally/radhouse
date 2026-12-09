@@ -99,6 +99,7 @@ class SidecarConfig:
     enforce_admission: bool = True
     admission_ttl_seconds: int = 3600
     sidecar_config_path: Path | None = None
+    state_dir: Path | None = None
 
     @classmethod
     def from_env(cls) -> "SidecarConfig":
@@ -119,6 +120,8 @@ class SidecarConfig:
         admission_ttl = max(60, min(86400, int(raw_ttl)))
         raw_cfg = (os.environ.get("RADHOUSE_SIDECAR_CONFIG") or "").strip()
         cfg_path = Path(raw_cfg) if raw_cfg else None
+        raw_state = (os.environ.get("RADHOUSE_SIDECAR_STATE_DIR") or "").strip()
+        state_dir = Path(raw_state) if raw_state else None
         return cls(
             host=host,
             port=port,
@@ -130,6 +133,7 @@ class SidecarConfig:
             enforce_admission=enforce_admission,
             admission_ttl_seconds=admission_ttl,
             sidecar_config_path=cfg_path,
+            state_dir=state_dir,
         )
 
 
@@ -898,6 +902,12 @@ class SidecarServer:
     async def start(self) -> None:
         if self.config.sidecar_config_path is not None:
             _configure_bridge_from_file(self.config.sidecar_config_path)
+        elif self.config.state_dir is not None:
+            state_dir = self.config.state_dir
+            state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+            bridge = _bridge_module()
+            if bridge._controller is None:
+                bridge.configure_control(str(state_dir / "browser-control.sqlite3"), profile_home=str(state_dir))
 
         http_app = create_http_app(self.adapter)
         self._http_runner = web.AppRunner(http_app, access_log=None)
@@ -981,6 +991,7 @@ def main(argv: list[str] | None = None) -> int:
         enforce_admission=base.enforce_admission,
         admission_ttl_seconds=base.admission_ttl_seconds,
         sidecar_config_path=base.sidecar_config_path,
+        state_dir=base.state_dir,
     )
     if not config.token:
         print("RADHOUSE_SIDECAR_TOKEN is required", file=sys.stderr)

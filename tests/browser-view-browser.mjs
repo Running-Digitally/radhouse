@@ -5,7 +5,7 @@ import {readFile, mkdir} from "node:fs/promises";
 import {createServer} from "node:http";
 import {createHash} from "node:crypto";
 import {pathToFileURL} from "node:url";
-const modulePath = process.env.RADHOUSE_PLAYWRIGHT_MODULE || new URL("../web/node_modules/@playwright/test/index.mjs", import.meta.url).pathname;
+const modulePath = process.env.RADHOUSE_PLAYWRIGHT_MODULE || new URL("../node_modules/@playwright/test/index.mjs", import.meta.url).pathname;
 const {chromium, expect: baseExpect} = await import(pathToFileURL(modulePath).href);
 const expect = baseExpect.configure({timeout: 10000});
 const script = await readFile(new URL("../src/radhouse/chat/static/browser-view.js", import.meta.url));

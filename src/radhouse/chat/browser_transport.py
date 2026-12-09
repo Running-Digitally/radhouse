@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 
 from fastapi import Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import Response
-from radhouse.domain.tasks import Rejected
+from .types import Rejected
 
 PREFIX = '/chat/browser/stream/'
 MAX_ASSET = 16 * 1024 * 1024

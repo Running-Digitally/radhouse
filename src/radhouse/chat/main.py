@@ -32,11 +32,25 @@ def app_factory():
         secure_cookie=config.get("secure_cookie", config["origin"].startswith("https://")),
     )
     auth.health()  # Exact existing 0600 SQLite auth store and schema version; no migration.
-    hermes = HermesRunsClient(config["hermes_endpoint"], config["hermes_bearer"])
-    status_client = HermesRunsClient(config["hermes_endpoint"], config["hermes_bearer"],
-        connect_timeout=1, read_timeout=2, request_deadline=3)
-    sidecar_endpoint = config.get("sidecar_endpoint") or config["hermes_endpoint"]
-    sidecar_bearer = config.get("sidecar_bearer") or config["hermes_bearer"]
+    configured_sidecar_endpoint = config.get("sidecar_endpoint")
+    configured_sidecar_bearer = config.get("sidecar_bearer")
+    hermes = HermesRunsClient(
+        config["hermes_endpoint"],
+        config["hermes_bearer"],
+        sidecar_endpoint=configured_sidecar_endpoint,
+        sidecar_bearer=configured_sidecar_bearer,
+    )
+    status_client = HermesRunsClient(
+        config["hermes_endpoint"],
+        config["hermes_bearer"],
+        sidecar_endpoint=configured_sidecar_endpoint,
+        sidecar_bearer=configured_sidecar_bearer,
+        connect_timeout=1,
+        read_timeout=2,
+        request_deadline=3,
+    )
+    sidecar_endpoint = configured_sidecar_endpoint or config["hermes_endpoint"]
+    sidecar_bearer = configured_sidecar_bearer or config["hermes_bearer"]
     terminal_client = HermesTerminalClient(sidecar_endpoint, sidecar_bearer)
     transcriber = Transcriber(config["transcription_endpoint"], bearer=config.get("transcription_bearer")) if "transcription_endpoint" in config else None
     store = ChatStore(Path(config["transcript_path"]))

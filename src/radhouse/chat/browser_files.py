@@ -8,7 +8,7 @@ from contextlib import suppress
 from threading import Lock
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
-from radhouse.domain.tasks import Rejected
+from .types import Rejected
 from .attachments import classify, validate_name
 
 CHUNK = 32768

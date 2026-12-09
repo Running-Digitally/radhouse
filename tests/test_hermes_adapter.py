@@ -6,7 +6,7 @@ import json
 import httpx
 import pytest
 
-from radhouse.domain.tasks import InputFile
+from radhouse.chat.types import InputFile
 from radhouse.integrations.hermes import (
     HermesBrowserAdmissionRejected,
     HermesCapabilities,

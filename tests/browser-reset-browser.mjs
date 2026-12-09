@@ -1,14 +1,11 @@
 // Real DOM confirmation modal & explicit reset flow for DW-3 retained profiles.
 import assert from "node:assert/strict";
-import {existsSync} from "node:fs";
 import {readFile} from "node:fs/promises";
 import {pathToFileURL} from "node:url";
 
-const rootModule = new URL("../node_modules/@playwright/test/index.mjs", import.meta.url).pathname;
-const webModule = new URL("../web/node_modules/@playwright/test/index.mjs", import.meta.url).pathname;
 const moduleUrl = process.env.RADHOUSE_PLAYWRIGHT_MODULE
   ? pathToFileURL(process.env.RADHOUSE_PLAYWRIGHT_MODULE).href
-  : pathToFileURL(existsSync(rootModule) ? rootModule : webModule).href;
+  : new URL("../node_modules/@playwright/test/index.mjs", import.meta.url).href;
 const {chromium, expect} = await import(moduleUrl);
 const browser = await chromium.launch({
   headless: true,

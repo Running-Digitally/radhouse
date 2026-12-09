@@ -95,3 +95,39 @@ def test_manifest_has_no_external_or_personal_references() -> None:
     raw = MANIFEST_PATH.read_text(encoding="utf-8").lower()
     for forbidden in ("http://", "https://", "data:", "sati.sh", "satishsurath", "runningdigitally"):
         assert forbidden not in raw
+
+
+def test_app_serves_pwa_manifest_index_links_and_brand_icons(tmp_path) -> None:
+    from fastapi.testclient import TestClient
+
+    from radhouse.chat.app import create_app
+    from radhouse.chat.service import ChatService
+    from radhouse.chat.store import ChatStore
+    from tests.test_minimal_chat import SyntheticAuth, SyntheticHermes
+
+    hermes = SyntheticHermes()
+    store = ChatStore(tmp_path / "chat.sqlite3")
+    service = ChatService(store, hermes.client, owner_id="alice", clock=lambda: 1000)
+    try:
+        with TestClient(create_app(SyntheticAuth(), service), base_url="http://127.0.0.1") as client:
+            index = client.get("/")
+            assert index.status_code == 200
+            assert '<link rel="manifest" href="/manifest.webmanifest">' in index.text
+            assert '<meta name="theme-color" content="#315d4b">' in index.text
+            assert '<link rel="icon" href="/workspace-assets/favicon.svg" type="image/svg+xml">' in index.text
+
+            manifest_resp = client.get("/manifest.webmanifest")
+            assert manifest_resp.status_code == 200
+            assert manifest_resp.headers["content-type"].startswith("application/manifest+json")
+            assert manifest_resp.json() == _load_manifest()
+
+            for icon in ("favicon.svg", "radhouse-mark.svg"):
+                resp = client.get(f"/workspace-assets/{icon}")
+                assert resp.status_code == 200
+                assert resp.headers["content-type"].startswith("image/svg+xml")
+                assert resp.content == (BRAND_DIR / icon).read_bytes()
+
+            missing = client.get("/workspace-assets/radhouse-logo.svg")
+            assert missing.status_code == 404
+    finally:
+        hermes.client.close()

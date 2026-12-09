@@ -12,7 +12,7 @@ import pytest
 
 from radhouse.chat.browser_files import BrowserFiles
 from radhouse.chat.store import ChatStore
-from radhouse.domain.tasks import Rejected
+from radhouse.chat.types import Rejected
 
 spec = importlib.util.spec_from_file_location("guest_browser_files_test", Path(__file__).parents[1] / "runtime/selkies/browser_files.py")
 guest = importlib.util.module_from_spec(spec)

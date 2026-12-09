@@ -2,6 +2,7 @@
 from pathlib import Path
 from contextlib import asynccontextmanager
 import asyncio
+import json
 import logging
 import sqlite3
 import re
@@ -86,6 +87,28 @@ class BrowserPreferencesBody(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     revision: Annotated[int, Field(ge=0)]
     search_engine: Literal["google", "duckduckgo"]
+
+
+def _encode_sse_events(events):
+    try:
+        for item in events:
+            if isinstance(item, (str, bytes)):
+                yield item
+                continue
+            if isinstance(item, dict):
+                event_name = str(item.get("event") or "message")
+                if any(ch in event_name for ch in "\r\n"):
+                    event_name = "message"
+                lines = []
+                seq = item.get("seq")
+                if seq is not None and not isinstance(seq, bool) and isinstance(seq, int):
+                    lines.append(f"id: {seq}")
+                lines.append(f"event: {event_name}")
+                lines.append("data: " + json.dumps(item, ensure_ascii=False, separators=(",", ":")))
+                yield "\n".join(lines) + "\n\n"
+    except Rejected as exc:
+        payload = json.dumps({"event": "run.error", "error": exc.code}, ensure_ascii=False, separators=(",", ":"))
+        yield f"event: run.error\ndata: {payload}\n\n"
 
 
 def _recheck_browser_binding(auth, service, browser, request, before, tab):
@@ -272,10 +295,25 @@ def create_app(auth, service, *, admin=None, documents=None, browser=None, about
     @app.get("/chat/messages/{request_id}/events")
     def message_events(request_id: str, request: Request):
         principal = owner(request)
-        if not hasattr(service, "stream_events"):
+        stream_fn = getattr(service, "stream_reply", None)
+        custom_events = getattr(service, "stream_events", None)
+        if stream_fn is None and custom_events is None:
             raise Rejected("streaming_unavailable", 503)
+        raw_last_id = request.headers.get("last-event-id")
+        last_event_id = None
+        if raw_last_id is not None and raw_last_id.strip():
+            trimmed = raw_last_id.strip()
+            if not re.fullmatch(r"[0-9]{1,18}", trimmed):
+                raise Rejected("invalid_request", 422)
+            last_event_id = int(trimmed)
+        if custom_events is not None:
+            events = custom_events(principal, request_id)
+        else:
+            if service.store.find(principal, request_id) is None:
+                raise Rejected("message_not_found", 404)
+            events = stream_fn(principal, request_id, last_event_id=last_event_id)
         return StreamingResponse(
-            service.stream_events(principal, request_id),
+            _encode_sse_events(events),
             media_type="text/event-stream",
             headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
         )
@@ -433,8 +471,14 @@ def _install_assets(app):
     def library_javascript():
         return FileResponse(STATIC / "library.js", media_type=JAVASCRIPT_MEDIA_TYPE)
 
+    @app.get("/manifest.webmanifest")
+    def webmanifest():
+        return FileResponse(STATIC / "manifest.webmanifest", media_type="application/manifest+json")
+
     @app.get("/workspace-assets/{name}")
     def workspace_asset(name: str):
+        if name in {"favicon.svg", "radhouse-mark.svg"}:
+            return FileResponse(STATIC / "brand" / name, media_type="image/svg+xml")
         if name not in {"about-you.js", "about-you.css", "owner-terminal.js", "owner-terminal.css",
                         "inference-controls.js", "inference-controls.css", "agent-profile.js", "agent-profile.css", "agent-portrait.js", "browser-stream.js", "browser-files.js", "conversation-workspace.css", "chat-experience.js", "chat-experience.css", "responsibilities.js", "responsibilities.css"}:
             raise Rejected("asset_not_found", 404)

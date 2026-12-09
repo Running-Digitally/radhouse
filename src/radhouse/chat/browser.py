@@ -9,7 +9,7 @@ import re
 import time
 from urllib.parse import urlsplit, urlunsplit
 
-from radhouse.domain.tasks import Rejected
+from .types import Rejected
 from radhouse.integrations.hermes import HermesGatewayError, HermesRunsClient
 
 

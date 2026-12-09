@@ -2,7 +2,7 @@
 from copy import deepcopy
 import pytest
 from radhouse.chat.inference import InferenceService, normalize_catalog, validate_selection
-from radhouse.domain.tasks import Rejected
+from radhouse.chat.types import Rejected
 
 def catalog():
     return {"schema": "radhouse.inference.v1", "state": "available", "checked_at": "2026-10-08T20:00:00+00:00",

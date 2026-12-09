@@ -5,7 +5,7 @@ from datetime import datetime
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
-from radhouse.domain.tasks import Rejected
+from .types import Rejected
 from radhouse.integrations.hermes import HermesGatewayError
 
 SCHEMA = "radhouse.saved-memory.v1"

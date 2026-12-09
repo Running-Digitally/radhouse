@@ -9,7 +9,7 @@ import pytest
 
 from radhouse.chat.commitment_review import CommitmentReview, validate_suggestions
 from radhouse.chat.store import ChatStore
-from radhouse.domain.tasks import Rejected
+from radhouse.chat.types import Rejected
 
 
 @pytest.fixture
@@ -334,38 +334,34 @@ def test_push_never_replays_pre_consent_items_and_caps_daily_attention(pilot, tm
     assert items[0]["id"] not in {row[0] for row in saved}
 
 
-def test_native_review_has_no_memory_context_tools_or_fallback(worker, monkeypatch):
-    import sys
-    from types import ModuleType
-    received = {}
-    closed = []
-    agent = SimpleNamespace(tools=[], valid_tool_names=set(), _memory_store=None, _memory_manager=None,
-        run_conversation=lambda _: {"final_response":'{"suggestions":[]}'}, close=lambda:closed.append(True))
-    def create(**kwargs):
-        received.update(kwargs)
-        return agent
-    native = ModuleType("run_agent")
-    native.__file__ = "/synthetic/run_agent.py"
-    native.AIAgent = create
-    gateway = ModuleType("gateway.run")
-    gateway._resolve_runtime_agent_kwargs_for_provider = lambda *_: {"provider":"synthetic", "api_mode":"chat_completions",
-        "request_overrides":{"messages":["unscoped context"]}}
-    monkeypatch.setitem(sys.modules,"run_agent",native)
-    monkeypatch.setitem(sys.modules,"gateway.run",gateway)
-    env_loader = ModuleType("hermes_cli.env_loader")
-    env_loader.load_hermes_dotenv = lambda: None
-    monkeypatch.setitem(sys.modules,"hermes_cli.env_loader",env_loader)
-    monkeypatch.setattr(worker,"_guard_installed_runtime",lambda _:None)
-    assert worker.native_review("bounded evidence",{"provider":"synthetic","model":"synthetic", "hermes_root":"/synthetic"}) == '{"suggestions":[]}'
-    assert received["enabled_toolsets"] == []
-    assert received["skip_memory"] is True
-    assert received["skip_context_files"] is True
-    assert received["load_soul_identity"] is False
-    assert received["skip_background_review"] is True
-    assert received["fallback_model"] is None
-    assert received["request_overrides"] == {"response_format": {"type": "json_object"}, "temperature": 0}
-    assert agent._allowed_tool_names == frozenset()
-    assert closed == [True]
+def test_native_review_has_no_memory_context_tools_or_fallback(worker):
+    captured = {}
+
+    def handler(request):
+        captured["path"] = request.url.path
+        captured["body"] = json.loads(request.content.decode("utf-8"))
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": '{"suggestions":[]}'}}]},
+        )
+
+    transport = httpx.MockTransport(handler)
+    output = worker.native_review(
+        "bounded evidence",
+        {
+            "inference_endpoint": "http://127.0.0.1:8642",
+            "model": "synthetic",
+            "api_mode": "chat_completions",
+        },
+        transport=transport,
+    )
+    assert output == '{"suggestions":[]}'
+    assert captured["path"] == "/v1/chat/completions"
+    assert captured["body"]["tools"] == []
+    assert captured["body"]["response_format"] == {"type": "json_object"}
+    assert captured["body"]["temperature"] == 0
+    assert captured["body"]["messages"] == [{"role": "user", "content": "bounded evidence"}]
+    assert "fallback_model" not in captured["body"]
 
 
 def test_actual_quiet_hours_keep_pending_items_for_morning(pilot):

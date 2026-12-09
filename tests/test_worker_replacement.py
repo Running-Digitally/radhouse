@@ -12,7 +12,7 @@ from radhouse.chat.app import create_app
 from radhouse.chat.service import ChatService
 from radhouse.chat.store import ChatStore
 from radhouse.chat.worker_control import DispatchGate
-from radhouse.domain.tasks import Rejected
+from radhouse.chat.types import Rejected
 from tests.test_minimal_chat import chat, SyntheticAuth
 
 
