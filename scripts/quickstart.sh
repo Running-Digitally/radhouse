@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Radhouse <5-Minute Self-Hosted Quickstart
-# Generates private 0600 secrets, bootstraps SQLite auth.sqlite3 + chat.json via init-owner,
+# Generates private 0600 .env atomically, initializes UID-1000 Docker named volumes
+# (radhouse_secrets + radhouse_web_state) without passing secrets via CLI argv,
 # validates docker-compose.yml, and prints your local URL & TOTP enrollment details.
 set -euo pipefail
 umask 077
@@ -22,7 +23,7 @@ while [[ $# -gt 0 ]]; do
 Usage: ./scripts/quickstart.sh [--force] [--up] [--no-totp]
 
 Options:
-  --force    Regenerate .env and overwrite existing state/chat.json
+  --force    Regenerate .env and overwrite existing owner config in radhouse_web_state
   --up       Run `docker compose up -d --build` after bootstrap
   --no-totp  Disable TOTP requirement for local development only
 EOF
@@ -61,17 +62,17 @@ gen_fernet_key() {
   fi
 }
 
-mkdir -p "${ROOT_DIR}/state/secrets"
-chmod 0700 "${ROOT_DIR}/state" "${ROOT_DIR}/state/secrets"
-
-BROWSER_TOKEN_FILE="${ROOT_DIR}/state/secrets/browser_service_token"
-if [[ ! -f "${BROWSER_TOKEN_FILE}" || "${FORCE}" -eq 1 ]]; then
-  gen_token > "${BROWSER_TOKEN_FILE}"
-  chmod 0600 "${BROWSER_TOKEN_FILE}"
-fi
+ENV_TMP=""
+cleanup() {
+  if [[ -n "${ENV_TMP}" && -f "${ENV_TMP}" ]]; then
+    rm -f "${ENV_TMP}"
+  fi
+}
+trap cleanup EXIT
 
 ENV_FILE="${ROOT_DIR}/.env"
 if [[ -f "${ENV_FILE}" && "${FORCE}" -eq 0 ]]; then
+  chmod 0600 "${ENV_FILE}"
   echo "Using existing ${ENV_FILE} (pass --force to regenerate)."
 else
   WEB_BIND="${RADHOUSE_WEB_BIND:-127.0.0.1}"
@@ -84,8 +85,11 @@ else
   ENC_KEY="${RADHOUSE_AUTH_ENCRYPTION_KEY:-$(gen_fernet_key)}"
   HERMES_BEARER="${RADHOUSE_HERMES_BEARER:-$(gen_token)}"
   SIDECAR_BEARER="${RADHOUSE_SIDECAR_BEARER:-$(gen_token)}"
+  BROWSER_TOKEN="${RADHOUSE_BROWSER_SERVICE_TOKEN:-$(gen_token)}"
 
-  cat > "${ENV_FILE}" <<EOF
+  ENV_TMP="$(mktemp "${ROOT_DIR}/.env.tmp.XXXXXX")"
+  chmod 0600 "${ENV_TMP}"
+  cat > "${ENV_TMP}" <<EOF
 RADHOUSE_WEB_BIND=${WEB_BIND}
 RADHOUSE_WEB_PORT=${WEB_PORT}
 RADHOUSE_ORIGIN=${ORIGIN}
@@ -100,13 +104,16 @@ ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
 RADHOUSE_AUTH_ENCRYPTION_KEY=${ENC_KEY}
 RADHOUSE_HERMES_BEARER=${HERMES_BEARER}
 RADHOUSE_SIDECAR_BEARER=${SIDECAR_BEARER}
+RADHOUSE_BROWSER_SERVICE_TOKEN=${BROWSER_TOKEN}
 RADHOUSE_BROWSER_SUBNET=${BROWSER_SUBNET}
 EOF
+  mv -f "${ENV_TMP}" "${ENV_FILE}"
+  ENV_TMP=""
   chmod 0600 "${ENV_FILE}"
   echo "Created private 0600 ${ENV_FILE}"
 fi
 
-# Load .env cleanly for init-owner
+# Load .env cleanly into the process environment (never passed on CLI argv)
 set -a
 # shellcheck disable=SC1090
 source "${ENV_FILE}"
@@ -124,22 +131,7 @@ if [[ -z "${RADHOUSE_OWNER_PASSWORD:-}" && -t 0 ]]; then
   export RADHOUSE_OWNER_PASSWORD
 fi
 
-EXTRA_FLAGS=()
-if [[ -n "${RADHOUSE_ADDITIONAL_ORIGINS:-}" ]]; then
-  IFS=',' read -r -a EXTRA_ORIGINS <<< "${RADHOUSE_ADDITIONAL_ORIGINS}"
-  for extra in "${EXTRA_ORIGINS[@]}"; do
-    if [[ -n "${extra}" ]]; then
-      EXTRA_FLAGS+=(--additional-origin "${extra}")
-    fi
-  done
-fi
-if [[ "${FORCE}" -eq 1 ]]; then
-  EXTRA_FLAGS+=(--force)
-fi
-if [[ "${NO_TOTP}" -eq 1 ]]; then
-  EXTRA_FLAGS+=(--no-totp)
-fi
-
+# Non-secret CLI flags only; all secrets flow through environment variables / private volumes.
 INIT_ARGS=(
   init-owner
   --state-dir /state
@@ -147,46 +139,49 @@ INIT_ARGS=(
   --principal-id "${RADHOUSE_OWNER_ID:-${RADHOUSE_OWNER_USERNAME:-owner}}"
   --origin "${RADHOUSE_ORIGIN:-http://127.0.0.1:8090}"
   --hermes-endpoint "http://hermes-v1:8642"
-  --hermes-bearer "${RADHOUSE_HERMES_BEARER}"
   --sidecar-endpoint "http://radhouse-sidecar:8643"
-  --sidecar-bearer "${RADHOUSE_SIDECAR_BEARER}"
-  --encryption-key "${RADHOUSE_AUTH_ENCRYPTION_KEY}"
-  "${EXTRA_FLAGS[@]+"${EXTRA_FLAGS[@]}"}"
 )
+if [[ -n "${RADHOUSE_ADDITIONAL_ORIGINS:-}" ]]; then
+  IFS=',' read -r -a EXTRA_ORIGINS <<< "${RADHOUSE_ADDITIONAL_ORIGINS}"
+  for extra in "${EXTRA_ORIGINS[@]}"; do
+    if [[ -n "${extra}" ]]; then
+      INIT_ARGS+=(--additional-origin "${extra}")
+    fi
+  done
+fi
+if [[ "${FORCE}" -eq 1 ]]; then
+  INIT_ARGS+=(--force)
+fi
+if [[ "${NO_TOTP}" -eq 1 ]]; then
+  INIT_ARGS+=(--no-totp)
+fi
 
-if [[ ! -f "${ROOT_DIR}/state/chat.json" || "${FORCE}" -eq 1 ]]; then
-  if [[ -x "${ROOT_DIR}/.venv/bin/python" ]]; then
-    PYTHONPATH="${ROOT_DIR}/src" "${ROOT_DIR}/.venv/bin/python" -m radhouse.chat \
-      init-owner \
-      --state-dir "${ROOT_DIR}/state" \
-      --username "${RADHOUSE_OWNER_USERNAME:-owner}" \
-      --principal-id "${RADHOUSE_OWNER_ID:-${RADHOUSE_OWNER_USERNAME:-owner}}" \
-      --origin "${RADHOUSE_ORIGIN:-http://127.0.0.1:8090}" \
-      --hermes-endpoint "http://hermes-v1:8642" \
-      --hermes-bearer "${RADHOUSE_HERMES_BEARER}" \
-      --sidecar-endpoint "http://radhouse-sidecar:8643" \
-      --sidecar-bearer "${RADHOUSE_SIDECAR_BEARER}" \
-      --encryption-key "${RADHOUSE_AUTH_ENCRYPTION_KEY}" \
-      "${EXTRA_FLAGS[@]+"${EXTRA_FLAGS[@]}"}"
-    # Normalize DB paths in state/chat.json to the container mount (/state/...)
-    "${ROOT_DIR}/.venv/bin/python" -c '
-import json, pathlib
-p = pathlib.Path("state/chat.json")
-cfg = json.loads(p.read_text())
-cfg["auth_db_path"] = "/state/auth.sqlite3"
-cfg["transcript_path"] = "/state/chat.sqlite3"
-p.write_text(json.dumps(cfg, indent=2, sort_keys=True) + "\n")
-p.chmod(0o600)
-'
-  else
-    echo "Building radhouse-web image for owner bootstrap..."
-    docker compose build radhouse-web
-    docker compose run --rm --no-deps \
-      -e RADHOUSE_OWNER_PASSWORD="${RADHOUSE_OWNER_PASSWORD:-}" \
-      radhouse-web python -m radhouse.chat "${INIT_ARGS[@]}"
+echo "Building radhouse-web image for UID-1000 volume bootstrap..."
+docker compose build radhouse-web
+
+echo "Initializing UID-1000 browser service token volume..."
+docker compose run --rm --no-deps radhouse-init
+
+HAS_CONFIG=0
+if docker compose run --rm --no-deps --entrypoint python radhouse-web \
+    -c 'import pathlib, sys; sys.exit(0 if pathlib.Path("/state/chat.json").exists() else 1)'; then
+  HAS_CONFIG=1
+fi
+
+if [[ "${HAS_CONFIG}" -eq 0 || "${FORCE}" -eq 1 ]]; then
+  # Pass secret env var names WITHOUT values so no secret ever enters process argv.
+  ENV_PASS=(-e RADHOUSE_AUTH_ENCRYPTION_KEY -e RADHOUSE_HERMES_BEARER -e RADHOUSE_SIDECAR_BEARER)
+  if [[ -n "${RADHOUSE_OWNER_PASSWORD:-}" ]]; then
+    ENV_PASS+=(-e RADHOUSE_OWNER_PASSWORD)
   fi
+  if [[ -n "${RADHOUSE_OWNER_TOTP_SECRET:-}" ]]; then
+    ENV_PASS+=(-e RADHOUSE_OWNER_TOTP_SECRET)
+  fi
+  docker compose run --rm --no-deps \
+    "${ENV_PASS[@]}" \
+    radhouse-web python -m radhouse.chat "${INIT_ARGS[@]}"
 else
-  echo "Owner config already exists at ${ROOT_DIR}/state/chat.json (pass --force to rotate)."
+  echo "Owner config already exists in radhouse_web_state (/state/chat.json); pass --force to rotate."
 fi
 
 echo "Validating Docker Compose configuration..."

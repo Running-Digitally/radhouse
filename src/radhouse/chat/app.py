@@ -89,9 +89,12 @@ class BrowserPreferencesBody(BaseModel):
     search_engine: Literal["google", "duckduckgo"]
 
 
-def _encode_sse_events(events):
+def _encode_sse_events(events, *, recheck=None):
+    iterator = iter(events)
     try:
-        for item in events:
+        for item in iterator:
+            if recheck is not None:
+                recheck()
             if isinstance(item, (str, bytes)):
                 yield item
                 continue
@@ -109,6 +112,10 @@ def _encode_sse_events(events):
     except Rejected as exc:
         payload = json.dumps({"event": "run.error", "error": exc.code}, ensure_ascii=False, separators=(",", ":"))
         yield f"event: run.error\ndata: {payload}\n\n"
+    finally:
+        close = getattr(iterator, "close", None)
+        if callable(close):
+            close()
 
 
 def _recheck_browser_binding(auth, service, browser, request, before, tab):
@@ -312,8 +319,13 @@ def create_app(auth, service, *, admin=None, documents=None, browser=None, about
             if service.store.find(principal, request_id) is None:
                 raise Rejected("message_not_found", 404)
             events = stream_fn(principal, request_id, last_event_id=last_event_id)
+
+        def recheck_owner():
+            if owner(request) != principal:
+                raise Rejected("authentication_required", 401)
+
         return StreamingResponse(
-            _encode_sse_events(events),
+            _encode_sse_events(events, recheck=recheck_owner),
             media_type="text/event-stream",
             headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
         )
@@ -479,6 +491,8 @@ def _install_assets(app):
     def workspace_asset(name: str):
         if name in {"favicon.svg", "radhouse-mark.svg"}:
             return FileResponse(STATIC / "brand" / name, media_type="image/svg+xml")
+        if name in {"apple-touch-icon.png", "icon-192.png", "icon-512.png"}:
+            return FileResponse(STATIC / "brand" / name, media_type="image/png")
         if name not in {"about-you.js", "about-you.css", "owner-terminal.js", "owner-terminal.css",
                         "inference-controls.js", "inference-controls.css", "agent-profile.js", "agent-profile.css", "agent-portrait.js", "browser-stream.js", "browser-files.js", "conversation-workspace.css", "chat-experience.js", "chat-experience.css", "responsibilities.js", "responsibilities.css"}:
             raise Rejected("asset_not_found", 404)

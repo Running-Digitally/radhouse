@@ -1,6 +1,6 @@
 # Stock, unpatched NousResearch/hermes-agent v1.0.0 container (0 lines of core patches).
 # Radhouse extends Hermes exclusively through the standard Manifest v2 plugin + sidecar socket.
-ARG PYTHON_IMAGE=python:3.12-slim
+ARG PYTHON_IMAGE=python:3.14-slim
 ARG HERMES_REPO=https://github.com/NousResearch/hermes-agent.git
 ARG HERMES_REF=v1.0.0
 
@@ -14,6 +14,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
     HOME=/home/radhouse \
     HERMES_HOME=/home/radhouse/.hermes \
+    API_SERVER_ENABLED=true \
+    API_SERVER_HOST=0.0.0.0 \
+    API_SERVER_PORT=8642 \
     LANG=C.UTF-8
 
 RUN apt-get update && apt-get install --no-install-recommends -y \
@@ -34,26 +37,64 @@ RUN git clone --depth 1 --branch "${HERMES_REF}" "${HERMES_REPO}" /opt/hermes-ag
     && chmod 0700 /home/radhouse/.hermes /run/radhouse-sidecar
 
 # Write minimal stock Hermes v1.0.0 entrypoint script that enforces Radhouse's
-# safe baseline config (built-in browser toolset disabled; no silent fallback providers).
+# safe baseline config:
+# - built-in browser toolset disabled (Radhouse's isolated browser plugin replaces it)
+# - no silent fallback providers
+# - plugins.enabled includes "radhouse"
+# - plugins.entries.radhouse.allow_tool_override: true (required by Hermes v1.0.0)
 RUN printf '%s\n' \
     '#!/usr/bin/env python3' \
-    'import os, pathlib, sys, yaml' \
+    'import os, pathlib, secrets, sys, yaml' \
+    'os.umask(0o077)' \
     'home = pathlib.Path(os.environ.get("HERMES_HOME", "/home/radhouse/.hermes"))' \
-    'home.mkdir(parents=True, exist_ok=True)' \
+    'home.mkdir(mode=0o700, parents=True, exist_ok=True)' \
     'cfg_path = home / "config.yaml"' \
-    'cfg = yaml.safe_load(cfg_path.read_text()) if cfg_path.is_file() else {}' \
+    'cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8")) if cfg_path.is_file() else {}' \
     'if not isinstance(cfg, dict):' \
     '    cfg = {}' \
-    'agent = cfg.setdefault("agent", {})' \
+    'agent = cfg.get("agent")' \
+    'if not isinstance(agent, dict):' \
+    '    agent = {}' \
+    '    cfg["agent"] = agent' \
     'disabled = list(agent.get("disabled_toolsets") or [])' \
     'if "browser" not in disabled:' \
     '    disabled.append("browser")' \
     'agent["disabled_toolsets"] = disabled' \
     'cfg["fallback_providers"] = []' \
+    'plugins = cfg.get("plugins")' \
+    'if not isinstance(plugins, dict):' \
+    '    plugins = {}' \
+    '    cfg["plugins"] = plugins' \
+    'enabled = list(plugins.get("enabled") or [])' \
+    'if "radhouse" not in enabled:' \
+    '    enabled.append("radhouse")' \
+    'plugins["enabled"] = enabled' \
+    'entries = plugins.get("entries")' \
+    'if not isinstance(entries, dict):' \
+    '    entries = {}' \
+    '    plugins["entries"] = entries' \
+    'radhouse_plugin = entries.get("radhouse")' \
+    'if not isinstance(radhouse_plugin, dict):' \
+    '    radhouse_plugin = {}' \
+    '    entries["radhouse"] = radhouse_plugin' \
+    'radhouse_plugin["enabled"] = True' \
+    'radhouse_plugin["allow_tool_override"] = True' \
     'if os.environ.get("HERMES_MODEL"):' \
-    '    cfg.setdefault("model", {})["default"] = os.environ["HERMES_MODEL"]' \
-    'cfg_path.write_text(yaml.safe_dump(cfg, sort_keys=True))' \
-    'os.chmod(cfg_path, 0o600)' \
+    '    model_cfg = cfg.get("model")' \
+    '    if not isinstance(model_cfg, dict):' \
+    '        model_cfg = {}' \
+    '        cfg["model"] = model_cfg' \
+    '    model_cfg["default"] = os.environ["HERMES_MODEL"]' \
+    'tmp = cfg_path.with_name(f".{cfg_path.name}.{secrets.token_hex(8)}.tmp")' \
+    'fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)' \
+    'try:' \
+    '    with os.fdopen(fd, "w", encoding="utf-8") as handle:' \
+    '        handle.write(yaml.safe_dump(cfg, sort_keys=True))' \
+    '        handle.flush()' \
+    '        os.fsync(handle.fileno())' \
+    '    os.replace(tmp, cfg_path)' \
+    'finally:' \
+    '    tmp.unlink(missing_ok=True)' \
     'os.execvp(sys.argv[1], sys.argv[1:])' \
     > /usr/local/bin/radhouse-hermes-entrypoint \
     && chmod 0755 /usr/local/bin/radhouse-hermes-entrypoint
@@ -62,4 +103,4 @@ USER radhouse
 
 EXPOSE 8642
 ENTRYPOINT ["/usr/local/bin/radhouse-hermes-entrypoint"]
-CMD ["hermes", "gateway", "run", "--api-server"]
+CMD ["hermes", "gateway", "run"]

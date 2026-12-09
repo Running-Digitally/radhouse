@@ -1,21 +1,25 @@
 """Private 0600 SQLite local accounts with password, TOTP and revocable sessions."""
 from __future__ import annotations
 
+import base64
+import binascii
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
+import ipaddress
 import os
 from pathlib import Path
 import re
 import secrets
 import sqlite3
 import stat
-from typing import Callable
+import threading
+from typing import Any, Callable
 from urllib.parse import urlsplit
 
-from argon2 import PasswordHasher
+from argon2 import PasswordHasher, extract_parameters
 from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatchError
 from cryptography.fernet import Fernet, InvalidToken
 import pyotp
@@ -27,6 +31,8 @@ from radhouse.chat.types import AuthContext, Rejected
 _USERNAME = re.compile(r"^[a-z0-9][a-z0-9._-]{2,63}$")
 _IDENTIFIER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 _UNSAFE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+_LAST_SEEN_DEBOUNCE_SECONDS = 60.0
+_UMASK_LOCK = threading.Lock()
 SCHEMA_VERSION = 1
 
 _SCHEMA_SQL = """
@@ -75,17 +81,37 @@ class LocalAuthError(ValueError):
     """A bounded local-authentication configuration or operation failure."""
 
 
-def _validate_origin(value: str, *, allow_loopback_http: bool, error: str) -> str:
-    if not isinstance(value, str) or any(ord(c) <= 32 or ord(c) >= 127 for c in value):
-        raise LocalAuthError(error)
+def _parse_and_normalize_origin(
+    value: str,
+    *,
+    allow_http: bool,
+    loopback_only_http: bool,
+) -> str | None:
+    if not isinstance(value, str) or not value or any(ord(c) <= 32 or ord(c) >= 127 for c in value):
+        return None
+    if "?" in value or "#" in value:
+        return None
     try:
         parsed = urlsplit(value)
-        scheme_ok = parsed.scheme == "https" or (
-            allow_loopback_http and parsed.scheme == "http" and parsed.hostname in {"127.0.0.1", "localhost"}
-        )
+        scheme = parsed.scheme.lower()
+        hostname = parsed.hostname.lower() if parsed.hostname else None
+        if not hostname:
+            return None
+        if "[" in parsed.netloc or "]" in parsed.netloc:
+            # Bracketed host must be a valid IPv6 literal.
+            addr = ipaddress.ip_address(hostname)
+            if addr.version != 6:
+                return None
+        if scheme == "https":
+            scheme_ok = True
+        elif allow_http and scheme == "http":
+            scheme_ok = (not loopback_only_http) or hostname in {"127.0.0.1", "localhost", "::1"}
+        else:
+            scheme_ok = False
         valid = (
             scheme_ok
-            and bool(parsed.hostname)
+            and parsed.username is None
+            and parsed.password is None
             and re.fullmatch(r"[A-Za-z0-9.\-:\[\]]+", parsed.netloc) is not None
             and not parsed.netloc.endswith(":")
             and parsed.path in {"", "/"}
@@ -94,10 +120,23 @@ def _validate_origin(value: str, *, allow_loopback_http: bool, error: str) -> st
             and (parsed.port is None or 1 <= parsed.port <= 65535)
         )
     except ValueError:
-        valid = False
-    if not valid or "?" in value or "#" in value:
+        return None
+    if not valid:
+        return None
+    host = f"[{hostname}]" if ":" in hostname else hostname
+    netloc = f"{host}:{parsed.port}" if parsed.port is not None else host
+    return f"{scheme}://{netloc}"
+
+
+def _validate_origin(value: str, *, allow_loopback_http: bool, error: str) -> str:
+    normalized = _parse_and_normalize_origin(
+        value,
+        allow_http=allow_loopback_http,
+        loopback_only_http=True,
+    )
+    if normalized is None:
         raise LocalAuthError(error)
-    return value.rstrip("/")
+    return normalized
 
 
 def _additional_origin(value: str) -> str:
@@ -150,6 +189,16 @@ def _from_ts(value: float) -> datetime:
     return datetime.fromtimestamp(float(value), tz=timezone.utc)
 
 
+@contextmanager
+def _private_umask():
+    with _UMASK_LOCK:
+        previous = os.umask(0o077)
+        try:
+            yield
+        finally:
+            os.umask(previous)
+
+
 def _check_private_file(path: Path) -> None:
     try:
         info = path.lstat()
@@ -157,6 +206,25 @@ def _check_private_file(path: Path) -> None:
         raise LocalAuthError("auth_store_missing") from None
     if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
         raise LocalAuthError("auth_store_requires_private_regular_file")
+
+
+def _enforce_private_sidecars(path: Path) -> None:
+    """Verify WAL/SHM sidecars are private regular files owned by the current UID (0600)."""
+    for suffix in ("-wal", "-shm"):
+        sidecar = Path(str(path) + suffix)
+        try:
+            info = sidecar.lstat()
+        except FileNotFoundError:
+            continue
+        except OSError:
+            raise LocalAuthError("auth_store_unavailable") from None
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+            raise LocalAuthError("auth_store_requires_private_regular_file")
+        if info.st_mode & 0o077:
+            try:
+                os.chmod(sidecar, 0o600)
+            except OSError:
+                raise LocalAuthError("auth_store_requires_private_regular_file") from None
 
 
 def _ensure_private_file(path: Path) -> None:
@@ -170,6 +238,16 @@ def _ensure_private_file(path: Path) -> None:
         os.close(fd)
 
 
+def _configure_connection(connection: sqlite3.Connection, path: Path) -> None:
+    connection.execute("PRAGMA foreign_keys = ON")
+    connection.execute("PRAGMA busy_timeout = 5000")
+    mode_row = connection.execute("PRAGMA journal_mode").fetchone()
+    if mode_row is None or str(mode_row[0]).lower() != "wal":
+        connection.execute("PRAGMA journal_mode = WAL")
+    connection.execute("PRAGMA synchronous = NORMAL")
+    _enforce_private_sidecars(path)
+
+
 def _verify_schema(connection: sqlite3.Connection) -> None:
     row = connection.execute("PRAGMA user_version").fetchone()
     if row is None or row[0] != SCHEMA_VERSION:
@@ -179,18 +257,25 @@ def _verify_schema(connection: sqlite3.Connection) -> None:
 @contextmanager
 def _open_db(path: Path, *, write: bool = False):
     _check_private_file(path)
-    connection = sqlite3.connect(str(path), timeout=5, isolation_level=None)
-    connection.row_factory = sqlite3.Row
+    _enforce_private_sidecars(path)
+    with _private_umask():
+        connection = sqlite3.connect(str(path), timeout=5, isolation_level=None)
+        connection.row_factory = sqlite3.Row
+        try:
+            _configure_connection(connection, path)
+        except BaseException:
+            connection.close()
+            raise
     try:
-        connection.execute("PRAGMA foreign_keys = ON")
-        connection.execute("PRAGMA busy_timeout = 5000")
         _verify_schema(connection)
         if write:
             connection.execute("BEGIN IMMEDIATE")
         try:
             yield connection
             if write and connection.in_transaction:
-                connection.execute("COMMIT")
+                with _private_umask():
+                    connection.execute("COMMIT")
+                    _enforce_private_sidecars(path)
         except BaseException:
             if write and connection.in_transaction:
                 connection.execute("ROLLBACK")
@@ -200,28 +285,304 @@ def _open_db(path: Path, *, write: bool = False):
 
 
 def initialize_auth_db(db_path: str | Path) -> Path:
-    """Create a mode-0600 SQLite auth database and initialize schema version 1."""
+    """Create a mode-0600 WAL SQLite auth database and initialize schema version 1."""
     path = Path(db_path).absolute()
-    _ensure_private_file(path)
-    connection = sqlite3.connect(str(path), timeout=5, isolation_level=None)
-    connection.row_factory = sqlite3.Row
-    try:
-        connection.execute("PRAGMA foreign_keys = ON")
-        connection.execute("PRAGMA busy_timeout = 5000")
-        version = connection.execute("PRAGMA user_version").fetchone()[0]
-        if version == 0:
-            if connection.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchone():
+    with _private_umask():
+        _ensure_private_file(path)
+        _enforce_private_sidecars(path)
+        connection = sqlite3.connect(str(path), timeout=5, isolation_level=None)
+        connection.row_factory = sqlite3.Row
+        try:
+            _configure_connection(connection, path)
+            version = connection.execute("PRAGMA user_version").fetchone()[0]
+            if version == 0:
+                if connection.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchone():
+                    raise LocalAuthError("auth_schema_mismatch")
+                connection.executescript(_SCHEMA_SQL)
+            elif version != SCHEMA_VERSION:
                 raise LocalAuthError("auth_schema_mismatch")
-            connection.executescript(_SCHEMA_SQL)
-        elif version != SCHEMA_VERSION:
-            raise LocalAuthError("auth_schema_mismatch")
+            _enforce_private_sidecars(path)
+        except LocalAuthError:
+            raise
+        except sqlite3.Error:
+            raise LocalAuthError("auth_store_unavailable") from None
+        finally:
+            connection.close()
+    return path
+
+
+def _looks_like_fernet_token(raw: bytes) -> bool:
+    try:
+        raw.decode("ascii")
+        decoded = base64.urlsafe_b64decode(raw)
+    except (UnicodeDecodeError, ValueError, binascii.Error):
+        return False
+    # Fernet wire format: 1-byte version (0x80) + 8-byte timestamp + 16-byte IV + >=16-byte ciphertext + 32-byte HMAC.
+    return len(decoded) >= 73 and decoded[0] == 0x80
+
+
+def _decode_totp_ciphertext(value: Any) -> bytes:
+    """Decode legacy PostgreSQL BYTEA hex, base64, or raw UTF-8 Fernet ciphertext into bytes."""
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        raw = bytes(value)
+        if _looks_like_fernet_token(raw):
+            return raw
+        raise LocalAuthError("invalid_totp_ciphertext")
+    if not isinstance(value, str):
+        raise LocalAuthError("invalid_totp_ciphertext")
+    text = value.strip()
+    if not text:
+        raise LocalAuthError("invalid_totp_ciphertext")
+
+    candidates: list[bytes] = []
+    # 1. PostgreSQL BYTEA hex escape (\x... or \\x...)
+    if text.startswith("\\x") or text.startswith("\\\\x"):
+        hex_body = text[2:] if text.startswith("\\x") else text[3:]
+        try:
+            candidates.append(bytes.fromhex(hex_body))
+        except ValueError:
+            raise LocalAuthError("invalid_totp_ciphertext") from None
+    else:
+        # 2. Direct ASCII/UTF-8 Fernet token (e.g. "gAAAAA...")
+        try:
+            ascii_bytes = text.encode("ascii")
+        except UnicodeEncodeError:
+            raise LocalAuthError("invalid_totp_ciphertext") from None
+        if _looks_like_fernet_token(ascii_bytes):
+            return ascii_bytes
+        # 3. Unprefixed hex string (e.g. encode(col, 'hex'))
+        if len(text) % 2 == 0 and re.fullmatch(r"[0-9a-fA-F]+", text):
+            try:
+                candidates.append(bytes.fromhex(text))
+            except ValueError:
+                pass
+        # 4. Base64-encoded BYTEA (e.g. encode(col, 'base64'), possibly with line breaks)
+        compact = "".join(text.split())
+        try:
+            candidates.append(base64.b64decode(compact, validate=True))
+        except (ValueError, binascii.Error):
+            pass
+
+    for candidate in candidates:
+        if _looks_like_fernet_token(candidate):
+            return candidate
+    raise LocalAuthError("invalid_totp_ciphertext")
+
+
+def _extract_legacy_owner_fields(payload: Any) -> dict[str, Any]:
+    """Normalize either a flat joined Postgres export or a structured tables export."""
+    if not isinstance(payload, dict):
+        raise LocalAuthError("invalid_owner_export")
+
+    merged: dict[str, Any] = {}
+    nested_keys = ("actors", "actor", "local_credentials", "local_credential", "channel_bindings", "channel_binding")
+    if any(key in payload for key in nested_keys):
+        for single_key, list_key in (
+            ("actor", "actors"),
+            ("channel_binding", "channel_bindings"),
+            ("local_credential", "local_credentials"),
+        ):
+            section = payload.get(single_key)
+            if section is None and list_key in payload:
+                items = payload[list_key]
+                if isinstance(items, list):
+                    if len(items) != 1 or not isinstance(items[0], dict):
+                        raise LocalAuthError("invalid_owner_export")
+                    section = items[0]
+                elif isinstance(items, dict):
+                    section = items
+                else:
+                    raise LocalAuthError("invalid_owner_export")
+            if section is not None:
+                if not isinstance(section, dict):
+                    raise LocalAuthError("invalid_owner_export")
+                merged.update(section)
+        for key, value in payload.items():
+            if key not in nested_keys:
+                merged[key] = value
+    else:
+        merged = dict(payload)
+    return merged
+
+
+def _parse_bool_field(value: Any, *, default: bool, error: str) -> bool:
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    raise LocalAuthError(error)
+
+
+def import_owner_login(
+    db_path: str | Path,
+    payload: dict[str, Any],
+    *,
+    encryption_key: str | None = None,
+    skip_key_check: bool = False,
+    replace: bool = False,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Import one legacy PostgreSQL owner account into auth.sqlite3 without re-enrollment."""
+    record = _extract_legacy_owner_fields(payload)
+    username = _username(record.get("username"))
+
+    raw_principal = record.get("principal_id")
+    if raw_principal is None:
+        raw_principal = record.get("actor_id")
+    if raw_principal is None:
+        raw_principal = username
+    if not isinstance(raw_principal, str) or not _IDENTIFIER.fullmatch(raw_principal):
+        raise LocalAuthError("invalid_identifier")
+    principal_id = raw_principal
+
+    role = record.get("role", "admin")
+    if not isinstance(role, str) or role not in {"admin", "operator", "viewer"}:
+        raise LocalAuthError("invalid_role")
+
+    display_name = record.get("display_name")
+    if display_name is not None and not isinstance(display_name, str):
+        raise LocalAuthError("invalid_display_name")
+
+    raw_active = record.get("active") if "active" in record else record.get("enabled")
+    active = _parse_bool_field(raw_active, default=True, error="invalid_account_state")
+
+    password_hash = record.get("password_hash")
+    if (
+        not isinstance(password_hash, str)
+        or not password_hash.startswith("$argon2id$")
+        or len(password_hash) > 1024
+    ):
+        raise LocalAuthError("invalid_password_hash")
+    try:
+        extract_parameters(password_hash)
+    except (InvalidHashError, ValueError):
+        raise LocalAuthError("invalid_password_hash") from None
+
+    raw_totp_enabled = (
+        record.get("totp_required")
+        if "totp_required" in record
+        else record.get("totp_enabled")
+    )
+    totp_required = _parse_bool_field(
+        raw_totp_enabled,
+        default=True,
+        error="invalid_totp_configuration",
+    )
+
+    raw_ciphertext = record.get("totp_secret_ciphertext")
+    ciphertext_bytes: bytes | None = None
+    if raw_ciphertext is not None:
+        ciphertext_bytes = _decode_totp_ciphertext(raw_ciphertext)
+    elif totp_required:
+        raise LocalAuthError("invalid_totp_ciphertext")
+
+    if ciphertext_bytes is not None and not skip_key_check:
+        if not encryption_key:
+            raise LocalAuthError("encryption_key_required")
+        fernet = _fernet(encryption_key)
+        try:
+            decrypted = fernet.decrypt(ciphertext_bytes).decode("ascii")
+        except (InvalidToken, UnicodeDecodeError, ValueError):
+            raise LocalAuthError("totp_ciphertext_key_mismatch") from None
+        if not re.fullmatch(r"[A-Z2-7]{16,128}", decrypted):
+            raise LocalAuthError("invalid_totp_secret")
+
+    last_totp_counter = record.get("last_totp_counter")
+    if last_totp_counter is not None:
+        if isinstance(last_totp_counter, bool) or not isinstance(last_totp_counter, int) or last_totp_counter < 0:
+            raise LocalAuthError("invalid_totp_counter")
+
+    project_id = record.get("project_id") or "personal"
+    if not isinstance(project_id, str) or not _IDENTIFIER.fullmatch(project_id):
+        raise LocalAuthError("invalid_identifier")
+
+    conversation_id = record.get("conversation_id") or f"{project_id}:{principal_id}:radhouse"
+    if not isinstance(conversation_id, str) or not _IDENTIFIER.fullmatch(conversation_id):
+        raise LocalAuthError("invalid_identifier")
+
+    raw_revision = record.get("binding_revision") if "binding_revision" in record else record.get("revision", 1)
+    if isinstance(raw_revision, bool) or not isinstance(raw_revision, int) or raw_revision < 1:
+        raise LocalAuthError("invalid_binding_revision")
+    binding_revision = raw_revision
+
+    current = _utc_ts(now or datetime.now(timezone.utc))
+    path = initialize_auth_db(db_path)
+    try:
+        with _open_db(path, write=True) as connection:
+            existing_rows = connection.execute(
+                "SELECT principal_id, username, conversation_id FROM accounts"
+            ).fetchall()
+            if existing_rows and not replace:
+                raise LocalAuthError("owner_account_already_exists")
+            if existing_rows and replace:
+                # Single-owner import with --replace removes any conflicting/previous owner rows cleanly.
+                conflicting_ids = [
+                    row["principal_id"]
+                    for row in existing_rows
+                    if row["principal_id"] != principal_id
+                    and (
+                        row["username"] == username
+                        or row["conversation_id"] == conversation_id
+                        or len(existing_rows) == 1
+                    )
+                ]
+                for old_id in conflicting_ids:
+                    connection.execute("DELETE FROM sessions WHERE principal_id = ?", (old_id,))
+                    connection.execute("DELETE FROM accounts WHERE principal_id = ?", (old_id,))
+
+            connection.execute(
+                "INSERT INTO accounts("
+                "principal_id,username,role,active,password_hash,totp_secret_ciphertext,"
+                "totp_required,last_totp_counter,conversation_id,project_id,binding_revision,updated_at"
+                ") VALUES (?,?,?,?,?,?,?,?,?,?,?,?) "
+                "ON CONFLICT (principal_id) DO UPDATE SET "
+                "username=excluded.username,role=excluded.role,active=excluded.active,"
+                "password_hash=excluded.password_hash,"
+                "totp_secret_ciphertext=excluded.totp_secret_ciphertext,"
+                "totp_required=excluded.totp_required,"
+                "last_totp_counter=excluded.last_totp_counter,"
+                "conversation_id=excluded.conversation_id,"
+                "project_id=excluded.project_id,"
+                "binding_revision=excluded.binding_revision,"
+                "updated_at=excluded.updated_at",
+                (
+                    principal_id,
+                    username,
+                    role,
+                    1 if active else 0,
+                    password_hash,
+                    ciphertext_bytes,
+                    1 if totp_required else 0,
+                    last_totp_counter,
+                    conversation_id,
+                    project_id,
+                    binding_revision,
+                    current,
+                ),
+            )
+            connection.execute(
+                "UPDATE sessions SET revoked_at = ? WHERE principal_id = ? AND revoked_at IS NULL",
+                (current, principal_id),
+            )
     except LocalAuthError:
         raise
     except sqlite3.Error:
-        raise LocalAuthError("auth_store_unavailable") from None
-    finally:
-        connection.close()
-    return path
+        raise LocalAuthError("owner_import_failed") from None
+
+    return {
+        "status": "imported",
+        "principal_id": principal_id,
+        "username": username,
+        "role": role,
+        "active": active,
+        "totp_required": totp_required,
+        "last_totp_counter": last_totp_counter,
+        "project_id": project_id,
+        "conversation_id": conversation_id,
+        "binding_revision": binding_revision,
+        "key_verified": bool(ciphertext_bytes is not None and not skip_key_check),
+        "auth_db_path": str(path),
+    }
 
 
 def provision_local_user(
@@ -331,6 +692,10 @@ class LocalAuthService:
         if not isinstance(additional_origins, (list, tuple)):
             raise LocalAuthError("invalid_additional_origins")
         self._additional_origins = frozenset(map(_additional_origin, additional_origins))
+        if type(secure_cookie) is not bool:
+            raise LocalAuthError("invalid_secure_cookie")
+        if (self._expected_origin.startswith("https://") or self._additional_origins) and not secure_cookie:
+            raise LocalAuthError("secure_cookie_required")
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", cookie_name):
             raise LocalAuthError("invalid_cookie_name")
         self._path = Path(db_path).absolute()
@@ -357,8 +722,13 @@ class LocalAuthService:
         return request.client.host if request.client is not None else "unknown"
 
     def verify_origin(self, request: Request) -> None:
-        origin = request.headers.get("origin", "").rstrip("/")
-        if origin != self._expected_origin and origin not in self._additional_origins:
+        raw_origin = request.headers.get("origin", "")
+        origin = _parse_and_normalize_origin(raw_origin, allow_http=True, loopback_only_http=False)
+        expected = (
+            _parse_and_normalize_origin(self._expected_origin, allow_http=True, loopback_only_http=False)
+            or self._expected_origin.rstrip("/")
+        )
+        if origin is None or (origin != expected and origin not in self._additional_origins):
             raise Rejected("request_origin_denied", 403)
 
     def _connection(self, *, write: bool = False):
@@ -464,7 +834,13 @@ class LocalAuthService:
             ciphertext = credential["totp_secret_ciphertext"]
             if ciphertext is None:
                 return None
-            secret = self._fernet.decrypt(bytes(ciphertext))
+            if isinstance(ciphertext, str):
+                raw_ciphertext = ciphertext.encode("ascii")
+            elif isinstance(ciphertext, (bytes, bytearray, memoryview)):
+                raw_ciphertext = bytes(ciphertext)
+            else:
+                return None
+            secret = self._fernet.decrypt(raw_ciphertext)
             totp = pyotp.TOTP(secret.decode("ascii"))
             current = int(now.timestamp()) // totp.interval
             last = credential["last_totp_counter"]
@@ -475,27 +851,68 @@ class LocalAuthService:
                 and hmac.compare_digest(totp.at(candidate * totp.interval), totp_code)
             ]
             return max(matches) if matches else None
-        except (InvalidToken, ValueError):
+        except (InvalidToken, TypeError, ValueError):
             return None
 
-    def _verify_credentials(
+    def _prepare_password_verification(
         self,
-        connection: sqlite3.Connection,
         username: str,
         password: str,
         totp_code: str,
         source: str,
-        now: datetime,
-    ):
+        now_ts: float,
+    ) -> tuple[str, str, str, str, bool, str | None]:
+        """Run read-only lookup and CPU-bound Argon2id work outside any SQLite write lock."""
         try:
             normalized = _username(username)
         except LocalAuthError:
             normalized = "invalid"
         if not isinstance(password, str) or len(password) > 1024 or not isinstance(totp_code, str):
             raise Rejected("invalid_credentials", 401)
-        now_ts = _utc_ts(now)
         username_hash = self._keyed_digest(normalized)
         source_hash = self._keyed_digest(source)
+        with self._connection(write=False) as connection:
+            throttle = connection.execute(
+                "SELECT locked_until FROM login_throttles WHERE username_hash = ? AND source_hash = ?",
+                (username_hash, source_hash),
+            ).fetchone()
+            if throttle and throttle["locked_until"] is not None and throttle["locked_until"] > now_ts:
+                raise Rejected("invalid_credentials", 401)
+            credential = connection.execute(
+                "SELECT active, password_hash FROM accounts WHERE username = ?",
+                (normalized,),
+            ).fetchone()
+            encoded = credential["password_hash"] if credential else self._dummy_hash
+            is_active = bool(credential and credential["active"])
+
+        # Argon2id verification and optional rehash execute completely outside SQLite write locks.
+        password_ok = False
+        try:
+            password_ok = self._passwords.verify(encoded, password)
+        except (VerifyMismatchError, VerificationError, InvalidHashError):
+            pass
+
+        rehashed_password: str | None = None
+        if is_active and password_ok and self._passwords.check_needs_rehash(encoded):
+            rehashed_password = self._passwords.hash(password)
+
+        return normalized, username_hash, source_hash, encoded, password_ok, rehashed_password
+
+    def _finalize_credentials_tx(
+        self,
+        connection: sqlite3.Connection,
+        *,
+        normalized: str,
+        username_hash: str,
+        source_hash: str,
+        expected_hash: str,
+        password_ok: bool,
+        rehashed_password: str | None,
+        totp_code: str,
+        now: datetime,
+        now_ts: float,
+    ):
+        """Perform short atomic throttle/TOTP verification and state updates inside BEGIN IMMEDIATE."""
         throttle = connection.execute(
             "SELECT * FROM login_throttles WHERE username_hash = ? AND source_hash = ?",
             (username_hash, source_hash),
@@ -506,16 +923,11 @@ class LocalAuthService:
             "SELECT * FROM accounts WHERE username = ?",
             (normalized,),
         ).fetchone()
-        encoded = credential["password_hash"] if credential else self._dummy_hash
-        password_ok = False
-        try:
-            password_ok = self._passwords.verify(encoded, password)
-        except (VerifyMismatchError, VerificationError, InvalidHashError):
-            pass
 
+        hash_matches = bool(credential and credential["password_hash"] == expected_hash)
         totp_ok = False
         counter = None
-        if credential and credential["active"] and password_ok:
+        if credential and credential["active"] and password_ok and hash_matches:
             if credential["totp_required"]:
                 if re.fullmatch(r"\d{6}", totp_code, re.ASCII):
                     counter = self._totp_counter(credential, totp_code, now)
@@ -523,7 +935,7 @@ class LocalAuthService:
             else:
                 totp_ok = True
 
-        if not credential or not credential["active"] or not password_ok or not totp_ok:
+        if not credential or not credential["active"] or not password_ok or not hash_matches or not totp_ok:
             self._record_failure(connection, username_hash, source_hash, throttle, now_ts)
             if connection.in_transaction:
                 connection.execute("COMMIT")  # Authentication failures must retain their throttle.
@@ -533,10 +945,10 @@ class LocalAuthService:
             "DELETE FROM login_throttles WHERE username_hash = ? AND source_hash = ?",
             (username_hash, source_hash),
         )
-        if self._passwords.check_needs_rehash(encoded):
+        if rehashed_password is not None:
             connection.execute(
                 "UPDATE accounts SET password_hash = ?, updated_at = ? WHERE principal_id = ?",
-                (self._passwords.hash(password), now_ts, credential["principal_id"]),
+                (rehashed_password, now_ts, credential["principal_id"]),
             )
         if counter is not None:
             connection.execute(
@@ -558,8 +970,22 @@ class LocalAuthService:
         now = self._clock()
         now_ts = _utc_ts(now)
         try:
+            normalized, username_hash, source_hash, expected_hash, password_ok, rehashed_password = (
+                self._prepare_password_verification(username, password, totp_code, source, now_ts)
+            )
             with self._connection(write=True) as connection:
-                credential = self._verify_credentials(connection, username, password, totp_code, source, now)
+                credential = self._finalize_credentials_tx(
+                    connection,
+                    normalized=normalized,
+                    username_hash=username_hash,
+                    source_hash=source_hash,
+                    expected_hash=expected_hash,
+                    password_ok=password_ok,
+                    rehashed_password=rehashed_password,
+                    totp_code=totp_code,
+                    now=now,
+                    now_ts=now_ts,
+                )
                 if expected_principal is not None and credential["principal_id"] != expected_principal:
                     raise Rejected("identity_binding_denied", 403)
                 token = secrets.token_urlsafe(32)
@@ -607,9 +1033,23 @@ class LocalAuthService:
         now = self._clock()
         now_ts = _utc_ts(now)
         try:
+            normalized, username_hash, source_hash, expected_hash, password_ok, rehashed_password = (
+                self._prepare_password_verification(
+                    session.username, password, totp_code, self._source(request), now_ts,
+                )
+            )
             with self._connection(write=True) as connection:
-                credential = self._verify_credentials(
-                    connection, session.username, password, totp_code, self._source(request), now,
+                credential = self._finalize_credentials_tx(
+                    connection,
+                    normalized=normalized,
+                    username_hash=username_hash,
+                    source_hash=source_hash,
+                    expected_hash=expected_hash,
+                    password_ok=password_ok,
+                    rehashed_password=rehashed_password,
+                    totp_code=totp_code,
+                    now=now,
+                    now_ts=now_ts,
                 )
                 if credential["principal_id"] != session.principal_id:
                     raise Rejected("authentication_required", 401)
@@ -653,18 +1093,19 @@ class LocalAuthService:
             (username_hash, source_hash, started, failures, locked),
         )
 
-    def session(self, request: Request) -> LocalSession:
+    def _authenticate_session(self, request: Request, *, include_csrf: bool = False) -> LocalSession:
         token = request.cookies.get(self.cookie_name, "")
         if not token or len(token) > 128:
             raise Rejected("authentication_required", 401)
+        token_hash = _digest(token)
         now = self._clock()
         now_ts = _utc_ts(now)
         try:
-            with self._connection(write=True) as connection:
+            with self._connection(write=False) as connection:
                 row = connection.execute(
                     "SELECT s.*, a.username, a.active, a.conversation_id, a.binding_revision, a.project_id "
                     "FROM sessions s JOIN accounts a USING(principal_id) WHERE s.token_hash = ?",
-                    (_digest(token),),
+                    (token_hash,),
                 ).fetchone()
                 if (
                     row is None
@@ -679,46 +1120,76 @@ class LocalAuthService:
                     supplied = request.headers.get("x-radhouse-csrf", "")
                     if not supplied or not hmac.compare_digest(_digest(supplied), row["csrf_hash"]):
                         raise Rejected("csrf_denied", 403)
-                idle_ttl = self._remembered_ttl if row["remembered"] else self._idle_ttl
-                absolute_expires = _from_ts(row["absolute_expires_at"])
-                idle_expires = min(now + idle_ttl, absolute_expires)
-                connection.execute(
-                    "UPDATE sessions SET last_seen_at = ?, idle_expires_at = ? WHERE token_hash = ?",
-                    (now_ts, _utc_ts(idle_expires), row["token_hash"]),
-                )
+                snapshot = dict(row)
+
+            idle_ttl = self._remembered_ttl if snapshot["remembered"] else self._idle_ttl
+            absolute_expires = _from_ts(snapshot["absolute_expires_at"])
+            last_seen = snapshot.get("last_seen_at")
+            needs_touch = last_seen is None or (now_ts - float(last_seen)) > _LAST_SEEN_DEBOUNCE_SECONDS
+
+            if include_csrf:
+                csrf = self._csrf(token)
+                csrf_hash = _digest(csrf)
+                needs_csrf_sync = snapshot["csrf_hash"] != csrf_hash
+            else:
                 csrf = request.headers.get("x-radhouse-csrf", "")
-                return LocalSession(
-                    token=token,
-                    csrf_token=csrf,
-                    principal_id=row["principal_id"],
-                    username=row["username"],
-                    assurance_until=_from_ts(row["assurance_until"]),
-                    conversation_id=row["conversation_id"],
-                    binding_revision=row["binding_revision"],
-                    project_id=row["project_id"],
-                    expires_at=idle_expires,
+                csrf_hash = None
+                needs_csrf_sync = False
+
+            if needs_touch or needs_csrf_sync:
+                idle_expires = (
+                    min(now + idle_ttl, absolute_expires)
+                    if needs_touch
+                    else min(_from_ts(snapshot["idle_expires_at"]), absolute_expires)
                 )
+                with self._connection(write=True) as connection:
+                    if needs_touch and needs_csrf_sync:
+                        cursor = connection.execute(
+                            "UPDATE sessions SET last_seen_at = ?, idle_expires_at = ?, csrf_hash = ? "
+                            "WHERE token_hash = ? AND revoked_at IS NULL "
+                            "AND idle_expires_at > ? AND absolute_expires_at > ?",
+                            (now_ts, _utc_ts(idle_expires), csrf_hash, snapshot["token_hash"], now_ts, now_ts),
+                        )
+                    elif needs_touch:
+                        cursor = connection.execute(
+                            "UPDATE sessions SET last_seen_at = ?, idle_expires_at = ? "
+                            "WHERE token_hash = ? AND revoked_at IS NULL "
+                            "AND idle_expires_at > ? AND absolute_expires_at > ?",
+                            (now_ts, _utc_ts(idle_expires), snapshot["token_hash"], now_ts, now_ts),
+                        )
+                    else:
+                        cursor = connection.execute(
+                            "UPDATE sessions SET csrf_hash = ? "
+                            "WHERE token_hash = ? AND revoked_at IS NULL "
+                            "AND idle_expires_at > ? AND absolute_expires_at > ?",
+                            (csrf_hash, snapshot["token_hash"], now_ts, now_ts),
+                        )
+                    if getattr(cursor, "rowcount", 1) != 1:
+                        raise Rejected("authentication_required", 401)
+            else:
+                idle_expires = min(_from_ts(snapshot["idle_expires_at"]), absolute_expires)
+
+            return LocalSession(
+                token=token,
+                csrf_token=csrf,
+                principal_id=snapshot["principal_id"],
+                username=snapshot["username"],
+                assurance_until=_from_ts(snapshot["assurance_until"]),
+                conversation_id=snapshot["conversation_id"],
+                binding_revision=snapshot["binding_revision"],
+                project_id=snapshot["project_id"],
+                expires_at=idle_expires,
+            )
         except Rejected:
             raise
         except (sqlite3.Error, LocalAuthError):
             raise Rejected("authentication_unavailable", 503) from None
 
+    def session(self, request: Request) -> LocalSession:
+        return self._authenticate_session(request, include_csrf=False)
+
     def refresh(self, request: Request) -> LocalSession:
-        session = self.session(request)
-        csrf = self._csrf(session.token)
-        try:
-            with self._connection(write=True) as connection:
-                cursor = connection.execute(
-                    "UPDATE sessions SET csrf_hash = ? WHERE token_hash = ? AND revoked_at IS NULL",
-                    (_digest(csrf), _digest(session.token)),
-                )
-                if cursor.rowcount != 1:
-                    raise Rejected("authentication_required", 401)
-        except Rejected:
-            raise
-        except (sqlite3.Error, LocalAuthError):
-            raise Rejected("authentication_unavailable", 503) from None
-        return replace(session, csrf_token=csrf)
+        return self._authenticate_session(request, include_csrf=True)
 
     def auth_context(self, request: Request) -> AuthContext:
         session = self.session(request)
