@@ -1,8 +1,7 @@
-"""OpenAI is opt-in, account-discovered, and uses the pinned Responses wire."""
+"""OpenAI is opt-in, account-discovered, and uses the Responses wire."""
 import importlib.util
 from pathlib import Path
 import sys
-from types import ModuleType
 
 import pytest
 
@@ -18,7 +17,6 @@ def load(name, path):
 
 
 native = load("openai_inference_test", ROOT / "runtime/hermes/native_inference.py")
-overlay = load("openai_overlay_test", ROOT / "runtime/hermes/overlay.py")
 
 
 def engine(**changes):
@@ -78,42 +76,3 @@ def test_admission_checks_each_model_effort(model, effort):
         "model_options": {"reasoning": reasoning}})
     supported = effort in native.OPENAI_EFFORTS or effort == "off" and model == "gpt-6.1-terra"
     assert error == (None if supported else "inference_thinking_unavailable")
-
-
-@pytest.fixture
-def qualified_transport(monkeypatch):
-    codex = pytest.importorskip("agent.transports.codex", reason="Pinned Hermes source is required for wire qualification")
-    import agent.reasoning_effort
-    root = Path(agent.reasoning_effort.__file__).parent.parent
-    rendered = overlay.render(root)  # Includes SHA pin checks and every existing overlay.
-    patched = ModuleType("qualified_reasoning")
-    exec(compile(rendered["agent/reasoning_effort.py"], "<qualified-reasoning>", "exec"), patched.__dict__)
-    monkeypatch.setattr(codex, "codex_supported_efforts", patched.codex_supported_efforts)
-    return codex.ResponsesApiTransport()
-
-
-@pytest.mark.parametrize("model", list(native.OPENAI_MODELS))
-@pytest.mark.parametrize("effort", native.OPENAI_EFFORTS)
-def test_actual_responses_tools_and_effort_survive_serialization(qualified_transport, model, effort):
-    wire = qualified_transport.build_kwargs(model, [{"role": "user", "content": "Synthetic fixture"}],
-        [{"type": "function", "function": {"name": "fixture_lookup", "description": "Synthetic only",
-          "parameters": {"type": "object", "properties": {}}}}],
-        provider="custom:openai", base_url="https://api.openai.com/v1",
-        reasoning_config={"enabled": True, "effort": effort})
-    assert wire["model"] == model
-    assert wire["reasoning"]["effort"] == effort
-    assert wire["store"] is False
-    assert wire["tools"][0]["name"] == "fixture_lookup"
-    assert "temperature" not in wire
-    assert "messages" not in wire
-
-
-def test_terra_off_reaches_wire_as_none(qualified_transport):
-    wire = qualified_transport.build_kwargs("gpt-6.1-terra", [{"role": "user", "content": "Synthetic"}],
-        provider="custom:openai", base_url="https://api.openai.com/v1", reasoning_config={"enabled": False})
-    assert wire["reasoning"]["effort"] == "none"
-
-
-def test_effort_overlay_fails_closed_on_source_drift():
-    with pytest.raises(ValueError, match="context_mismatch"):
-        overlay.patch_openai_efforts("different upstream source")

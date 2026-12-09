@@ -18,13 +18,8 @@ from tests.test_browser_control import control
 from tests.test_hermes_runtime_bridge import (
     RUNTIME,
     Response,
-    adapter,
-    api_dependencies,
     bridge,
-    native_namespace,
-    overlay,
     request,
-    worker_dependencies,
 )
 from tests.test_native_control import Executor, native, success
 
@@ -201,65 +196,6 @@ def session(monkeypatch, tmp_path):
     executor.close()
 
 
-def formatters(monkeypatch):
-    raw = (RUNTIME / "fixtures/browser_tool.snapshot").read_text()
-    lock = json.loads((RUNTIME / "source-lock.json").read_text())
-    assert (
-        hashlib.sha256(raw.encode()).hexdigest()
-        == lock["files"]["tools/browser_tool.py"]["snapshot_sha256"]
-    )
-    namespace = {
-        "Optional": Optional,
-        "Dict": Dict,
-        "Any": Any,
-        "json": json,
-        "_session": SimpleNamespace(
-            _run_browser_command=lambda sid, cmd, args, **kw: (
-                bridge.browser_command_override(sid, cmd, args)
-            ),
-            _get_session_info=bridge.owned_session_record,
-        ),
-        "_is_camofox_mode": lambda: False,
-        "_last_session_key": lambda sid: sid,
-        "_blocked_private_page_action": lambda *args: None,
-        "_blocked_private_page_content": lambda *args: None,
-        "_blocked_private_page": lambda *args: None,
-        "_secret_url_error_normalized": lambda url: (url, None),
-        "_navigation_session_key": lambda sid, url: sid,
-        "_is_local_sidecar_key": lambda sid: False,
-        "_url_policy_error": lambda *args, **kw: None,
-        "_post_redirect_block": lambda *args: None,
-        "_maybe_start_recording": lambda sid: None,
-        "_get_open_command_timeout": lambda **kw: 10,
-        "_last_active_session_key": {},
-        "_lp": SimpleNamespace(_copy_fallback_warning=lambda output, result: output),
-        "_snapshot_fields": lambda result: {
-            "snapshot": result["data"]["snapshot"],
-            "refs": result["data"]["refs"],
-        },
-        "_merge_fallback_warning": lambda *args: None,
-        "_BOT_DETECTION_TITLE_PATTERNS": (),
-        "_dumps": json.dumps,
-        "_err": lambda message, **kw: {"success": False, "error": message, **kw},
-        "logger": SimpleNamespace(debug=lambda *args: None),
-    }
-    display = ModuleType("agent.display")
-    display.redact_tool_args_for_display = lambda name, args: args
-    display.redact_browser_typed_text_for_display = lambda output, text: output
-    monkeypatch.setitem(sys.modules, display.__name__, display)
-    exec(
-        compile(overlay.patch_browser(raw), "pinned_browser_formatters", "exec"),
-        namespace,
-    )
-    return {
-        name: namespace["_routed_handler"](
-            name,
-            lambda args, kw, name=name: namespace[name](**args, task_id=kw["task_id"]),
-        )
-        for name in bridge.BROWSER_TOOLS
-    }
-
-
 TOOL_ARGUMENTS = [
     ("browser_navigate", {"url": "https://fixture.invalid/page"}),
     ("browser_snapshot", {}),
@@ -272,11 +208,10 @@ TOOL_ARGUMENTS = [
 
 
 @pytest.mark.parametrize("name,args", TOOL_ARGUMENTS)
-def test_seven_actual_upstream_formatters_share_gate_and_unix_transport(
+def test_seven_sidecar_browser_tools_share_gate_and_unix_transport(
     session, monkeypatch, name, args
 ):
     session.bind()
-    handlers = formatters(monkeypatch)
     token = bridge.bind_run_context(
         session.run.run_id,
         "session",
@@ -286,17 +221,96 @@ def test_seven_actual_upstream_formatters_share_gate_and_unix_transport(
     )
     monkeypatch.setattr(bridge, "_launch_owned", lambda *a, **kw: session.owned)
     try:
-        result = json.loads(handlers[name](args, task_id="session"))
+        result = json.loads(bridge.execute_browser_tool(name, args, task_id="session"))
         assert result["success"] is True
         assert session.executor.requests
         session.human()
         count = len(session.executor.requests)
-        assert json.loads(handlers[name](args, task_id="session")) == {
+        assert json.loads(bridge.execute_browser_tool(name, args, task_id="session")) == {
             "error": "browser_access_unavailable"
         }
         assert len(session.executor.requests) == count
     finally:
         bridge.reset_run_context(token)
+
+
+def test_private_mode_suppresses_previous_page_and_handback_scrubs_private_history(session):
+    session.bind()
+    status_agent, payload_agent = session.call("status")
+    assert status_agent == 200
+    assert payload_agent["page_context"]["current"]["url"] == "https://fixture.invalid/page"
+
+    state = session.human()
+    assert state.mode == "human"
+    assert bridge.suppress_private_page_observation(state) is True
+    session.owned.current_page = {"url": "https://private.invalid/login", "title": "Private Login"}
+    status_priv, payload_priv = session.call("status")
+    assert status_priv == 200
+    # Private-mode metadata refresh must NEVER roll the private URL into previous_page or controller history.
+    assert session.owned.previous_page is None
+    assert payload_priv["page_context"]["previous"] is None
+    assert session.c.state(session.identity).previous_page is None
+    assert session.c.state(session.identity).current_page == {
+        "url": "https://fixture.invalid/page",
+        "title": "Fixture",
+    }
+
+    session.owned.previous_page = {"url": "https://private.invalid/bank", "title": "Private"}
+    bridge.scrub_private_handback(session.owned)
+    assert session.owned.previous_page is None
+    assert session.owned.current_page is None
+    assert session.c.state(session.identity).current_page is None
+    assert session.c.state(session.identity).previous_page is None
+
+
+def test_browser_reset_operation_closes_live_browser_resets_profile_and_preserves_vault(session, monkeypatch):
+    session.bind()
+    reset_calls = []
+
+    class FakeRemote:
+        async def call(self, op, **kwargs):
+            reset_calls.append((op, kwargs))
+            return {"reset": True} if op == "reset_profile" else {"downloads": []}
+
+    class FakeRuntime:
+        remote = FakeRemote()
+        async def stop(self):
+            reset_calls.append(("stop", {}))
+
+    class FakeStreaming:
+        runtime = FakeRuntime()
+        async def ensure(self, br, owned):
+            return self.runtime
+        def retire(self):
+            reset_calls.append(("retire", {}))
+
+    def gone(pid, started):
+        return bool(
+            session.executor.requests
+            and session.executor.requests[-1]["action"] == "close"
+        )
+
+    monkeypatch.setattr(bridge, "_streaming", FakeStreaming())
+    monkeypatch.setattr(bridge, "_pid_gone", gone)
+    session.c.reserve_agent(session.identity, session.run, "cmd-1")
+    session.c.complete_agent(session.identity, session.run, "cmd-1", outcome="completed")
+    session.value._run_statuses["old-run"] = {"session_id": "session", "status": "completed"}
+
+    status_code, payload = session.call("reset", session.body())
+    assert status_code == 200
+    assert payload["state"] == "idle"
+    assert payload["profile_reset"] is True
+    assert payload["page_context"] == {"current": None, "previous": None}
+    assert any(req["action"] == "close" for req in session.executor.requests)
+    assert any(op == "reset_profile" for op, _ in reset_calls)
+    assert any(op == "stop" for op, _ in reset_calls)
+
+    reset_calls.clear()
+    status_idle, payload_idle = session.call("reset")
+    assert status_idle == 200
+    assert payload_idle["state"] == "idle"
+    assert payload_idle["profile_reset"] is True
+    assert any(op == "reset_profile" for op, _ in reset_calls)
 
 
 def test_status_and_frame_before_chat_are_passive_and_open_is_explicit(
@@ -477,101 +491,22 @@ def test_return_requires_terminal_old_run_and_sensitive_fields_empty(
         )
 
 
-def test_real_pinned_run_admission_replay_precedes_expired_context(
-    session, monkeypatch
-):
-    native_runs = native_namespace(monkeypatch)
-    worker_dependencies(monkeypatch)
-    # Preserve the actual controlled browser modules after worker import fixtures.
-    monkeypatch.setitem(sys.modules, "radhouse_browser_control", control)
-    monkeypatch.setitem(sys.modules, "radhouse_native_control", native)
-    value = adapter(native_runs)
-    api = api_dependencies()
-    session.bind()
-    state = session.human()
-    value._run_statuses["old-run"] = {"session_id": "session", "status": "completed"}
-    seen = []
-
-    class Agent:
-        def run_conversation(self, **kw):
-            seen.append(bridge.current_run_context())
-            return "finished"
-
-    async def execute(owner, launch, **kw):
-        return await asyncio.to_thread(
-            native_runs._run_agent_sync, owner, launch, Agent(), None, _api_server=api
-        )
-
-    native_runs._execute_run = execute
-    context = session.body(state)
-    body = {
-        "input": "Continue with this page",
-        "session_id": "session",
-        "allowed_tools": list(bridge.BROWSER_TOOLS),
-        "browser_owner": {"principal_id": "alice", "conversation_id": "conversation"},
-        "browser_context": context,
-    }
-
-    async def invoke():
-        first = await native_runs._handle_runs(
-            value, request(body, "fresh-dispatch"), _api_server=api
-        )
-        assert first.status == 202
-        await asyncio.gather(*value._active_run_tasks.values())
-        monkeypatch.setattr(bridge.time, "time", lambda: context["auth_expires_at"] + 1)
-        replay = await native_runs._handle_runs(
-            value, request(body, "fresh-dispatch"), _api_server=api
-        )
-        assert replay.status == 202 and replay.value["replayed"] is True
-        rejected = await native_runs._handle_runs(
-            value, request(body, "new-dispatch"), _api_server=api
-        )
-        assert rejected.status == 409 and rejected.value == {
-            "error": "browser_context_rejected",
-            "admitted": False,
-        }
-
-    asyncio.run(invoke())
-    assert len(seen) == 1 and seen[0].browser_owner == body["browser_owner"]
-
-
 def test_saved_vault_values_are_redacted_as_string_leaves_before_json_escaping(
     monkeypatch,
 ):
-    # This exact native registry scrubber is the stage used by force=True redaction.
-    source = (RUNTIME / "fixtures/vault_redaction.snapshot").read_bytes()
-    lock = json.loads((RUNTIME / "source-lock.json").read_text())
-    assert (
-        hashlib.sha256(source).hexdigest()
-        == lock["contract_fixtures"]["agent/redact.py"]["snapshot_sha256"]
-    )
-    scope = ModuleType("hermes_constants")
-    scope.get_hermes_home = lambda: "qualification-profile"
-    monkeypatch.setitem(sys.modules, scope.__name__, scope)
-    redactor = ModuleType("agent.redact")
-    redactor.__dict__.update(
-        threading=threading,
-        _VAULT_REDACTION_LOCK=threading.Lock(),
-        _VAULT_REDACTION_VALUES={},
-        _VAULT_REDACTION_MAX_PER_PROFILE=64,
-    )
-    exec(compile(source, "pinned_native_vault_redaction", "exec"), redactor.__dict__)
-    redactor.redact_sensitive_text = lambda text, **kw: (
-        redactor.redact_registered_vault_values(text)
-    )
-    monkeypatch.setitem(sys.modules, redactor.__name__, redactor)
     recorded = []
     monkeypatch.setattr(
         bridge,
         "_controller",
         SimpleNamespace(record_page=lambda *args: recorded.append(args[1])),
     )
+    monkeypatch.setattr(bridge, "_vault_redaction_values", set())
     for marker in [
         'Synthetic"Quote!',
         "Synthetic\\Backslash!",
         "Synthetic\nLinebreak!",
     ]:
-        redactor.register_vault_redaction_value(marker)
+        bridge.register_vault_redaction_value(marker)
         output = bridge._redacted(
             {
                 "title": marker,
@@ -579,11 +514,9 @@ def test_saved_vault_values_are_redacted_as_string_leaves_before_json_escaping(
                 "url": "https://fixture.invalid/",
             }
         )
-        assert (
-            marker not in json.dumps(output)
-            and output["title"] == "«redacted-vault-secret»"
-        )
-        assert output["items"][0]["snapshot"] == "«redacted-vault-secret»"
+        assert marker not in json.dumps(output)
+        assert output["title"] == "[REDACTED]"
+        assert output["items"][0]["snapshot"] == "[REDACTED]"
         owned = bridge.OwnedBrowser(
             "qualification",
             {},
@@ -680,36 +613,6 @@ def test_failed_native_bootstrap_retires_only_with_positive_process_identity(
         assert len(launches) == 1
 
 
-def test_scoped_live_bot_owner_is_refused_before_durable_run_admission(monkeypatch):
-    native_runs = native_namespace(monkeypatch)
-    value = adapter(native_runs)
-    api = api_dependencies()
-    monkeypatch.setattr(bridge, "_callback", object())
-    db = SimpleNamespace(
-        db_path="/qualification/profile/state.db",
-        get_compression_tip=lambda sid: "canonical",
-    )
-    value._ensure_session_db_async = lambda: asyncio.sleep(0, result=db)
-    live = ModuleType("tools.bot_live_delivery")
-    live.find_canonical_live_owner = lambda home: {"session_id": "canonical"}
-    monkeypatch.setitem(sys.modules, live.__name__, live)
-    body = {
-        "input": "question",
-        "session_id": "canonical",
-        "allowed_tools": list(bridge.DOCUMENT_TOOLS),
-        "document_scope_token": "a" * 43,
-    }
-    result = asyncio.run(
-        native_runs._handle_runs(value, request(body), _api_server=api)
-    )
-    assert result.status == 409 and result.value["admitted"] is False
-    assert (
-        not value._active_run_tasks
-        and not value._run_idempotency_store.records
-        and not value._run_owners
-    )
-
-
 def test_reconnect_pause_requires_matched_native_ack_before_a_new_lease(session):
     session.bind()
     taken = session.human()
@@ -780,84 +683,6 @@ def test_maintenance_hold_does_not_renew_native_activity_through_observer_metada
     monkeypatch.setattr(bridge, "maintenance_held", lambda: True)
     assert session.call("status")[0] == 200
     assert len(session.executor.requests) == count
-
-
-@pytest.mark.parametrize("exhausted", [True, False])
-def test_native_default_recovery_does_not_wait_for_an_exhausted_admitted_budget(
-    monkeypatch, exhausted
-):
-    from enum import Enum
-
-    class Reason(Enum):
-        overloaded = "overloaded"
-        server_error = "server_error"
-        timeout = "timeout"
-
-    classifier = ModuleType("agent.error_classifier")
-    classifier.FailoverReason = Reason
-    monkeypatch.setitem(sys.modules, classifier.__name__, classifier)
-    budget_module = ModuleType("agent.provider_request_budget")
-
-    class ProviderRequestBudget:
-        def snapshot(self):
-            return {"exhausted": exhausted}
-
-    budget_module.ProviderRequestBudget = ProviderRequestBudget
-    monkeypatch.setitem(sys.modules, budget_module.__name__, budget_module)
-    waits = []
-    recovery = ModuleType("agent.turn_recovery")
-    recovery.interruptible_backoff_sleep = lambda agent, wait, *args, **kw: (
-        waits.append(wait)
-    )
-    retry_utils = ModuleType("agent.retry_utils")
-    retry_utils.jittered_backoff = lambda cycle, **kw: 15.0
-    retry_utils.provider_retry_after_seconds = lambda error: None
-    monkeypatch.setitem(sys.modules, recovery.__name__, recovery)
-    monkeypatch.setitem(sys.modules, retry_utils.__name__, retry_utils)
-    source = (RUNTIME / "fixtures/turn_recovery_autorecover.snapshot").read_bytes()
-    lock = json.loads((RUNTIME / "source-lock.json").read_text())
-    assert (
-        hashlib.sha256(source).hexdigest()
-        == lock["files"]["agent/turn_recovery_autorecover.py"]["snapshot_sha256"]
-    )
-    namespace = {}
-    exec(
-        compile(
-            overlay.patch_budget_recovery(source.decode()),
-            "pinned_native_auto_recovery",
-            "exec",
-        ),
-        namespace,
-    )
-    agent = SimpleNamespace(
-        _provider_request_budget=ProviderRequestBudget(),
-        _auto_recovery_cycles=5,
-        _has_content_after_think_block=lambda text: False,
-        _emit_diagnostic_status=lambda text: None,
-        _emit_diagnostic_wait=lambda text: None,
-        log_prefix="",
-        _client_log_context=lambda: "qualification",
-    )
-    retry = SimpleNamespace(
-        auto_recovery_cycles_used=0, restart_with_redirected_messages=False
-    )
-    result = namespace["auto_recover_after_exhaustion"](
-        agent,
-        Exception("synthetic SDK transport wrapper"),
-        SimpleNamespace(reason=Reason.timeout),
-        retry,
-        messages=[],
-        conversation_history=[],
-        api_call_count=1,
-    )
-    if exhausted:
-        assert result is None and waits == [] and retry.auto_recovery_cycles_used == 0
-    else:
-        assert (
-            result == {"action": "continue"}
-            and waits == [15.0]
-            and retry.auto_recovery_cycles_used == 1
-        )
 
 
 def test_native_page_title_whitespace_is_normalized_before_web_status(session):

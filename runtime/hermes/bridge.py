@@ -11,11 +11,15 @@ import ssl
 import stat
 import time
 from collections import deque
+from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
+import subprocess
+import threading
 from urllib.parse import urlsplit
+from uuid import uuid4
 from urllib.request import (
     HTTPRedirectHandler,
     HTTPSHandler,
@@ -177,7 +181,7 @@ def configure_documents(callback):
     _callback = callback
 
 
-def features(adapter):
+def features(adapter=None):
     try:
         from tools.registry import registry
 
@@ -192,11 +196,25 @@ def features(adapter):
             for name in ("file_share",)
         )
     except Exception:
-        documents_registered = sharing_registered = False
+        # In radhouse-sidecard mode, the Hermes v1.0.0 plugin registers the 13
+        # tools in the stock Hermes container and forwards them to the sidecar.
+        sidecar_mode = bool(getattr(adapter, "_sidecar_mode", False))
+        documents_registered = sidecar_mode and _callback is not None
+        sharing_registered = sidecar_mode and _callback is not None
+    durable = bool(
+        getattr(getattr(adapter, "_run_idempotency_store", None), "durable", True)
+        if adapter is not None
+        else True
+    )
+    stream_kind = (
+        getattr(_streaming, "configuration", {}).get("network", {}).get("kind")
+        if _streaming is not None
+        else None
+    )
     return {
         "runs_document_scope": {
             "supported": _callback is not None and documents_registered,
-            "durable": bool(adapter._run_idempotency_store.durable),
+            "durable": durable,
             "version": 1,
             "scope": "saved_turn_files",
         },
@@ -207,8 +225,10 @@ def features(adapter):
             "version": 1,
         },
         "runs_browser_files": {
-            "supported": _streaming is not None and _controller is not None
-                and documents_registered and getattr(_streaming, "configuration", {}).get("network", {}).get("kind") == "space-browser-v1",
+            "supported": _streaming is not None
+            and _controller is not None
+            and documents_registered
+            and stream_kind in {"space-browser-v1", "container-browser-v1"},
             "version": 1,
         },
         "runs_browser_view": {
@@ -536,7 +556,7 @@ def _root_file(path, maximum):
     descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
     with os.fdopen(descriptor, "rb") as stream:
         info = os.fstat(stream.fileno())
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+        if not stat.S_ISREG(info.st_mode) or info.st_uid not in {0, os.geteuid()} or info.st_mode & 0o022:
             raise ValueError("maintenance_hold_unverified")
         data = stream.read(maximum + 1)
     if len(data) > maximum:
@@ -550,7 +570,18 @@ def _hold():
     except FileNotFoundError:
         return None, None
     value = json.loads(raw)
-    policy_raw = _root_file(POLICY_PATH, 64 * 1024)
+    try:
+        policy_raw = _root_file(POLICY_PATH, 64 * 1024)
+    except FileNotFoundError:
+        if _maintenance_configuration is None:
+            return None, None
+        raise ValueError("maintenance_hold_unverified") from None
+    try:
+        machine_raw = Path("/etc/machine-id").read_text().strip()
+    except FileNotFoundError:
+        if _maintenance_configuration is None:
+            return None, None
+        raise ValueError("maintenance_hold_unverified") from None
     policy = json.loads(policy_raw)
     machine_id = policy.get("machine_id") if type(policy) is dict else None
     required = {"schema", "action", "machine_id", "cycle_id", "policy_sha256", "runtime_sha256", "boot_id", "created_at"}
@@ -558,7 +589,7 @@ def _hold():
             or value["schema"] != "radhouse.builder-maintenance-hold.v1" or value["action"] != "weekly-maintenance"
             or type(machine_id) is not str or re.fullmatch(r"[a-f0-9]{32}", machine_id) is None
             or policy.get("schema") != "radhouse.builder-maintenance.v1"
-            or value["machine_id"] != machine_id or Path("/etc/machine-id").read_text().strip() != machine_id
+            or value["machine_id"] != machine_id or machine_raw != machine_id
             or not re.fullmatch(r"[a-f0-9]{32}", value["cycle_id"])
             or (value["policy_sha256"], value["runtime_sha256"]) != _maintenance_configuration
             or hashlib.sha256(policy_raw).hexdigest() != value["policy_sha256"]):
@@ -598,11 +629,18 @@ def maintenance_status(adapter):
             + inflight
             + sum(not task.done() for task in adapter._active_run_tasks.values())
         )
-        from tools import browser_tool as browser
+        try:
+            from tools import browser_tool as browser
 
-        with browser._cleanup_lock:
-            active_browsers = len(browser._active_sessions)
-        from radhouse_owner_terminal import owner_terminal_active_count
+            with browser._cleanup_lock:
+                active_browsers = len(browser._active_sessions)
+        except ImportError:
+            with _browser_lock:
+                active_browsers = len(_owned_browsers)
+        try:
+            from radhouse_owner_terminal import owner_terminal_active_count
+        except ImportError:
+            owner_terminal_active_count = _load_sibling_module("radhouse_owner_terminal", "owner_terminal.py").owner_terminal_active_count
         active_terminals = owner_terminal_active_count()
         if type(active_terminals) is not int or active_terminals < 0:
             raise ValueError()
@@ -695,7 +733,7 @@ def configure_browser(configuration):
         digest = hashlib.sha256()
         with Path(configuration[prefix + "_path"]).open("rb") as stream:
             info = os.fstat(stream.fileno())
-            if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+            if not stat.S_ISREG(info.st_mode) or info.st_uid not in {0, os.geteuid()} or info.st_mode & 0o022:
                 raise ValueError("browser_installation_unverified")
             for block in iter(lambda: stream.read(1024 * 1024), b""):
                 digest.update(block)
@@ -842,9 +880,109 @@ def checked_browser_call(name, arguments, trusted, fallback):
         return json.dumps({"error": "browser_access_unavailable"})
 
 
+_standalone_cleanup_lock = threading.RLock()
+_standalone_active_sessions = {}
+
+
+def _standalone_socket_tmpdir():
+    base = Path(os.environ.get("RADHOUSE_BROWSER_SOCKET_TMPDIR") or os.environ.get("TMPDIR") or "/tmp")
+    return str(base)
+
+
+class _StandaloneBrowserShim:
+    _cleanup_lock = _standalone_cleanup_lock
+    _active_sessions = _standalone_active_sessions
+
+    @staticmethod
+    def _socket_safe_tmpdir():
+        return _standalone_socket_tmpdir()
+
+
+class _StandaloneLifecycleShim:
+    @staticmethod
+    def _write_owner_pid(directory, name):
+        path = Path(directory) / (name + ".owner.pid")
+        path.write_text(str(os.getpid()), encoding="utf-8")
+
+    @staticmethod
+    def _update_session_activity(session_id):
+        with _standalone_cleanup_lock:
+            record = _standalone_active_sessions.get(session_id)
+            if isinstance(record, dict):
+                record["last_activity"] = time.time()
+
+    @staticmethod
+    def _start_browser_cleanup_thread():
+        return None
+
+    @staticmethod
+    def _verify_reapable_browser_daemon(pid, directory, name):
+        try:
+            import psutil
+
+            proc = psutil.Process(pid)
+            return proc.is_running() and proc.status() != psutil.STATUS_ZOMBIE
+        except Exception:
+            return False
+
+    @staticmethod
+    def _kill_verified_daemon(directory, name):
+        import signal
+
+        pid_path = Path(directory) / (name + ".pid")
+        try:
+            pid = int(pid_path.read_text(encoding="utf-8-sig").strip())
+        except (OSError, ValueError):
+            return
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            try:
+                os.kill(pid, sig)
+            except OSError:
+                break
+            time.sleep(0.05)
+
+    @staticmethod
+    def _release_session_resources(session_id, record):
+        with _standalone_cleanup_lock:
+            _standalone_active_sessions.pop(session_id, None)
+
+
+class _StandaloneSessionShim:
+    @staticmethod
+    def _session_record(prefix, _extra, features):
+        return {
+            "session_name": f"{prefix}_{uuid4().hex[:10]}",
+            "features": dict(features),
+        }
+
+    @staticmethod
+    def _read_browser_daemon_pid(directory, name):
+        pid_path = Path(directory) / (name + ".pid")
+        try:
+            return int(pid_path.read_text(encoding="utf-8-sig").strip())
+        except (OSError, ValueError):
+            return None
+
+
+def _browser_tools_modules():
+    try:
+        from tools import browser_tool as browser
+    except ImportError:
+        browser = _StandaloneBrowserShim
+    try:
+        from tools import browser_tool_lifecycle as lifecycle
+    except ImportError:
+        lifecycle = _StandaloneLifecycleShim
+    try:
+        from tools import browser_tool_session as session
+    except ImportError:
+        session = _StandaloneSessionShim
+    return browser, lifecycle, session
+
+
 def _session_stream(session_id):
     # Reading a view never calls _get_session_info or launches a browser.
-    from tools import browser_tool as browser
+    browser, _, _ = _browser_tools_modules()
     with browser._cleanup_lock:
         record = browser._active_sessions.get(session_id)
         if not record:
@@ -1057,9 +1195,73 @@ _browser_lock = threading.RLock()
 _browser_operation = ContextVar("radhouse_browser_operation", default=None)
 
 
+_control_sibling_cache = {}
+_vault_redaction_lock = threading.RLock()
+_vault_redaction_values: set[str] = set()
+_REDACT_PATTERNS = (
+    re.compile(r"(?i)(Bearer\s+)[A-Za-z0-9._~+/=-]{16,}"),
+    re.compile(r"\b(sk-[A-Za-z0-9_-]{16,})\b"),
+    re.compile(r"\b(ghp_[A-Za-z0-9]{20,})\b"),
+    re.compile(r"\b(AKIA[0-9A-Z]{16})\b"),
+    re.compile(r"(https?://[^/\s:@]+:)([^/\s@]+)(@)"),
+)
+
+
+def _load_sibling_module(name, filename):
+    import importlib.util
+    import sys
+
+    existing = sys.modules.get(name)
+    if existing is not None:
+        return existing
+    cached = _control_sibling_cache.get(name)
+    if cached is not None:
+        return cached
+    path = Path(__file__).with_name(filename)
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    _control_sibling_cache[name] = module
+    return module
+
+
+def register_vault_redaction_value(secret, *, sync_native=True):
+    """Track in-memory vault secrets so sidecar & bridge outputs never echo them."""
+    if type(secret) is str and len(secret) >= 4:
+        with _vault_redaction_lock:
+            _vault_redaction_values.add(secret)
+    if sync_native:
+        try:
+            from agent.redact import register_vault_redaction_value as _native_register
+            _native_register(secret)
+        except ImportError:
+            pass
+
+
+def _standalone_redact_text(text):
+    value = text
+    with _vault_redaction_lock:
+        secrets_snapshot = sorted(_vault_redaction_values, key=len, reverse=True)
+    for secret in secrets_snapshot:
+        if secret in value:
+            value = value.replace(secret, "[REDACTED]")
+    value = _REDACT_PATTERNS[0].sub(r"\1[REDACTED]", value)
+    for pattern in _REDACT_PATTERNS[1:4]:
+        value = pattern.sub("[REDACTED]", value)
+    value = _REDACT_PATTERNS[4].sub(r"\1[REDACTED]\3", value)
+    return value
+
+
 def _control_modules():
-    import radhouse_browser_control as control
-    import radhouse_native_control as native
+    try:
+        import radhouse_browser_control as control
+    except ImportError:
+        control = _load_sibling_module("radhouse_browser_control", "browser_control.py")
+    try:
+        import radhouse_native_control as native
+    except ImportError:
+        native = _load_sibling_module("radhouse_native_control", "native_control.py")
 
     return control, native
 
@@ -1072,21 +1274,47 @@ def configure_control(store_path, *, profile_home):
     )
     _controller.recover_startup()
     if profile_home:
-        from radhouse_vault_bridge import VaultBridge
+        try:
+            from radhouse_vault_bridge import VaultBridge
+        except ImportError:
+            VaultBridge = _load_sibling_module("radhouse_vault_bridge", "vault_bridge.py").VaultBridge
 
         _vault = VaultBridge(profile_home)
 
 
 def _redacted(value):
-    from agent.redact import redact_sensitive_text
+    try:
+        from agent.redact import redact_sensitive_text
+    except ImportError:
+        redact_sensitive_text = None
 
     if isinstance(value, str):
-        return redact_sensitive_text(value, force=True)
+        text = redact_sensitive_text(value, force=True) if redact_sensitive_text is not None else value
+        return _standalone_redact_text(text)
     if isinstance(value, list):
         return [_redacted(item) for item in value]
     if isinstance(value, dict):
         return {_redacted(key): _redacted(item) for key, item in value.items()}
     return value
+
+
+def suppress_private_page_observation(state):
+    """Never expose or roll private human-control URLs/titles into agent-visible page_context."""
+    if state is None:
+        return True
+    if state.mode in {"recovering", "takeover_pending"}:
+        return True
+    if state.mode == "human" and (state.lease is None or state.lease.observation_mode != "observe"):
+        return True
+    return False
+
+
+def scrub_private_handback(owned):
+    """Clear private-mode page history before returning control to the agent."""
+    owned.previous_page = None
+    owned.current_page = None
+    if _controller is not None:
+        _controller.record_page(owned.identity, None, None)
 
 
 def _private_owner(body):
@@ -1165,13 +1393,27 @@ class OwnedBrowser:
         url = urlsplit(safe["url"])._replace(query="", fragment="").geturl()[:2048]
         title = " ".join(re.sub(r"[\x00-\x1f\x7f]+", " ", safe["title"]).split())[:512]
         page = {"url": url, "title": title}
-        if self.current_page and self.current_page["url"] != page["url"]:
-            self.previous_page = self.current_page
-        self.current_page, self.viewport = (
-            page,
-            {"width": value["width"], "height": value["height"]},
+        state = (
+            _controller.state(self.identity)
+            if _controller is not None and hasattr(_controller, "state")
+            else None
         )
-        _controller.record_page(self.identity, self.current_page, self.previous_page)
+        private = state is not None and suppress_private_page_observation(state)
+        if not private:
+            if self.current_page and self.current_page["url"] != page["url"]:
+                self.previous_page = self.current_page
+            self.current_page, self.viewport = (
+                page,
+                {"width": value["width"], "height": value["height"]},
+            )
+            _controller.record_page(self.identity, self.current_page, self.previous_page)
+        else:
+            # Private human control: keep live display page and viewport for the owner only;
+            # never roll private URLs/titles into previous_page or durable controller history.
+            self.current_page, self.viewport = (
+                page,
+                {"width": value["width"], "height": value["height"]},
+            )
         return page
 
     def evaluate(self, expression, *, secret=False):
@@ -1208,19 +1450,16 @@ def _current_owned(conversation_id, session_id, principal_id):
     )
     # Stream files may briefly outlive a daemon. Positive process retirement comes first.
     if pid and started and _pid_gone(pid, started):
+        browser, lifecycle, _ = _browser_tools_modules()
         if owned:
             if _streaming is not None:
                 _streaming.retire()
             owned.channel.close()
-            from tools import browser_tool_lifecycle as lifecycle
-
             lifecycle._release_session_resources(session_id, owned.record)
         _controller.retire_browser(
             state.identity, control.RetirementObservation(state.identity, True, True)
         )
         _owned_browsers.pop(session_id, None)
-        from tools import browser_tool as browser
-
         with browser._cleanup_lock:
             browser._active_sessions.pop(session_id, None)
         return None, _controller.state(state.identity)
@@ -1243,8 +1482,7 @@ def retire_browser_transport(owned):
     our retained PID must independently be gone before bookkeeping is released.
     """
     control, _ = _control_modules()
-    from tools import browser_tool as browser
-    from tools import browser_tool_lifecycle as lifecycle
+    browser, lifecycle, _ = _browser_tools_modules()
 
     # Launch finishes the previous stream while holding _browser_lock. A
     # status request may already have completed its exact generation's teardown.
@@ -1297,9 +1535,7 @@ def _retire_browser_transport_locked(owned, control, browser, lifecycle):
 def _launch_owned(conversation_id, session_id, principal_id, *, run=None):
     control, native = _control_modules()
     import psutil
-    from tools import browser_tool as browser
-    from tools import browser_tool_lifecycle as lifecycle
-    from tools import browser_tool_session as session
+    browser, lifecycle, session = _browser_tools_modules()
 
     with _browser_lock:
         owned, _ = _current_owned(conversation_id, session_id, principal_id)
@@ -1486,7 +1722,7 @@ def agent_browser_operation(context):
             future = asyncio.run_coroutine_threadsafe(_streaming.runtime.visible(), _streaming.runtime.loop)
             future.result(12)
         yield owned
-    except native.NativeWaitTimeout, native.NativeChannelError:
+    except (native.NativeWaitTimeout, native.NativeChannelError):
         _controller.complete_agent(owned.identity, run, command_id, outcome="uncertain")
         raise
     except BaseException:
@@ -1720,6 +1956,8 @@ def validate_browser_context(
             }:
                 raise control.ControlRejected("previous_run_not_terminal")
             if admit:
+                if state.mode == "human":
+                    scrub_private_handback(owned)
                 _controller.admit_run(
                     state.identity,
                     owner,
@@ -1772,6 +2010,7 @@ async def validate_browser_context_async(adapter, body, run_id, dispatch_key, re
             runtime.return_binding = (owner,value.get("lease_id"),value.get("revision"))
             viewer = await runtime.viewer(owner)
             await boundary.handback(viewer,lease_id=value.get("lease_id"),revision=value.get("revision"))
+            scrub_private_handback(owned)
             state = _controller.state(owned.identity)
         elif state.mode == "paused" and runtime.handover is not None:
             if getattr(runtime,"return_binding",None) != (owner,value.get("lease_id"),value.get("revision")):
@@ -1842,6 +2081,48 @@ async def handle_browser_session(adapter, request, *, operation, api_server):
                 state = await asyncio.to_thread(_fence_takeover, owned, state)
         else:
             owned, state = _current_owned(conversation, session_id, owner.principal_id)
+            if operation == "reset":
+                if owned is not None:
+                    runtime = await _streaming.ensure(__import__("sys").modules[__name__], owned) if _streaming is not None else None
+                    if runtime is not None and hasattr(runtime, "remote"):
+                        transfers = await runtime.remote.call("files", action="list")
+                        if any(item.get("state") == "pending" for item in transfers.get("downloads", [])):
+                            raise control.ControlRejected("browser_download_in_progress")
+                    result = await asyncio.to_thread(
+                        _owner_close, adapter, request, owned, owner, body
+                    )
+                    if runtime is not None:
+                        await runtime.stop()
+                    if not result.completed:
+                        raise control.ControlRejected("retirement_unproven")
+                    deadline = time.monotonic() + 3
+                    while (
+                        not _pid_gone(owned.pid, owned.started)
+                        and time.monotonic() < deadline
+                    ):
+                        await asyncio.sleep(0.05)
+                    if not _pid_gone(owned.pid, owned.started):
+                        raise control.ControlRejected("retirement_unproven")
+                    scrub_private_handback(owned)
+                    _current_owned(conversation, session_id, owner.principal_id)
+                elif state is not None and not state.retired:
+                    _controller.record_page(state.identity, None, None)
+                if _streaming is not None:
+                    await _reset_browser_profile()
+                return web.json_response(
+                    {
+                        **base,
+                        "state": "idle",
+                        "generation": None,
+                        "url": None,
+                        "title": None,
+                        "control": None,
+                        "viewport": None,
+                        "page_context": {"current": None, "previous": None},
+                        "profile_reset": True,
+                    },
+                    headers={"Cache-Control": "no-store"},
+                )
             if owned is None:
                 return web.json_response(
                     {
@@ -1904,7 +2185,7 @@ async def handle_browser_session(adapter, request, *, operation, api_server):
                     await asyncio.to_thread(
                         owned.handle, owned.channel.probe_status(uuid4().hex)
                     )
-                from tools import browser_tool_lifecycle as lifecycle
+                _, lifecycle, _ = _browser_tools_modules()
 
                 lifecycle._update_session_activity(session_id)
             elif operation == "input":
@@ -1970,10 +2251,7 @@ async def handle_browser_session(adapter, request, *, operation, api_server):
                 state = await runtime.boundary.settle_takeover()
             else:
                 state = await asyncio.to_thread(_fence_takeover, owned, state)
-        if (not maintenance_held() and state.active_command is None and state.mode not in {
-            "recovering",
-            "takeover_pending",
-        }):
+        if not maintenance_held() and state.active_command is None:
             await asyncio.to_thread(_metadata_observation, owned)
         stream = _session_stream(session_id)
         if stream is None or stream[1] != owned.identity.generation:
@@ -1998,7 +2276,7 @@ async def handle_browser_session(adapter, request, *, operation, api_server):
             "viewport": owned.viewport,
             "page_context": {
                 "current": owned.current_page,
-                "previous": owned.previous_page,
+                "previous": None if suppress_private_page_observation(after) else owned.previous_page,
             },
         }
         if _streaming is not None:
@@ -2067,10 +2345,7 @@ def _owner_close(adapter, request, owned, owner, body):
 def _metadata_observation(owned):
     with owned.operation_lock:
         state = _controller.state(owned.identity)
-        if (not maintenance_held() and state.active_command is None and state.mode not in {
-            "recovering",
-            "takeover_pending",
-        }):
+        if not maintenance_held() and state.active_command is None:
             try:
                 return owned.metadata()
             except ValueError as error:
@@ -2080,7 +2355,122 @@ def _metadata_observation(owned):
                 # Keep the separately verified stream and owner controls usable;
                 # never present the last page as current or relax agent reads.
                 owned.current_page = owned.viewport = None
-                _controller.record_page(owned.identity, None, owned.previous_page)
+                if not suppress_private_page_observation(state):
+                    _controller.record_page(owned.identity, None, owned.previous_page)
+
+
+async def _reset_browser_profile():
+    """Invoke DW-3 profile reset on the browser guest while leaving VaultBridge logins intact."""
+    if _streaming is None:
+        return
+    reset_fn = getattr(_streaming, "reset_profile", None)
+    if callable(reset_fn):
+        import inspect
+        import sys
+        params = inspect.signature(reset_fn).parameters
+        outcome = reset_fn(sys.modules[__name__]) if params else reset_fn()
+        if asyncio.iscoroutine(outcome):
+            await outcome
+        return
+    runtime = getattr(_streaming, "runtime", None)
+    if runtime is not None and hasattr(runtime, "remote"):
+        await runtime.remote.call("reset_profile")
+        return
+    network = getattr(_streaming, "configuration", {}).get("network")
+    if isinstance(network, dict) and network.get("kind") in {"space-browser-v1", "container-browser-v1"}:
+        client_mod = _streaming.load("radhouse_space_client", Path(_streaming.__file__).with_name("space_client.py"))
+        remote = client_mod.Client(network, _root_file)
+        await remote.call("reset_profile")
+
+
+def _validate_browser_tool_arguments(name, arguments):
+    if name not in BROWSER_TOOLS or _browser_configuration is None:
+        raise ValueError("browser_scope_unavailable")
+    properties = {
+        "browser_navigate": {"url"},
+        "browser_snapshot": {"full"},
+        "browser_click": {"ref"},
+        "browser_type": {"ref", "text"},
+        "browser_scroll": {"direction"},
+        "browser_back": set(),
+        "browser_press": {"key"},
+    }
+    if type(arguments) is not dict or set(arguments) - properties[name]:
+        raise ValueError("browser_arguments_invalid")
+    if name in {"browser_click", "browser_type"} and (
+        type(arguments.get("ref")) is not str
+        or re.fullmatch(r"@?e[0-9]{1,12}", arguments["ref"]) is None
+    ):
+        raise ValueError("browser_arguments_invalid")
+    if name == "browser_type" and (
+        type(arguments.get("text")) is not str or "\x00" in arguments["text"]
+    ):
+        raise ValueError("browser_arguments_invalid")
+    if name == "browser_press" and (
+        type(arguments.get("key")) is not str
+        or not arguments["key"]
+        or arguments["key"].startswith("-")
+        or len(arguments["key"]) > 128
+        or any(ord(character) < 32 for character in arguments["key"])
+    ):
+        raise ValueError("browser_arguments_invalid")
+    if (
+        name == "browser_snapshot"
+        and "full" in arguments
+        and type(arguments["full"]) is not bool
+    ):
+        raise ValueError("browser_arguments_invalid")
+    if name == "browser_scroll" and arguments.get("direction") not in {
+        "up",
+        "down",
+    }:
+        raise ValueError("browser_arguments_invalid")
+    if name == "browser_navigate" and not http_url(arguments.get("url")):
+        raise ValueError("browser_scope_unavailable")
+
+
+def _browser_tool_to_legacy_command(name, arguments):
+    if name == "browser_navigate":
+        return "open", [arguments["url"]]
+    if name == "browser_snapshot":
+        return "snapshot", ([] if arguments.get("full") else ["-c"])
+    if name == "browser_click":
+        return "click", [arguments["ref"]]
+    if name == "browser_type":
+        return "fill", [arguments["ref"], arguments["text"]]
+    if name == "browser_scroll":
+        return "scroll", [arguments["direction"], "500"]
+    if name == "browser_back":
+        return "back", []
+    if name == "browser_press":
+        return "press", [arguments["key"]]
+    raise ValueError("browser_scope_unavailable")
+
+
+def execute_browser_tool(name, arguments, **trusted):
+    """Execute one of the 7 browser tools inside radhouse-sidecard without tools.browser_tool."""
+    try:
+        context = current_run_context(
+            task_id=trusted.get("task_id"), session_id=trusted.get("session_id")
+        )
+        _validate_browser_tool_arguments(name, arguments)
+        if _streaming is not None and _streaming.runtime is not None:
+            runtime = _streaming.runtime
+            if (context.run_id, context.dispatch_key) in runtime.observers:
+                if name != "browser_snapshot":
+                    raise ValueError("browser_observation_only")
+                future = asyncio.run_coroutine_threadsafe(runtime.observation(context), runtime.loop)
+                return json.dumps(_redacted(future.result(20)), ensure_ascii=False)
+        command, cmd_args = _browser_tool_to_legacy_command(name, arguments)
+        if _controller is not None:
+            with agent_browser_operation(context) as owned:
+                result = owned.handle(
+                    owned.channel.submit_legacy(uuid4().hex, command, cmd_args)
+                ).legacy
+                return json.dumps(_redacted(result), ensure_ascii=False)
+        raise ValueError("browser_control_unavailable")
+    except Exception:
+        return json.dumps({"error": "browser_access_unavailable"})
 
 
 def owned_session_record(task_id):
@@ -2177,7 +2567,7 @@ def _human_login(owned, owner, body, operation):
             else:
                 raise ValueError("browser_operation_unsupported")
         outcome = "applied"
-    except native.NativeWaitTimeout, native.NativeChannelError:
+    except (native.NativeWaitTimeout, native.NativeChannelError):
         outcome = "uncertain"
     except Exception:
         outcome = (

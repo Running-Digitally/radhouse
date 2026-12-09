@@ -66,6 +66,35 @@ def _handle(value):
     return value
 
 
+def _normalize_origin_fallback(value: str) -> str:
+    parts = urlsplit(value)
+    scheme = parts.scheme.lower()
+    host = (parts.hostname or "").lower()
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    port = parts.port
+    if (scheme == "http" and port == 80) or (scheme == "https" and port == 443):
+        port = None
+    return f"{scheme}://{host}" + (f":{port}" if port is not None else "")
+
+
+def _register_redaction_secret(secret: str) -> None:
+    registered_native = False
+    try:
+        from agent.redact import register_vault_redaction_value
+        register_vault_redaction_value(secret)
+        registered_native = True
+    except ImportError:
+        pass
+    try:
+        import sys
+        bridge = sys.modules.get("radhouse_hermes_bridge")
+        if bridge is not None and hasattr(bridge, "register_vault_redaction_value"):
+            bridge.register_vault_redaction_value(secret, sync_native=not registered_native)
+    except Exception:
+        pass
+
+
 def _origin(access):
     # Transport exceptions must reach the runtime so an uncertain native ACK
     # cannot accidentally release its control reservation.
@@ -77,7 +106,10 @@ def _origin(access):
                 or any(ord(c) < 32 for c in value)
                 or parts.port is not None and not 1 <= parts.port <= 65535):
             raise ValueError
-        from agent.vault_store import normalize_origin
+        try:
+            from agent.vault_store import normalize_origin
+        except ImportError:
+            normalize_origin = _normalize_origin_fallback
         return normalize_origin(value)
     except Exception:
         raise VaultRejected("login_origin_unavailable") from None
@@ -132,12 +164,19 @@ class VaultBridge:
         try:
             from hermes_constants import get_hermes_home
             from agent.vault_store import VaultStore
+        except ImportError:
+            self._private_paths()
+            return _StandaloneVaultStore(self.base)
+        try:
             if Path(get_hermes_home()).absolute() != self.profile_home:
                 raise ValueError
         except Exception:
             raise VaultRejected("login_profile_unavailable") from None
         self._private_paths()
-        return VaultStore(self.base)
+        try:
+            return VaultStore(self.base)
+        except Exception:
+            raise VaultRejected("login_store_unavailable") from None
 
     def _store_call(self, store, method, *args, **kwargs):
         try:
@@ -155,10 +194,7 @@ class VaultBridge:
             raise VaultRejected("login_arguments_invalid")
         origin = _origin(access)
         store = self._store()
-        from agent.redact import register_vault_redaction_value
-        # This also covers human-entered values after handback; the registry is
-        # native, profile-scoped and memory-only, not a credential isolation layer.
-        register_vault_redaction_value(password)
+        _register_redaction_secret(password)
         item = self._store_call(store, "add_item", "login", label,
                                 {"identifier_type": identifier_type, "identifier": identifier,
                                  "password": password}, origin=origin)
@@ -209,8 +245,7 @@ class VaultBridge:
         fills = select_password_fill(classified, password)
         if not fills:
             raise VaultRejected("login_field_unavailable")
-        from agent.redact import register_vault_redaction_value
-        register_vault_redaction_value(password)
+        _register_redaction_secret(password)
         # Native script reasserts the exact origin synchronously before writing.
         # Only the trusted reserved channel receives this secret-bearing string.
         result = _decoded(access.evaluate(build_fill_js(fills, expected_origin=origin, nonce=nonce), secret=True))
@@ -226,3 +261,89 @@ class VaultBridge:
 
 def _valid_local_id(value):
     return type(value) is str and re.fullmatch(r"vault_[a-f0-9]{12}", value) is not None
+
+
+class _StandaloneVaultItem:
+    def __init__(self, data):
+        self.id = data["id"]
+        self.kind = data["kind"]
+        self.label = data["label"]
+        self.origin = data["origin"]
+        self.created_at = data["created_at"]
+        self.identifier_type = data["identifier_type"]
+        self.identifier = data["identifier"]
+
+
+class _StandaloneVaultStore:
+    """Private 0600 Fernet-encrypted local login store when running standalone in radhouse-sidecard."""
+
+    def __init__(self, base: Path):
+        self.base = Path(base)
+
+    def _fernet(self):
+        from cryptography.fernet import Fernet
+        self.base.mkdir(mode=0o700, parents=True, exist_ok=True)
+        key_path = self.base / "vault.key"
+        if not key_path.exists():
+            raw = Fernet.generate_key()
+            fd = os.open(key_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(raw)
+        return Fernet(key_path.read_bytes().strip())
+
+    def _load(self):
+        enc = self.base / "vault.json.enc"
+        if not enc.exists():
+            return {"items": {}}
+        return json.loads(self._fernet().decrypt(enc.read_bytes()).decode("utf-8"))
+
+    def _save(self, payload):
+        token = self._fernet().encrypt(json.dumps(payload, separators=(",", ":")).encode("utf-8"))
+        tmp = self.base / f".vault.{secrets.token_hex(6)}.tmp"
+        fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+        try:
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(token)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(tmp, self.base / "vault.json.enc")
+        finally:
+            if tmp.exists():
+                tmp.unlink(missing_ok=True)
+
+    def add_item(self, kind, label, secret, *, origin):
+        from datetime import datetime, timezone
+        data = self._load()
+        handle = "vault_" + secrets.token_hex(6)
+        meta = {
+            "id": handle,
+            "kind": kind,
+            "label": label,
+            "origin": origin,
+            "created_at": datetime.now(timezone.utc).isoformat(),
+            "identifier_type": secret["identifier_type"],
+            "identifier": secret["identifier"],
+        }
+        data["items"][handle] = {"meta": meta, "secret": dict(secret)}
+        self._save(data)
+        return _StandaloneVaultItem(meta)
+
+    def list_items(self):
+        data = self._load()
+        return [_StandaloneVaultItem(entry["meta"]) for entry in data.get("items", {}).values()]
+
+    def get_meta(self, handle):
+        entry = self._load().get("items", {}).get(handle)
+        return _StandaloneVaultItem(entry["meta"]) if entry else None
+
+    def resolve_secret(self, handle):
+        entry = self._load().get("items", {}).get(handle)
+        return dict(entry["secret"]) if entry else None
+
+    def remove_item(self, handle):
+        data = self._load()
+        existed = handle in data.get("items", {})
+        if existed:
+            del data["items"][handle]
+            self._save(data)
+        return existed

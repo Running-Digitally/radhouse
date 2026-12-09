@@ -119,7 +119,8 @@ def test_queued_attachments_and_choices_are_immutable(chat):
     reopened = ChatService(ChatStore(service.store.path), hermes.client, owner_id="alice", clock=lambda:1001)
     hermes.status = "completed";reopened.poll("alice")
     assert "Original reference" in hermes.requests[1][1]["input"]
-    assert "Frozen excerpt" in hermes.requests[1][1]["input"]
+    assert "Frozen excerpt" in hermes.requests[1][1]["instructions"]
+    assert "Frozen excerpt" not in hermes.requests[1][1]["input"]
     assert hermes.requests[1][1]["model"] == "alpha"
     assert hermes.requests[1][1]["model_options"] == options["runtime"]["model_options"]
 

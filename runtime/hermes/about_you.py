@@ -19,17 +19,31 @@ def _empty_source(target, filename, state, *, modified=None):
 
 
 def _parse_entries(raw):
-    from tools.memory_tool_store import MemoryStore
-    return MemoryStore._parse_entries(raw)
+    try:
+        from tools.memory_tool_store import MemoryStore
+        return MemoryStore._parse_entries(raw)
+    except ImportError:
+        return [entry.strip() for entry in raw.split("\n§\n") if entry.strip()]
 
 
 def _scrub(text):
-    from agent.redact import REDACTION_UNAVAILABLE, redact_for_egress
-    from radhouse_hermes_bridge import _redacted
-    value = redact_for_egress(_redacted(text))
-    if value == REDACTION_UNAVAILABLE:
-        raise ValueError("memory_redaction_unavailable")
-    return value
+    try:
+        from agent.redact import REDACTION_UNAVAILABLE, redact_for_egress
+        from radhouse_hermes_bridge import _redacted
+        value = redact_for_egress(_redacted(text))
+        if value == REDACTION_UNAVAILABLE:
+            raise ValueError("memory_redaction_unavailable")
+        return value
+    except ImportError:
+        import importlib.util
+        import sys
+        bridge = sys.modules.get("radhouse_hermes_bridge")
+        if bridge is None:
+            spec = importlib.util.spec_from_file_location("radhouse_hermes_bridge", Path(__file__).with_name("bridge.py"))
+            bridge = importlib.util.module_from_spec(spec)
+            sys.modules[spec.name] = bridge
+            spec.loader.exec_module(bridge)
+        return bridge._redacted(text)
 
 
 def _read_source(directory, target, filename, scrub):
@@ -101,8 +115,17 @@ async def handle_about_you(adapter, request):
     if request.query:
         return web.json_response({"error": "memory_invalid_request"}, status=400)
     try:
-        from hermes_constants import get_hermes_home
-        value = await asyncio.to_thread(read_saved_memory, get_hermes_home())
+        home = getattr(adapter, "hermes_home", None)
+        if home is None:
+            try:
+                from hermes_constants import get_hermes_home
+                home = get_hermes_home()
+            except ImportError:
+                env_home = os.environ.get("RADHOUSE_HERMES_HOME") or os.environ.get("HERMES_HOME")
+                if not env_home:
+                    raise ValueError("memory_unavailable") from None
+                home = Path(env_home)
+        value = await asyncio.to_thread(read_saved_memory, Path(home))
     except Exception:
         # Native exceptions can contain profile paths or source text.
         return web.json_response({"error": "memory_unavailable"}, status=503,

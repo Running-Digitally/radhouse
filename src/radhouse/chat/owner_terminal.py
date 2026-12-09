@@ -22,11 +22,12 @@ CONTEXT_BYTES = 8192
 
 
 class HermesTerminalClient:
-    def __init__(self, endpoint, bearer_token, *, transport=None):
+    def __init__(self, endpoint, bearer_token, *, transport=None, allow_private_http=None):
         # Native polls wait up to 15s; writes can backpressure for 10s. Keep
         # acknowledgements connected and never retry an uncertain command.
         self._client = HermesRunsClient(endpoint, bearer_token, transport=transport,
-            connect_timeout=2, read_timeout=20, request_deadline=25)
+            connect_timeout=2, read_timeout=20, request_deadline=25,
+            allow_private_http=allow_private_http)
 
     def close(self):
         self._client.close()
@@ -34,7 +35,7 @@ class HermesTerminalClient:
     def call(self, operation, body):
         if operation not in OPERATIONS:
             raise ValueError("invalid_terminal_operation")
-        value, _ = self._client._request("POST", f"v1/owner-terminal/{operation}",
+        value, _ = self._client.sidecar_request("POST", f"v1/owner-terminal/{operation}",
             expected_status=200, body=body)
         return value
 

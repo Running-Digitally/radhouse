@@ -36,38 +36,148 @@ def _openai_thinking(model):
         "can_disable": model == "gpt-6.1-terra", "can_enable": False}
 
 
-def patch_selected_run(source):
-    """Lock only marked selections to their admitted runtime and disable fallback.
+def _normalize_hermes_reasoning(caps):
+    if not isinstance(caps, dict):
+        return {"state": "unknown", "choices": [], "can_disable": False, "can_enable": False}
+    reasoning = caps.get("reasoning") if isinstance(caps.get("reasoning"), dict) else caps
+    if reasoning.get("supported") is False or reasoning.get("supports_reasoning") is False:
+        return {"state": "unsupported", "choices": [], "can_disable": False, "can_enable": False}
+    if reasoning.get("supported") is True or reasoning.get("supports_reasoning") is True:
+        raw_efforts = reasoning.get("efforts") or reasoning.get("supported_efforts") or reasoning.get("choices") or []
+        choices = [
+            str(item).strip().lower()
+            for item in raw_efforts
+            if isinstance(item, str) and item.strip().lower() in {"minimal", "low", "medium", "high", "xhigh", "max"}
+        ]
+        choices = list(dict.fromkeys(choices))
+        can_disable = bool(reasoning.get("can_disable", "none" in (raw_efforts or []) or "off" in (raw_efforts or [])))
+        can_enable = bool(reasoning.get("can_enable", False))
+        return {"state": "supported", "choices": choices, "can_disable": can_disable, "can_enable": can_enable}
+    return {"state": "unknown", "choices": [], "can_disable": False, "can_enable": False}
 
-    The source-pinned base overlay adds the unique ``disable_tools`` launch
-    keyword. Reject a changed call shape rather than patching another executor.
-    """
-    anchor = "            disable_tools=disable_tools,\n"
-    if source.count(anchor) != 1:
-        raise ValueError("hermes_inference_overlay_context_mismatch")
-    tree = ast.parse(source)
-    launches = [node for node in ast.walk(tree) if isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Name) and node.func.id == "_RunLaunch"]
-    if len(launches) != 1:
-        raise ValueError("hermes_inference_overlay_context_mismatch")
-    kwargs = next((keyword.value for keyword in launches[0].keywords if keyword.arg == "agent_kwargs"), None)
-    if (not isinstance(kwargs, ast.Call) or not isinstance(kwargs.func, ast.Name)
-            or kwargs.func.id != "dict" or any(keyword.arg == "confirmed_runtime_lock" for keyword in kwargs.keywords)):
-        raise ValueError("hermes_inference_overlay_context_mismatch")
-    disable = [keyword.value for keyword in kwargs.keywords if keyword.arg == "disable_tools"]
-    if len(disable) != 1 or not isinstance(disable[0], ast.Name) or disable[0].id != "disable_tools":
-        raise ValueError("hermes_inference_overlay_context_mismatch")
-    result = source.replace(anchor,
-        anchor + '            confirmed_runtime_lock=(body.get("radhouse_inference") is True),\n', 1)
-    patched = ast.parse(result)
-    launch = next(node for node in ast.walk(patched) if isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Name) and node.func.id == "_RunLaunch")
-    kwargs = next(keyword.value for keyword in launch.keywords if keyword.arg == "agent_kwargs")
-    flags = [keyword.value for keyword in kwargs.keywords if keyword.arg == "confirmed_runtime_lock"]
-    expected = ast.parse('body.get("radhouse_inference") is True', mode="eval").body
-    if len(flags) != 1 or ast.dump(flags[0]) != ast.dump(expected):
-        raise ValueError("hermes_inference_overlay_context_mismatch")
-    return result
+
+def normalize_hermes_model_options(payload, *, now=None):
+    """Normalize stock Hermes v1.0.0 GET /api/model/options into radhouse.inference.v1."""
+    checked = datetime.fromtimestamp(now if now is not None else time.time(), timezone.utc).isoformat()
+    empty = {"schema": SCHEMA, "state": "unavailable", "checked_at": checked,
+             "engine": None, "current_model": None, "engines": [], "models": []}
+    if not isinstance(payload, dict):
+        return empty
+    providers = payload.get("providers")
+    if not isinstance(providers, list):
+        return empty
+    current_provider = str(payload.get("provider") or "").strip() or None
+    current_model = str(payload.get("model") or "").strip() or None
+    engines, models, seen_engines, seen_models = [], [], set(), set()
+    for row in providers:
+        if not isinstance(row, dict):
+            continue
+        slug = str(row.get("slug") or row.get("provider") or row.get("id") or "").strip()
+        if not _identifier(slug) or slug in seen_engines:
+            continue
+        configured = row.get("configured")
+        if configured is False and slug != current_provider:
+            continue
+        label = str(row.get("label") or row.get("display_name") or row.get("name") or slug).strip()
+        if not _identifier(label):
+            label = slug
+        raw_models = row.get("models") or []
+        if not isinstance(raw_models, list):
+            raw_models = []
+        caps_map = row.get("capabilities") if isinstance(row.get("capabilities"), dict) else {}
+        row_default = str(row.get("default_model") or row.get("current_model") or (current_model if slug == current_provider else "") or "").strip()
+        provider_models = []
+        for entry in raw_models:
+            model_id = entry.get("id") if isinstance(entry, dict) else entry
+            if not _identifier(model_id) or (slug, model_id) in seen_models:
+                continue
+            seen_models.add((slug, model_id))
+            model_label = entry.get("label") if isinstance(entry, dict) and _identifier(entry.get("label")) else model_id
+            model_caps = entry.get("capabilities") if isinstance(entry, dict) and isinstance(entry.get("capabilities"), dict) else caps_map.get(model_id)
+            provider_models.append({
+                "provider": slug,
+                "id": model_id,
+                "label": model_label,
+                "available": True,
+                "reason": None,
+                "thinking": _normalize_hermes_reasoning(model_caps),
+            })
+        if not row_default and provider_models:
+            row_default = provider_models[0]["id"]
+        if not _identifier(row_default):
+            continue
+        seen_engines.add(slug)
+        available = bool(provider_models)
+        engines.append({"id": slug, "label": label, "available": available, "current_model": row_default})
+        if not provider_models:
+            models.append({"provider": slug, "id": row_default, "label": row_default,
+                           "available": False, "reason": "not_offered",
+                           "thinking": {"state": "unknown", "choices": [], "can_disable": False, "can_enable": False}})
+        else:
+            models.extend(provider_models)
+        if len(engines) >= 4:
+            break
+    if not engines:
+        return empty
+    primary = next((item for item in engines if item["id"] == current_provider), engines[0])
+    default_model = current_model if _identifier(current_model) else primary["current_model"]
+    state = "available" if any(row["available"] for row in models) else "unavailable"
+    return {
+        "schema": SCHEMA,
+        "state": state,
+        "checked_at": checked,
+        "engine": {"id": primary["id"], "label": primary["label"]},
+        "current_model": default_model,
+        "engines": engines,
+        "models": models,
+    }
+
+
+class HermesHttpInferenceCatalog:
+    """Discover model options from stock unpatched Hermes v1.0.0 GET /api/model/options."""
+
+    def __init__(self, fetch_options, *, clock=time.time):
+        self.fetch_options = fetch_options
+        self.clock = clock
+        self.lock = Lock()
+        self.cached = None
+        self.until = 0
+
+    def options(self, *, refresh=False):
+        with self.lock:
+            now = self.clock()
+            if not refresh and self.cached is not None and now < self.until:
+                return deepcopy(self.cached)
+            try:
+                raw = self.fetch_options(refresh=refresh)
+                result = normalize_hermes_model_options(raw, now=now)
+            except Exception:
+                checked = datetime.fromtimestamp(now, timezone.utc).isoformat()
+                result = {"schema": SCHEMA, "state": "unavailable", "checked_at": checked,
+                          "engine": None, "current_model": None, "engines": [], "models": []}
+            self.cached, self.until = result, now + CACHE_SECONDS
+            return deepcopy(result)
+
+    def admission_error(self, body):
+        if not any(key in body for key in ("provider", "model", "model_options")):
+            return None
+        catalog = self.options()
+        if catalog["state"] != "available" or catalog["engine"] is None:
+            return "inference_catalog_unavailable"
+        provider = body.get("provider") or catalog["engine"]["id"]
+        engines = catalog.get("engines") or []
+        if engines and not any(engine["id"] == provider and engine["available"] for engine in engines):
+            return "inference_selection_changed"
+        row = next(
+            (item for item in catalog["models"]
+             if item["id"] == body.get("model") and item.get("provider", catalog["engine"]["id"]) == provider),
+            None,
+        )
+        if row is None or not row["available"]:
+            return "inference_model_unavailable"
+        if "model_options" not in body:
+            return None
+        return NativeInferenceCatalog._reasoning_error(body["model_options"], row["thinking"])
 
 
 @dataclass(frozen=True)
@@ -529,14 +639,24 @@ class EnrolledInferenceCatalog:
 
 
 def _catalog(adapter):
-    from hermes_constants import get_hermes_home
+    custom = getattr(adapter, "_radhouse_inference_catalog", None)
+    if custom is not None:
+        return custom
+    try:
+        from hermes_constants import get_hermes_home
+        profile = str(get_hermes_home())
+    except ImportError:
+        profile = str(getattr(adapter, "hermes_home", None) or "sidecar-default")
     # Routed profiles on one adapter must never reuse another profile's engine metadata.
     catalogs = getattr(adapter, "_radhouse_inference_catalogs", None)
     if catalogs is None:
         catalogs = adapter._radhouse_inference_catalogs = {}
-    profile = str(get_hermes_home())
     if profile not in catalogs:
-        catalogs[profile] = EnrolledInferenceCatalog()
+        fetcher = getattr(adapter, "fetch_hermes_model_options", None)
+        if callable(fetcher):
+            catalogs[profile] = HermesHttpInferenceCatalog(fetcher)
+        else:
+            catalogs[profile] = EnrolledInferenceCatalog()
     return catalogs[profile]
 
 
@@ -557,10 +677,12 @@ async def inference_admission_error(adapter, body):
     """Call only for a genuinely new run, after durable replay lookup."""
     if body.get("radhouse_inference") is not True:
         return None
-    override = adapter._session_model_override_for(body.get("session_id"))
+    override_fn = getattr(adapter, "_session_model_override_for", None)
+    override = override_fn(body.get("session_id")) if callable(override_fn) else None
     if override and (override.get("model") != body.get("model") or override.get("provider") != body.get("provider")):
         return "inference_selection_changed"
-    route = adapter._resolve_route(body.get("model"))
+    route_fn = getattr(adapter, "_resolve_route", None)
+    route = route_fn(body.get("model")) if callable(route_fn) else None
     if route and any(key in route for key in ("base_url", "api_key", "command", "args", "api_mode", "extra_headers", "request_overrides")):
         return "inference_selection_changed"
     if route and (route.get("model", body.get("model")) != body.get("model")
