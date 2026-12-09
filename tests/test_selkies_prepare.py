@@ -63,6 +63,23 @@ def test_selkies_mpl2_license_provenance_and_source_lock_metadata():
     assert lock['selkies_license'] == 'MPL-2.0'
     assert lock['selkies_commit'] == '1aefc6ab475603d02a59c4ddec8790cee4c8d992'
     assert set(lock['supported_platforms']) >= {'linux/amd64', 'linux/arm64'}
+    runtimes = lock['browser_runtimes']
+    assert runtimes['linux/amd64']['distribution'] == 'chrome_for_testing'
+    assert runtimes['linux/amd64']['chromium_binary_sha256'] == lock['chromium_binary_sha256']
+    assert runtimes['linux/amd64']['managed_policy_path'] == '/etc/opt/chrome_for_testing/policies/managed/radhouse.json'
+    assert runtimes['linux/arm64']['distribution'] == 'debian_chromium'
+    assert runtimes['linux/arm64']['binary_path'] == '/usr/bin/chromium'
+    assert runtimes['linux/arm64']['managed_policy_path'] == '/etc/chromium/policies/managed/radhouse.json'
     assert 'https://github.com/selkies-project/selkies' in license_text
     assert '1aefc6ab475603d02a59c4ddec8790cee4c8d992' in license_text
     assert 'MPL-2.0' in license_text
+
+
+def test_verify_native_provenance_rejects_drifted_browser_runtime_sha(tmp_path):
+    lock = fixture(tmp_path)
+    lock['chromium_binary_sha256'] = '1' * 64
+    lock['browser_runtimes'] = {
+        'linux/amd64': {'distribution': 'chrome_for_testing', 'chromium_binary_sha256': '2' * 64},
+    }
+    with patch.object(p, 'HERE', tmp_path), pytest.raises(ValueError, match='browser_runtime_provenance_mismatch'):
+        p.verify_native_provenance(lock)

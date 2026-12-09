@@ -183,6 +183,7 @@
 
     stop() {
       this.streamPresenter?.clear();
+      this._resetReturnFocus = null;
       if(this.resetDialog?.open){this.resetDialog.returnValue="";this.resetDialog.close();}
       this.actionGeneration++;this.actionToken=null;this.actionPending=false;
       this._cancel(); this._clearImage();
@@ -222,7 +223,7 @@
       this.openButton = this._button("Open browser",()=>this._act("/chat/browser/open",{}),"browser");
       this.openButton.classList.add("primary");
       this.reconnectBrowser = this._button("Reconnect browser",()=>this._act("/chat/browser",undefined,{method:"GET"}),"refresh");
-      this.launcherResetButton = this._button("Reset browser data",()=>this._openResetDialog(),"refresh");
+      this.launcherResetButton = this._button("Reset browser data",()=>this._openResetDialog(this.launcherResetButton),"refresh");
       this.launcherResetButton.classList.add("browser-reset-trigger");
       this.launcherResetButton.hidden = true;
       this.launcher.append(this.illustration,this.launchCaption,this.openButton,this.reconnectBrowser,this.launcherResetButton);
@@ -251,7 +252,7 @@
       this.returnButton = this._button("Return to agent",()=>this._return(),"agent");
       this.closeButton = this._button("Close browser",()=>this._act("/chat/browser/control/close",this._binding()),"close");
       this.closeButton.classList.add("browser-close");
-      this.resetButton = this._button("Reset browser data",()=>this._openResetDialog(),"refresh");
+      this.resetButton = this._button("Reset browser data",()=>this._openResetDialog(this.resetButton),"refresh");
       this.resetButton.classList.add("browser-reset");
       this.reconnectButton = this._button("Reconnect controls",()=>this._reconnectControls(),"refresh");
       this.sessionActions.append(this.take,this.returnButton,this.reconnectButton,this.resetButton,this.closeButton);
@@ -313,7 +314,7 @@
       dialog.className = "browser-reset-dialog";
       dialog.setAttribute("aria-labelledby", "browser-reset-title-" + uid);
       dialog.setAttribute("aria-describedby", "browser-reset-desc-" + uid);
-      const heading = document.createElement("h1");
+      const heading = document.createElement("h2");
       heading.id = "browser-reset-title-" + uid;
       heading.textContent = "Reset browser data?";
       const summary = document.createElement("p");
@@ -334,25 +335,51 @@
       confirm.textContent = "Reset browser data";
       form.append(cancel, confirm);
       dialog.append(heading, summary, form);
+      this._resetReturnFocus = null;
       dialog.addEventListener("close", () => {
         const choice = dialog.returnValue;
         dialog.returnValue = "";
-        if (choice === "reset") void this._resetBrowserData();
+        const target = this._resetReturnFocus;
+        this._resetReturnFocus = null;
+        if (choice === "reset") {
+          void this._resetBrowserData().finally(() => this._restoreResetFocus(target));
+        } else {
+          this._restoreResetFocus(target);
+        }
       });
       document.body.append(dialog);
       this.resetDialog = dialog;
     }
 
-    _openResetDialog() {
-      if (!this.controlEnabled || this.actionPending || this._canMove() || !this.resetDialog) return;
+    _resetBlocked() {
+      return this.active && (this.control?.mode === "agent" || this.control?.mode === "recovering");
+    }
+
+    _restoreResetFocus(target) {
+      const candidates = [target, this.launcherResetButton, this.resetButton, this.openButton];
+      for (const candidate of candidates) {
+        if (candidate && candidate.isConnected && !candidate.hidden && !candidate.disabled && !candidate.closest("[hidden]")) {
+          candidate.focus();
+          return;
+        }
+      }
+    }
+
+    _openResetDialog(opener = null) {
+      if (!this.controlEnabled || this.actionPending || this._canMove() || this._resetBlocked() || !this.resetDialog) return;
+      this._resetReturnFocus = opener || (document.activeElement instanceof HTMLElement ? document.activeElement : null);
       if (!this.resetDialog.open) this.resetDialog.showModal();
     }
 
     async _resetBrowserData() {
-      if (!this.controlEnabled || this.actionPending || this._canMove()) return;
+      if (!this.controlEnabled || this.actionPending || this._canMove() || this._resetBlocked()) return;
       const body = this.active ? this._binding() : {};
       const value = await this._act("/chat/browser/reset", body);
       if (value) {
+        this.preferences = null;
+        this.suggestions?.replaceChildren();
+        this.addressEdited = false;
+        if (this.address) this.address.value = "";
         this.actionNotice = "Browser data reset. Cookies, site storage, and history were erased; Vault logins remain intact.";
         this._renderControlState();
       }
@@ -394,6 +421,12 @@
       this.toolbar.hidden=!this.controlEnabled || !this.active;
       this.actions.hidden=!this.controlEnabled || !this.active;
       this.keyboard.hidden=!this._human();
+      if(value?.profile_reset===true){
+        this.preferences=null;
+        this.suggestions?.replaceChildren();
+        this.addressEdited=false;
+        if(this.address)this.address.value="";
+      }
       if(state==="idle")this.addressEdited=false;
       if(!this.addressEdited && document.activeElement!==this.address)this.address.value=value?.url || "";
       if(state!=="live")this._clearSecrets();
@@ -438,9 +471,13 @@
       this.reconnectButton.hidden=!this.inputUnconfirmed || !human;
       this.reconnectButton.disabled=this.actionPending;
       this.returnButton.title=this.canReturn ? "" : "Your assistant’s current reply is still finishing.";
+      const resetBlocked=this._resetBlocked();
+      if(this.resetDialog?.open && (resetBlocked || this._canMove())){this.resetDialog.returnValue="";this.resetDialog.close();}
       this.resetButton.hidden=!this.active || !this.controlEnabled;
-      this.resetButton.disabled=this.actionPending || this._canMove();
-      this.resetButton.title=this._canMove()?"Move control here before resetting browser data.":"";
+      this.resetButton.disabled=this.actionPending || this._canMove() || resetBlocked;
+      this.resetButton.title=this._canMove()?"Move control here before resetting browser data."
+        :this.control?.mode==="agent"?"Take control or wait for your assistant to finish before resetting browser data."
+        :this.control?.mode==="recovering"?"Wait for browser recovery to finish before resetting browser data.":"";
       this.closeButton.disabled=this.actionPending || this._canMove();
       this.closeButton.title=this._canMove()?"Move control here before closing this browser.":"";
       this.loginToggle.hidden=!human || !this.vaultEnabled;

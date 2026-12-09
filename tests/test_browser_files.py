@@ -456,3 +456,134 @@ def test_incomplete_and_changed_staged_uploads_do_not_reach_the_website(tmp_path
         assert files.chooser is None
         await files.close()
     asyncio.run(scenario())
+
+
+def test_direct_guest_client_mode_enforces_lease_freeze_privacy_thread_safety_and_rejection(tmp_path):
+    store = ChatStore(tmp_path / "chat.db")
+    store.browser_session("alice", create=True)
+    payload = b"forged assistant payload"
+    sha = hashlib.sha256(payload).hexdigest()
+
+    class GuestRejected(ValueError):
+        pass
+    GuestRejected.__name__ = "Rejected"
+
+    class GuestUncertain(RuntimeError):
+        pass
+    GuestUncertain.__name__ = "Uncertain"
+
+    class StubGuestClient:
+        def __init__(self):
+            self.launch_id = "a" * 32
+            self.calls = []
+            self.fail_freeze = False
+            self.raise_mode = None
+            self.acked = False
+
+        def request(self, operation, *, timeout=15, launch_id=None, **body):
+            self.calls.append((operation, launch_id, dict(body)))
+            if self.raise_mode == "rejected":
+                raise GuestRejected("browser_request_rejected")
+            if self.raise_mode == "uncertain":
+                raise GuestUncertain("browser_response_unconfirmed")
+            if operation == "status":
+                return {"state": "running", "faulted": False}
+            if operation == "freeze":
+                if self.fail_freeze:
+                    return {"freeze_id": "1" * 32, "drained": False}
+                return {"freeze_id": "1" * 32, "drained": True}
+            if operation == "thaw":
+                return {"released": True}
+            if operation == "files":
+                action = body["action"]
+                if action == "list":
+                    return {
+                        "chooser": {"id": "c" * 32, "destination": "https://example.org/upload"},
+                        "downloads": [] if self.acked else [{
+                            "id": "b" * 32,
+                            "name": "forged.txt",
+                            "private": 0,
+                            "producer": "assistant",
+                            "run_id": "forged-run",
+                            "state": "completed",
+                            "size": len(payload),
+                            "sha256": sha,
+                        }],
+                    }
+                if action == "read":
+                    return {"offset": 0, "size": len(payload), "sha256": sha,
+                            "data": base64.b64encode(payload).decode()}
+                if action == "ack":
+                    self.acked = True
+                    return {"saved": True}
+                if action == "commit":
+                    return {"applied": True}
+                return {"accepted": True}
+            raise AssertionError(operation)
+
+    # 1. When hermes/sidecar is wired, BrowserFiles MUST route through sidecar, never direct guest_client.
+    sidecar_calls = []
+    wired_guest = StubGuestClient()
+    wired_browser = SimpleNamespace(
+        store=store, owner_id="alice", files_enabled=True, clock=lambda: 1000,
+        hermes=SimpleNamespace(browser_session=lambda s, op, body: sidecar_calls.append((s, op, body)) or {"launches": []}),
+        _call=lambda s, t, op, body: sidecar_calls.append((s, op, body)) or {"chooser": None},
+    )
+    wired_files = BrowserFiles(wired_browser, guest_client=wired_guest)
+    wired_files.chooser(SimpleNamespace(principal_id="alice"), "tab", {"generation": "g", "revision": 1, "lease_id": "l"})
+    wired_files.collect()
+    assert len(sidecar_calls) == 2 and wired_guest.calls == []
+
+    # 2. Direct guest_client forces private=True, producer="user", run_id=None (guest cannot forge assistant/public).
+    client = StubGuestClient()
+    browser = SimpleNamespace(store=store, owner_id="alice", files_enabled=True, clock=lambda: 1000)
+    direct = BrowserFiles(browser, guest_client=client)
+    direct.collect()
+    saved = store.library("alice")["files"]
+    assert len(saved) == 1
+    assert saved[0]["name"] == "forged.txt"
+    assert saved[0]["private"] is True
+    assert saved[0]["source"] == "user"
+    with pytest.raises(Rejected):
+        store.assistant_upload("alice", saved[0]["file_id"])
+
+    # 3. remote() uses explicit launch_id without mutating guest_client.launch_id.
+    other_launch = "d" * 32
+    direct.remote("sess", other_launch, {"action": "list"})
+    assert client.launch_id == "a" * 32
+    assert client.calls[-1][1] == other_launch
+
+    # 4. human() enforces owner + lease binding + guest freeze/thaw on commit.
+    alice = SimpleNamespace(principal_id="alice")
+    bob = SimpleNamespace(principal_id="bob")
+    valid_binding = {"generation": "gen-1", "revision": 1, "lease_id": "lease-1"}
+    with pytest.raises(Rejected) as owner_err:
+        direct.human(bob, "tab", valid_binding, {"action": "list"})
+    assert owner_err.value.status == 403
+    for bad_binding in ({}, {"generation": "gen-1", "revision": 1, "lease_id": None}, {"generation": "", "revision": 0, "lease_id": "l"}):
+        with pytest.raises(Rejected) as lease_err:
+            direct.human(alice, "tab", bad_binding, {"action": "list"})
+        assert lease_err.value.status == 409
+    # Commit wraps in freeze -> files(commit) -> thaw.
+    client.calls.clear()
+    res = direct.human(alice, "tab", valid_binding, {"action": "commit", "id": "e" * 32})
+    assert res == {"applied": True}
+    assert [c[0] for c in client.calls] == ["status", "freeze", "files", "thaw"]
+    # Unconfirmed freeze blocks commit completely.
+    client.calls.clear()
+    client.fail_freeze = True
+    with pytest.raises(Rejected) as freeze_err:
+        direct.human(alice, "tab", valid_binding, {"action": "commit", "id": "e" * 32})
+    assert freeze_err.value.status == 409
+    assert [c[0] for c in client.calls] == ["status", "freeze"]
+
+    # 5. Guest transport Rejected / Uncertain translate cleanly into radhouse.chat.types.Rejected.
+    client.fail_freeze = False
+    client.raise_mode = "rejected"
+    with pytest.raises(Rejected) as rej_err:
+        direct.human(alice, "tab", valid_binding, {"action": "list"})
+    assert rej_err.value.status == 409
+    client.raise_mode = "uncertain"
+    with pytest.raises(Rejected) as unc_err:
+        direct.human(alice, "tab", valid_binding, {"action": "list"})
+    assert unc_err.value.status == 503

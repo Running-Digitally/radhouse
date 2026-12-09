@@ -82,6 +82,13 @@ class LaunchJournal:
             raise protocol.Rejected('stale_browser_request')
         return None
 
+    def retire(self, identity):
+        with self.database:
+            self.database.execute(
+                'UPDATE launches SET retired=1 WHERE id=? AND sandbox=? AND retired=0',
+                (identity, self.sandbox),
+            )
+
     def active(self, identity):
         return self.database.execute('SELECT sandbox,retired FROM launches WHERE id=?', (identity,)).fetchone() == (self.sandbox, 0)
 
@@ -226,6 +233,7 @@ class Gateway:
             return web.Response(status=429)
         try:
             body = await request.read() if control else None
+            envelope = None
             if control:
                 try:
                     envelope = protocol.request(json.loads(body))
@@ -276,7 +284,18 @@ class Gateway:
                     if size > (MAX_BODY if control else MAX_ASSET):
                         raise ValueError('browser_response_limit')
                     chunks.append(chunk)
-                return web.Response(status=response.status, body=b''.join(chunks), headers={
+                raw = b''.join(chunks)
+                if control and response.status == 200 and envelope is not None and envelope['op'] in {'stop', 'status'}:
+                    try:
+                        reply = json.loads(raw)
+                    except ValueError:
+                        reply = None
+                    if (isinstance(reply, dict)
+                            and all(reply.get(k) == envelope[k] for k in ('schema', 'launch_id', 'request_id', 'sequence'))
+                            and isinstance(reply.get('data'), dict)
+                            and reply['data'].get('state') == 'retired'):
+                        self.journal.retire(envelope['launch_id'])
+                return web.Response(status=response.status, body=raw, headers={
                     'Content-Type': response.headers.get('Content-Type', 'application/octet-stream'),
                     'Cache-Control': 'no-store'})
         except Exception:

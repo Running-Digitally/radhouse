@@ -75,21 +75,26 @@ def _sha256_file(path):
         return hashlib.file_digest(stream_file, "sha256").hexdigest()
 
 
+def _fsync_dir(path):
+    dfd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(dfd)
+    finally:
+        os.close(dfd)
+
+
 def _write_private_json(path, value):
     temporary = path.with_name(f"{path.name}.tmp.{secrets.token_hex(8)}")
     descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     try:
         with os.fdopen(descriptor, "w", encoding="utf-8") as stream_file:
+            os.fchmod(stream_file.fileno(), 0o600)
             json.dump(value, stream_file, indent=2, sort_keys=True)
             stream_file.write("\n")
             stream_file.flush()
             os.fsync(stream_file.fileno())
         os.replace(temporary, path)
-        dfd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            os.fsync(dfd)
-        finally:
-            os.close(dfd)
+        _fsync_dir(path.parent)
     except BaseException:
         temporary.unlink(missing_ok=True)
         raise
@@ -98,16 +103,23 @@ def _write_private_json(path, value):
 def has_running_chrome_processes(profile_path, proc=Path("/proc")):
     """Return True if any live process owned by this UID uses profile_path."""
     if not proc.is_dir():
+        if sys.platform.startswith("linux"):
+            raise protocol.Uncertain("chrome_process_check_unavailable")
         return False
-    marker = ("--user-data-dir=" + str(Path(profile_path))).encode("utf-8")
+    target = os.fsencode(str(Path(profile_path)))
+    marker = b"--user-data-dir=" + target
     uid = os.getuid()
     for entry in proc.glob("[0-9]*"):
         try:
             if entry.stat().st_uid != uid:
                 continue
             raw = (entry / "cmdline").read_bytes()
-            if marker in raw:
+            argv = [arg for arg in raw.split(b"\x00") if arg]
+            if marker in argv:
                 return True
+            for idx in range(len(argv) - 1):
+                if argv[idx] == b"--user-data-dir" and argv[idx + 1] == target:
+                    return True
         except (FileNotFoundError, ProcessLookupError, PermissionError, OSError):
             continue
     return False
@@ -131,6 +143,12 @@ def clean_stale_singleton_artifacts(chrome_profile, *, processes_gone=False, pro
     return cleaned
 
 
+def _require_owned_dir_no_symlink(path, *, error="private_profile_required"):
+    info = path.lstat()
+    if path.is_symlink() or not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
+        raise RuntimeError(error)
+
+
 def prune_transient_caches(chrome_profile):
     """Remove transient Chromium caches prior to a quiesced checkpoint."""
     chrome_profile = Path(chrome_profile)
@@ -138,20 +156,30 @@ def prune_transient_caches(chrome_profile):
     pruned = []
     targets = [chrome_profile / name for name in PRUNE_CACHE_DIRS]
     default_dir = chrome_profile / "Default"
-    if default_dir.exists() and not default_dir.is_symlink():
+    if default_dir.exists() or default_dir.is_symlink():
         _require_private_dir(default_dir, error="private_profile_required")
         targets.extend(default_dir / name for name in PRUNE_CACHE_DIRS)
-        targets.extend(default_dir / rel for rel in PRUNE_DEFAULT_SUBDIRS)
+        for rel in PRUNE_DEFAULT_SUBDIRS:
+            rel_path = Path(rel)
+            current = default_dir
+            skip = False
+            for part in rel_path.parts[:-1]:
+                current = current / part
+                if current.exists() or current.is_symlink():
+                    _require_owned_dir_no_symlink(current, error="private_profile_required")
+                else:
+                    skip = True
+                    break
+            if not skip:
+                targets.append(default_dir / rel_path)
     for target in targets:
-        if not (target.exists() or target.is_symlink()):
-            continue
         if target.is_symlink():
-            target.unlink(missing_ok=True)
+            raise RuntimeError("private_profile_required")
+        if not target.exists():
             continue
-        info = target.lstat()
-        if stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid():
-            shutil.rmtree(target)
-            pruned.append(str(target.relative_to(chrome_profile)))
+        _require_owned_dir_no_symlink(target, error="private_profile_required")
+        shutil.rmtree(target)
+        pruned.append(str(target.relative_to(chrome_profile)))
     return pruned
 
 
@@ -197,8 +225,12 @@ class Guest:
         self.profiles_dir.mkdir(mode=0o700, exist_ok=True)
         _require_private_dir(self.profiles_dir)
         db_path = self.state / "launches.sqlite3"
-        if not db_path.exists():
-            fd = os.open(db_path, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        fd = os.open(db_path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        try:
+            db_info = os.fstat(fd)
+            if not stat.S_ISREG(db_info.st_mode) or db_info.st_uid != os.getuid() or db_info.st_mode & 0o077:
+                raise RuntimeError("private_state_required")
+        finally:
             os.close(fd)
         self.database = sqlite3.connect(db_path)
         self.database.execute("CREATE TABLE IF NOT EXISTS launches (id TEXT PRIMARY KEY, state TEXT NOT NULL)")
@@ -215,7 +247,9 @@ class Guest:
         self.profile_id = DEFAULT_PROFILE_ID
         self.profile_epoch = 0
         self.profile_dir = None
+        self.directory = None
         self._profile_lock_fd = None
+        self._process_groups = set()
         self.sequence = 0
         self.command_lock = asyncio.Lock()
         self.grants = protocol.GrantFence()
@@ -310,30 +344,86 @@ class Guest:
         return {"state": state, "connected": connected,
                 "faulted": self.faulted}
 
+    def reconcile_on_boot(self, *, proc=Path("/proc")):
+        """Reconcile stale launches/leases after an unclean container restart."""
+        _require_private_dir(self.state)
+        _require_private_dir(self.profiles_dir)
+        cleaned_locks = 0
+        for entry in sorted(self.profiles_dir.iterdir()):
+            profile_id = protocol.profile_identifier(entry.name)
+            _require_private_dir(entry, error="private_profile_required")
+            lock_fd = self.acquire_profile_lock(profile_id)
+            try:
+                chrome_profile = entry / "chrome-profile"
+                if chrome_profile.exists() or chrome_profile.is_symlink():
+                    _require_private_dir(chrome_profile, error="private_profile_required")
+                    check_proc = proc.is_dir() or sys.platform.startswith("linux")
+                    cleaned = clean_stale_singleton_artifacts(
+                        chrome_profile,
+                        processes_gone=not check_proc,
+                        proc=proc,
+                    )
+                    cleaned_locks += len(cleaned)
+                    sandbox.purge_login_data(chrome_profile)
+            finally:
+                self.release_profile_lock(lock_fd)
+        rows = self.database.execute("SELECT id, state FROM launches").fetchall()
+        for identity, _ in rows:
+            protocol.identifier(identity)
+            directory = self.state / identity
+            if directory.exists() or directory.is_symlink():
+                info = directory.lstat()
+                if directory.is_symlink() or not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
+                    raise RuntimeError("private_browser_generation_required")
+                shutil.rmtree(directory)
+        with self.database:
+            retired_launches = self.database.execute(
+                "UPDATE launches SET state='retired' WHERE state NOT IN ('retired', 'failed')"
+            ).rowcount
+            released_leases = self.database.execute(
+                "UPDATE profile_leases SET state='idle', launch_id=NULL WHERE state!='idle'"
+            ).rowcount
+        receipt = {
+            "browser_boot_reconciled": True,
+            "retired_launches": retired_launches,
+            "released_leases": released_leases,
+            "cleaned_profile_locks": cleaned_locks,
+        }
+        if retired_launches or released_leases or cleaned_locks:
+            logging.getLogger(__name__).info(
+                "Browser boot reconciled: retired=%s leases=%s locks=%s",
+                retired_launches, released_leases, cleaned_locks,
+            )
+        return receipt
+
     async def start(self, identity, *, profile_id=DEFAULT_PROFILE_ID):
         profile_id = protocol.profile_identifier(profile_id)
         if self.launch_id is not None:
             raise protocol.Rejected("browser_already_owned")
-        if self.database.execute("SELECT 1 FROM launches WHERE id=? OR state!='retired'", (identity,)).fetchone():
+        if self.database.execute(
+            "SELECT 1 FROM launches WHERE id=? OR state NOT IN ('retired', 'failed')", (identity,)
+        ).fetchone():
             raise protocol.Rejected("previous_browser_unresolved")
         lock_fd = self.acquire_profile_lock(profile_id)
+        epoch_claimed = False
+        recorded = False
+        dir_created = False
         try:
             epoch = self.claim_profile_epoch(profile_id, identity)
-        except BaseException:
-            self.release_profile_lock(lock_fd)
-            raise
-        self._profile_lock_fd = lock_fd
-        self.profile_id = profile_id
-        self.profile_epoch = epoch
-        self.profile_dir = self.chrome_profile_dir(profile_id)
-        self.launch_id = identity
-        self.record(identity, "starting")
-        self.directory = self.state / identity
-        self.directory.mkdir(mode=0o700)
-        self.grants = protocol.GrantFence()
-        self.faulted = False
-        self.started_at = time.monotonic()
-        try:
+            epoch_claimed = True
+            self._profile_lock_fd = lock_fd
+            self.profile_id = profile_id
+            self.profile_epoch = epoch
+            self.profile_dir = self.chrome_profile_dir(profile_id)
+            self.directory = self.state / identity
+            self.directory.mkdir(mode=0o700)
+            dir_created = True
+            self.launch_id = identity
+            self.record(identity, "starting")
+            recorded = True
+            self.grants = protocol.GrantFence()
+            self.faulted = False
+            self.started_at = time.monotonic()
             await asyncio.to_thread(self.launch_display_and_chrome)
             await self.start_files()
             await self.start_stream()
@@ -343,7 +433,17 @@ class Guest:
                     "sandbox": self.proof, "public_egress": True,
                     "profile_id": self.profile_id, "profile_epoch": self.profile_epoch}
         except BaseException:
-            await self.stop()
+            if recorded:
+                await self.stop(terminal_state="failed")
+            else:
+                if dir_created and self.directory is not None and self.directory.exists() and not self.directory.is_symlink():
+                    shutil.rmtree(self.directory)
+                if epoch_claimed:
+                    self.release_profile_epoch(profile_id)
+                self.release_profile_lock(lock_fd if self._profile_lock_fd is None else None)
+                self.launch_id = None
+                self.profile_dir = None
+                self.directory = None
             raise
 
     async def start_files(self):
@@ -365,7 +465,9 @@ class Guest:
         env.update(DISPLAY=display, XAUTHORITY=str(authority))
         self.display = subprocess.Popen(["/usr/bin/Xvfb", display, "-screen", "0", sandbox.DISPLAY_GEOMETRY,
             "-nolisten", "tcp", "-auth", str(authority), "-noreset"], env=env,
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        if isinstance(getattr(self.display, "pid", None), int) and self.display.pid > 0:
+            self._process_groups.add(self.display.pid)
         for _ in range(100):
             if self.display.poll() is not None:
                 raise RuntimeError("display_unavailable")
@@ -377,11 +479,14 @@ class Guest:
         os.environ.update(DISPLAY=display, XAUTHORITY=str(authority))
         profile = self.profile_dir or self.chrome_profile_dir(self.profile_id)
         # Clean stale Chromium singleton artifacts only after confirming no Chrome process remains.
-        clean_stale_singleton_artifacts(profile, processes_gone=not Path("/proc").is_dir())
+        clean_stale_singleton_artifacts(profile, processes_gone=not sys.platform.startswith("linux"))
         sandbox.seed_profile_preferences(profile)
+        sandbox.purge_login_data(profile)
         self.child = subprocess.Popen(sandbox.chrome_arguments(profile, self.proxy,
             start_url="about:blank", public_only=True), env=env,
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        if isinstance(getattr(self.child, "pid", None), int) and self.child.pid > 0:
+            self._process_groups.add(self.child.pid)
         self.endpoint = sandbox.wait_ready(self.child, profile)
         self.browser_path = (profile / "DevToolsActivePort").read_text().splitlines()[1]
         for attempt in range(100):
@@ -520,10 +625,50 @@ class Guest:
             for pipe in list(self.pipes):
                 await pipe.close(code=1011)
 
+    def _signal_process(self, process, *, force=False):
+        pid = getattr(process, "pid", None)
+        if isinstance(pid, int) and pid > 0 and pid in self._process_groups and pid != os.getpgrp():
+            sig = signal.SIGKILL if force else signal.SIGTERM
+            try:
+                os.killpg(pid, sig)
+                return
+            except ProcessLookupError:
+                return
+        if force:
+            process.kill()
+        else:
+            process.terminate()
+
+    async def _reap_process_group(self, pgid):
+        if pgid not in self._process_groups:
+            return
+        if pgid <= 0 or pgid == os.getpgrp():
+            self._process_groups.discard(pgid)
+            return
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            try:
+                os.killpg(pgid, 0)
+            except ProcessLookupError:
+                self._process_groups.discard(pgid)
+                return
+            try:
+                os.killpg(pgid, sig)
+            except ProcessLookupError:
+                self._process_groups.discard(pgid)
+                return
+            for _ in range(40):
+                try:
+                    os.killpg(pgid, 0)
+                except ProcessLookupError:
+                    self._process_groups.discard(pgid)
+                    return
+                await asyncio.sleep(0.05)
+        raise RuntimeError("process_group_not_reaped")
+
     async def retire_file_observer(self):
         if self.running():
             with contextlib.suppress(ProcessLookupError):
-                self.child.terminate()
+                self._signal_process(self.child, force=False)
             try:
                 await asyncio.to_thread(self.child.wait, 8)
             except subprocess.TimeoutExpired:
@@ -531,10 +676,11 @@ class Guest:
         async with self.files.operation_lock:
             await self.files.recover_downloads()
 
-    async def stop(self):
+    async def stop(self, *, terminal_state="retired"):
         if self.watcher is not None:
             self.watcher.cancel()
             await asyncio.gather(self.watcher, return_exceptions=True)
+            self.watcher = None
         # Process retirement is still attempted after a failed input/stream drain.
         failure = None
         try:
@@ -548,16 +694,25 @@ class Guest:
                 except Exception as error:
                     failure = error
             for process in (self.child, self.display):
-                if process is not None and process.poll() is None:
+                if process is not None:
                     try:
-                        process.terminate()
-                        try:
-                            await asyncio.to_thread(process.wait, 8)
-                        except subprocess.TimeoutExpired:
-                            process.kill()
-                            await asyncio.to_thread(process.wait, 8)
+                        if process.poll() is None:
+                            self._signal_process(process, force=False)
+                            try:
+                                await asyncio.to_thread(process.wait, 8)
+                            except subprocess.TimeoutExpired:
+                                self._signal_process(process, force=True)
+                                await asyncio.to_thread(process.wait, 8)
+                        pid = getattr(process, "pid", None)
+                        if isinstance(pid, int) and pid in self._process_groups:
+                            await self._reap_process_group(pid)
                     except Exception as error:
                         failure = error
+            for pgid in list(self._process_groups):
+                try:
+                    await self._reap_process_group(pgid)
+                except Exception as error:
+                    failure = error
         if failure is not None or any(p.poll() is None for p in (self.child, self.display) if p is not None):
             self.faulted = True
             raise protocol.Uncertain("browser_retirement_unconfirmed") from None
@@ -578,28 +733,30 @@ class Guest:
                 shutil.rmtree(directory)
             if self.profile_dir is not None and self.profile_dir.exists() and not self.profile_dir.is_symlink():
                 clean_stale_singleton_artifacts(self.profile_dir, processes_gone=True)
-            self.record(self.launch_id, "retired")
+            self.record(self.launch_id, terminal_state)
             self.release_profile_epoch(self.profile_id)
         self.release_profile_lock()
         self.child = self.display = self.server = self.data = self.boundary = None
         self.launch_id = None
         self.profile_dir = None
+        self.directory = None
         self.sequence = 0
         return {"state": "retired", "connected": [], "profile_retained": True, "profile_id": self.profile_id}
 
     def _require_quiesced(self, profile_id, *, error):
         if self.launch_id is not None or self.running() or self.child is not None or self.display is not None:
             raise protocol.Rejected(error)
-        if self.database.execute("SELECT 1 FROM launches WHERE state!='retired'").fetchone():
+        if self.database.execute("SELECT 1 FROM launches WHERE state NOT IN ('retired', 'failed')").fetchone():
             raise protocol.Rejected(error)
         if self.database.execute("SELECT 1 FROM profile_leases WHERE profile_id=? AND state!='idle'", (profile_id,)).fetchone():
             raise protocol.Rejected(error)
 
     def _checkpoint_files(self, profile_id, epoch):
         chrome_profile = self.chrome_profile_dir(profile_id)
-        if Path("/proc").is_dir() and has_running_chrome_processes(chrome_profile):
+        if has_running_chrome_processes(chrome_profile):
             raise protocol.Rejected("browser_running_checkpoint_refused")
         clean_stale_singleton_artifacts(chrome_profile, processes_gone=True)
+        sandbox.purge_login_data(chrome_profile)
         pruned = prune_transient_caches(chrome_profile)
         checkpoints_dir = self.profile_root(profile_id) / "checkpoints"
         checkpoints_dir.mkdir(mode=0o700, exist_ok=True)
@@ -619,22 +776,25 @@ class Guest:
         archive_name = f"gen-{generation:06d}.tar.gz"
         archive_path = checkpoints_dir / archive_name
         temporary = checkpoints_dir / f"{archive_name}.tmp.{secrets.token_hex(8)}"
+        descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
         try:
-            descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-            os.close(descriptor)
-            with tarfile.open(temporary, "w:gz", dereference=False) as archive:
-                def accept(member):
-                    if not (member.isfile() or member.isdir()) or not _safe_archive_member(member.name):
-                        return None
-                    member.uid = member.gid = 0
-                    member.uname = member.gname = ""
-                    member.mode = 0o700 if member.isdir() else 0o600
-                    return member
-                archive.add(chrome_profile, arcname="chrome-profile", filter=accept)
-            os.chmod(temporary, 0o600)
-            with temporary.open("rb") as stream_file:
+            with os.fdopen(descriptor, "wb") as stream_file:
+                os.fchmod(stream_file.fileno(), 0o600)
+                with tarfile.open(fileobj=stream_file, mode="w:gz", dereference=False) as archive:
+                    def accept(member):
+                        if not (member.isfile() or member.isdir()) or not _safe_archive_member(member.name):
+                            return None
+                        if PurePosixPath(member.name).name.startswith("Login Data"):
+                            return None
+                        member.uid = member.gid = 0
+                        member.uname = member.gname = ""
+                        member.mode = 0o700 if member.isdir() else 0o600
+                        return member
+                    archive.add(chrome_profile, arcname="chrome-profile", filter=accept)
+                stream_file.flush()
                 os.fsync(stream_file.fileno())
             os.replace(temporary, archive_path)
+            _fsync_dir(checkpoints_dir)
         except BaseException:
             temporary.unlink(missing_ok=True)
             raise
@@ -707,17 +867,27 @@ class Guest:
     def _wipe_profile_files(self, profile_id):
         root = self.profile_root(profile_id)
         chrome_profile = root / "chrome-profile"
-        if chrome_profile.exists() or chrome_profile.is_symlink():
+        checkpoints_dir = root / "checkpoints"
+        if chrome_profile.parent != root or checkpoints_dir.parent != root:
+            raise RuntimeError("private_profile_required")
+        has_chrome_profile = chrome_profile.exists() or chrome_profile.is_symlink()
+        has_checkpoints = checkpoints_dir.exists() or checkpoints_dir.is_symlink()
+        if has_chrome_profile:
             _require_private_dir(chrome_profile, error="private_profile_required")
-            if Path("/proc").is_dir() and has_running_chrome_processes(chrome_profile):
+            if has_running_chrome_processes(chrome_profile):
                 raise protocol.Rejected("browser_running_reset_refused")
+        if has_checkpoints:
+            _require_private_dir(checkpoints_dir, error="private_profile_required")
+        # Wipe checkpoints BEFORE chrome-profile so an interrupted reset never leaves
+        # pre-reset backup generations behind on disk.
+        if has_checkpoints:
+            shutil.rmtree(checkpoints_dir)
+        if has_chrome_profile:
             shutil.rmtree(chrome_profile)
         chrome_profile.mkdir(mode=0o700)
         sandbox.seed_profile_preferences(chrome_profile)
-        checkpoints_dir = root / "checkpoints"
-        if checkpoints_dir.exists() or checkpoints_dir.is_symlink():
-            _require_private_dir(checkpoints_dir, error="private_profile_required")
-            shutil.rmtree(checkpoints_dir)
+        sandbox.purge_login_data(chrome_profile)
+        _fsync_dir(root)
 
     def _bump_idle_epoch(self, profile_id):
         with self.database:
@@ -825,7 +995,7 @@ class Guest:
             # This never repeats launch or replaces a newer generation.
             if identity != self.launch_id and operation in {"status", "stop"}:
                 row = self.database.execute("SELECT state FROM launches WHERE id=?", (identity,)).fetchone()
-                if row == ("retired",):
+                if row in {("retired",), ("failed",)}:
                     return {"state": "retired", "connected": [], "faulted": False}
             if identity != self.launch_id or value["sequence"] <= self.sequence:
                 raise protocol.Rejected("stale_browser_request")
@@ -1002,6 +1172,8 @@ async def run(args):
         else os.environ.get("RADHOUSE_BROWSER_CREDENTIAL", "").strip()
     )
     guest = Guest(args.state, args.proxy, credential)
+    if getattr(args, "reconcile_on_boot", False):
+        guest.reconcile_on_boot()
     guest.restore_file_sweeps()
     runner = web.AppRunner(guest.application(), access_log=None)
     await runner.setup()
@@ -1026,6 +1198,12 @@ def main():
     parser.add_argument("--credential-file", default=os.environ.get("RADHOUSE_BROWSER_CREDENTIAL_FILE"))
     parser.add_argument("--bind", default=os.environ.get("RADHOUSE_BROWSER_BIND", "0.0.0.0"))
     parser.add_argument("--port", type=int, default=int(os.environ.get("RADHOUSE_BROWSER_PORT", "8080")))
+    parser.add_argument(
+        "--reconcile-on-boot",
+        action="store_true",
+        default=os.environ.get("RADHOUSE_BROWSER_RECONCILE_ON_BOOT") == "1",
+        help="Reconcile stale active launches and profile leases left by an unclean container stop before serving.",
+    )
     args = parser.parse_args()
     if not args.state or not args.proxy or (not args.credential_file and not os.environ.get("RADHOUSE_BROWSER_CREDENTIAL")):
         parser.error("--state, --proxy, and --credential-file (or corresponding RADHOUSE_* env vars) are required")

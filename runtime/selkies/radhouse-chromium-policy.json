@@ -1,8 +1,16 @@
 {
   "PasswordManagerEnabled": false,
-  "CredentialsEnableService": false,
+  "PasswordManagerPasskeysEnabled": false,
+  "PasswordSharingEnabled": false,
   "PasswordLeakDetectionEnabled": false,
   "AutofillAddressEnabled": false,
   "AutofillCreditCardEnabled": false,
-  "SyncDisabled": true
+  "BrowserSignin": 0,
+  "SyncDisabled": true,
+  "URLBlocklist": [
+    "chrome://password-manager*",
+    "chrome://settings/passwords*",
+    "chrome://flags*",
+    "file://*"
+  ]
 }

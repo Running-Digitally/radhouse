@@ -360,3 +360,209 @@ def test_stale_singleton_cleanup_refuses_running_chrome_in_proc(tmp_path):
     cleaned = guest.clean_stale_singleton_artifacts(profile, processes_gone=False, proc=proc)
     assert set(cleaned) == set(guest.STALE_CHROMIUM_LOCKS)
     assert (profile / "KeepMe").read_text() == "retained"
+
+
+def test_nul_delimited_cmdline_matching_and_linux_missing_proc_fail_closed(tmp_path, monkeypatch):
+    profile = tmp_path / "chrome-profile"
+    profile.mkdir(mode=0o700)
+    proc = tmp_path / "proc"
+    (proc / "5151").mkdir(parents=True)
+    # Prefix-only match (--user-data-dir=<profile>-other) must NOT falsely match.
+    (proc / "5151" / "cmdline").write_bytes(
+        b"/usr/bin/chromium\x00--user-data-dir=" + str(profile).encode() + b"-other\x00"
+    )
+    assert guest.has_running_chrome_processes(profile, proc=proc) is False
+    # Exact separate-argument form (--user-data-dir <profile>) MUST match.
+    (proc / "5151" / "cmdline").write_bytes(
+        b"/usr/bin/chromium\x00--user-data-dir\x00" + str(profile).encode() + b"\x00"
+    )
+    assert guest.has_running_chrome_processes(profile, proc=proc) is True
+    # Missing /proc on Linux must fail closed rather than assuming no Chrome is running.
+    monkeypatch.setattr(guest.sys, "platform", "linux")
+    with pytest.raises(p.Uncertain, match="chrome_process_check_unavailable"):
+        guest.has_running_chrome_processes(profile, proc=tmp_path / "missing-proc")
+
+
+def test_reconcile_on_boot_recovers_stale_launches_leases_and_refuses_live_chrome(tmp_path):
+    async def scenario():
+        service = RetainedProfileGuest(tmp_path / "guest", "http://192.0.2.1:3128", "s" * 43)
+        await call(service, "start", identity="6" * 32)
+        chrome_profile = service.chrome_profile_dir("default")
+        (chrome_profile / "Default" / "Cookies").write_text("retained-cookie")
+        (chrome_profile / "Default" / "Login Data").write_bytes(b"sqlite-passwords")
+        (chrome_profile / "SingletonLock").symlink_to("stale-host-99")
+        # Simulate unclean container restart without calling stop().
+        service.release_profile_lock()
+        restarted = RetainedProfileGuest(tmp_path / "guest", "http://192.0.2.1:3128", "s" * 43)
+        # Without reconcile_on_boot, startup remains fail-closed.
+        with pytest.raises(p.Rejected, match="previous_browser_unresolved"):
+            await call(restarted, "start", identity="7" * 32)
+        # If /proc shows a live Chrome process using that profile, reconcile_on_boot refuses.
+        proc = tmp_path / "proc"
+        (proc / "9999").mkdir(parents=True)
+        (proc / "9999" / "cmdline").write_bytes(b"/usr/bin/chromium\x00--user-data-dir=" + str(chrome_profile).encode() + b"\x00")
+        with pytest.raises(p.Rejected, match="browser_processes_remain"):
+            restarted.reconcile_on_boot(proc=proc)
+        # Once Chrome is gone, reconcile_on_boot retires stale launches, resets leases, cleans locks & Login Data.
+        (proc / "9999" / "cmdline").write_bytes(b"/bin/sleep\x001\x00")
+        receipt = restarted.reconcile_on_boot(proc=proc)
+        assert receipt["retired_launches"] == 1
+        assert receipt["released_leases"] == 1
+        assert receipt["cleaned_profile_locks"] >= 2
+        assert not (restarted.state / ("6" * 32)).exists()
+        assert not (chrome_profile / "SingletonLock").is_symlink()
+        assert not (chrome_profile / "Default" / "Login Data").exists()
+        assert (chrome_profile / "Default" / "Cookies").read_text() == "retained-cookie"
+        # Fresh launch succeeds cleanly after boot reconciliation.
+        started = await call(restarted, "start", identity="7" * 32)
+        assert started["state"] == "running"
+        await call(restarted, "stop", identity="7" * 32)
+    asyncio.run(scenario())
+
+
+def test_start_failure_rolls_back_lock_lease_and_marks_failed(tmp_path):
+    async def scenario():
+        class FailingStartGuest(RetainedProfileGuest):
+            fail_launch = True
+            def launch_display_and_chrome(self):
+                if self.fail_launch:
+                    raise RuntimeError("synthetic_launch_crash")
+                return super().launch_display_and_chrome()
+
+        service = FailingStartGuest(tmp_path / "guest", "http://192.0.2.1:3128", "s" * 43)
+        # Failure during launch_display_and_chrome rolls back lock, lease, scratch, and marks launch 'failed'.
+        with pytest.raises(RuntimeError, match="synthetic_launch_crash"):
+            await call(service, "start", identity="8" * 32)
+        assert service.launch_id is None
+        assert service._profile_lock_fd is None
+        assert not (service.state / ("8" * 32)).exists()
+        assert service.database.execute("SELECT state FROM launches WHERE id=?", ("8" * 32,)).fetchone() == ("failed",)
+        assert service.database.execute("SELECT state, launch_id FROM profile_leases WHERE profile_id='default'").fetchone() == ("idle", None)
+        # Failed launch identity cannot be reused, but a fresh launch and checkpoint succeed immediately.
+        with pytest.raises(p.Rejected, match="previous_browser_unresolved"):
+            await call(service, "start", identity="8" * 32)
+        ckpt = await call(service, "checkpoint", identity="8" * 32, sequence=2)
+        assert ckpt["state"] == "checkpointed"
+        service.fail_launch = False
+        started = await call(service, "start", identity="9" * 32, sequence=1)
+        assert started["state"] == "running"
+        await call(service, "stop", identity="9" * 32)
+    asyncio.run(scenario())
+
+
+def test_start_failure_before_record_rolls_back_lock_and_lease(tmp_path):
+    async def scenario():
+        service = RetainedProfileGuest(tmp_path / "guest", "http://192.0.2.1:3128", "s" * 43)
+        root = service.profile_root("default")
+        outside = tmp_path / "outside-dir"
+        outside.mkdir(mode=0o700)
+        (root / "chrome-profile").symlink_to(outside)
+        with pytest.raises(RuntimeError, match="private_profile_required"):
+            await call(service, "start", identity="e" * 32)
+        assert service.launch_id is None
+        assert service._profile_lock_fd is None
+        assert service.database.execute("SELECT state, launch_id FROM profile_leases WHERE profile_id='default'").fetchone() == ("idle", None)
+        # Lock must be released so acquiring it again succeeds immediately.
+        fd = service.acquire_profile_lock("default")
+        service.release_profile_lock(fd)
+    asyncio.run(scenario())
+
+
+def test_stop_reaps_entire_process_group_including_descendants(tmp_path):
+    import os, subprocess
+    async def scenario():
+        service = RetainedProfileGuest(tmp_path / "guest", "http://192.0.2.1:3128", "s" * 43)
+        pid_file = tmp_path / "grandchild.pid"
+        script = (
+            "import pathlib, subprocess, sys, time; "
+            f"child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); "
+            f"pathlib.Path({str(pid_file)!r}).write_text(str(child.pid)); "
+            "time.sleep(60)"
+        )
+        proc = subprocess.Popen([sys.executable, "-c", script], start_new_session=True)
+        for _ in range(100):
+            if pid_file.is_file() and pid_file.read_text().strip().isdigit():
+                break
+            await asyncio.sleep(0.05)
+        grandchild_pid = int(pid_file.read_text().strip())
+        service.child = proc
+        service._process_groups.add(proc.pid)
+        service.launch_id = "d" * 32
+        service.record("d" * 32, "running")
+        service.boundary = SimpleNamespace(_blocked=False)
+        try:
+            stopped = await service.stop()
+            assert stopped["state"] == "retired"
+            # Both leader and grandchild in the process group must be gone.
+            for pid in (proc.pid, grandchild_pid):
+                with pytest.raises(ProcessLookupError):
+                    os.kill(pid, 0)
+        finally:
+            for pid in (proc.pid, grandchild_pid):
+                try:
+                    os.kill(pid, 9)
+                except ProcessLookupError:
+                    pass
+    asyncio.run(scenario())
+
+
+def test_checkpoint_purges_login_data_and_prune_refuses_symlinks(tmp_path):
+    import tarfile
+    async def scenario():
+        service = RetainedProfileGuest(tmp_path / "guest", "http://192.0.2.1:3128", "s" * 43)
+        await call(service, "start", identity="a1" * 16)
+        chrome_profile = service.chrome_profile_dir("default")
+        (chrome_profile / "Default" / "Cookies").write_text("keep-me")
+        (chrome_profile / "Default" / "Login Data").write_bytes(b"secret-sqlite")
+        (chrome_profile / "Default" / "Login Data-wal").write_bytes(b"secret-wal")
+        await call(service, "stop", identity="a1" * 16)
+        ckpt = await call(service, "checkpoint", identity="a1" * 16, sequence=2)
+        assert not (chrome_profile / "Default" / "Login Data").exists()
+        assert not (chrome_profile / "Default" / "Login Data-wal").exists()
+        archive_path = service.profile_root("default") / "checkpoints" / ckpt["file"]
+        with tarfile.open(archive_path, "r:gz") as archive:
+            names = archive.getnames()
+        assert "chrome-profile/Default/Cookies" in names
+        assert not any("Login Data" in name for name in names)
+        # Symlinked cache dir must fail closed in prune_transient_caches.
+        outside = tmp_path / "outside-cache"
+        outside.mkdir(mode=0o700)
+        (chrome_profile / "Cache").symlink_to(outside)
+        with pytest.raises(RuntimeError, match="private_profile_required"):
+            guest.prune_transient_caches(chrome_profile)
+        assert outside.exists()
+        (chrome_profile / "Cache").unlink()
+        # Symlinked Default dir must also fail closed in prune_transient_caches.
+        import shutil
+        shutil.rmtree(chrome_profile / "Default")
+        (chrome_profile / "Default").symlink_to(outside)
+        with pytest.raises(RuntimeError, match="private_profile_required"):
+            guest.prune_transient_caches(chrome_profile)
+    asyncio.run(scenario())
+
+
+def test_wipe_profile_files_deletes_checkpoints_before_chrome_profile_and_refuses_symlinks(tmp_path, monkeypatch):
+    service = RetainedProfileGuest(tmp_path / "guest", "http://192.0.2.1:3128", "s" * 43)
+    chrome_profile = service.chrome_profile_dir("default")
+    (chrome_profile / "Default").mkdir(mode=0o700, exist_ok=True)
+    (chrome_profile / "Default" / "Cookies").write_text("cookie")
+    checkpoints = service.profile_root("default") / "checkpoints"
+    checkpoints.mkdir(mode=0o700)
+    (checkpoints / "gen-000001.tar.gz").write_bytes(b"backup")
+    deleted = []
+    real_rmtree = guest.shutil.rmtree
+    def tracking_rmtree(path, *args, **kwargs):
+        deleted.append(Path(path).name)
+        return real_rmtree(path, *args, **kwargs)
+    monkeypatch.setattr(guest.shutil, "rmtree", tracking_rmtree)
+    service._wipe_profile_files("default")
+    assert deleted == ["checkpoints", "chrome-profile"]
+    # Symlinked checkpoints dir must fail closed BEFORE deleting chrome-profile.
+    outside = tmp_path / "outside-ckpt"
+    outside.mkdir(mode=0o700)
+    (chrome_profile / "Default" / "Cookies").write_text("still-here")
+    checkpoints.symlink_to(outside)
+    with pytest.raises(RuntimeError, match="private_profile_required"):
+        service._wipe_profile_files("default")
+    assert (chrome_profile / "Default" / "Cookies").read_text() == "still-here"
+    assert outside.exists()

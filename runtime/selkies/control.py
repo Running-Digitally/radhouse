@@ -34,12 +34,15 @@ def is_private_human_mode(state):
 
 
 def should_suppress_page_metadata(state):
-    """True when recording current_page/previous_page would leak private or unsettled state."""
+    """True when recording current_page/previous_page would leak private, paused, or unsettled state."""
     if state is None:
         return True
-    if getattr(state, "mode", None) in {"recovering", "takeover_pending"}:
-        return True
-    return is_private_human_mode(state)
+    mode = getattr(state, "mode", None)
+    if mode == "agent":
+        return False
+    if mode == "human":
+        return is_private_human_mode(state)
+    return True
 
 
 def validate_agent_url(url):

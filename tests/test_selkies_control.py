@@ -520,3 +520,17 @@ def test_validate_agent_url_blocks_internal_and_file_schemes(url):
     with pytest.raises(stream.StreamRejected, match="forbidden_browser_url"):
         stream.validate_agent_url(url)
     assert stream.validate_agent_url("https://example.org/docs") == "https://example.org/docs"
+
+
+def test_should_suppress_page_metadata_fails_closed_for_paused_and_unsettled_states():
+    assert stream.should_suppress_page_metadata(None) is True
+    for mode in ("paused", "recovering", "takeover_pending", "unknown"):
+        assert stream.should_suppress_page_metadata(SimpleNamespace(mode=mode, lease=None)) is True
+    assert stream.should_suppress_page_metadata(SimpleNamespace(mode="human", lease=None)) is True
+    assert stream.should_suppress_page_metadata(
+        SimpleNamespace(mode="human", lease=SimpleNamespace(observation_mode="private"))
+    ) is True
+    assert stream.should_suppress_page_metadata(
+        SimpleNamespace(mode="human", lease=SimpleNamespace(observation_mode="observe"))
+    ) is False
+    assert stream.should_suppress_page_metadata(SimpleNamespace(mode="agent", lease=None)) is False
