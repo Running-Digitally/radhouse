@@ -165,18 +165,42 @@ def validate_selection(selection, catalog):
 def _normalize_hermes_reasoning_caps(caps):
     if not isinstance(caps, dict):
         return {"state": "unknown", "choices": [], "can_disable": False, "can_enable": False}
+    allowed_efforts = {"minimal", "low", "medium", "high", "xhigh", "max"}
+    # Real upstream Hermes v1.0.0 flat capability shape:
+    # {"fast": bool, "reasoning": bool, "reasoning_efforts": [...], "can_disable_reasoning": bool}
+    if isinstance(caps.get("reasoning"), bool):
+        if caps["reasoning"] is False:
+            return {"state": "unsupported", "choices": [], "can_disable": False, "can_enable": False}
+        raw_efforts = caps.get("reasoning_efforts") or []
+        if not isinstance(raw_efforts, list):
+            raw_efforts = []
+        choices = list(dict.fromkeys(
+            item.strip().lower()
+            for item in raw_efforts
+            if isinstance(item, str) and item.strip().lower() in allowed_efforts
+        ))
+        if isinstance(caps.get("can_disable_reasoning"), bool):
+            can_disable = caps["can_disable_reasoning"]
+        else:
+            lowered = {item.strip().lower() for item in raw_efforts if isinstance(item, str)}
+            can_disable = bool(lowered & {"none", "off"})
+        can_enable = bool(caps.get("can_enable_reasoning", False)) if isinstance(caps.get("can_enable_reasoning"), bool) else False
+        return {"state": "supported", "choices": choices, "can_disable": can_disable, "can_enable": can_enable}
+    # Legacy nested reasoning dict compatibility:
     reasoning = caps.get("reasoning") if isinstance(caps.get("reasoning"), dict) else caps
     if reasoning.get("supported") is False or reasoning.get("supports_reasoning") is False:
         return {"state": "unsupported", "choices": [], "can_disable": False, "can_enable": False}
     if reasoning.get("supported") is True or reasoning.get("supports_reasoning") is True:
-        raw_efforts = reasoning.get("efforts") or reasoning.get("supported_efforts") or reasoning.get("choices") or []
-        allowed_efforts = {"minimal", "low", "medium", "high", "xhigh", "max"}
+        raw_efforts = reasoning.get("efforts") or reasoning.get("supported_efforts") or reasoning.get("choices") or reasoning.get("reasoning_efforts") or []
+        if not isinstance(raw_efforts, list):
+            raw_efforts = []
         choices = list(dict.fromkeys(
             str(item).strip().lower()
             for item in raw_efforts
             if isinstance(item, str) and str(item).strip().lower() in allowed_efforts
         ))
-        can_disable = bool(reasoning.get("can_disable", "none" in (raw_efforts or []) or "off" in (raw_efforts or [])))
+        lowered = {item.strip().lower() for item in raw_efforts if isinstance(item, str)}
+        can_disable = bool(reasoning.get("can_disable", reasoning.get("can_disable_reasoning", bool(lowered & {"none", "off"}))))
         can_enable = bool(reasoning.get("can_enable", False))
         return {"state": "supported", "choices": choices, "can_disable": can_disable, "can_enable": can_enable}
     return {"state": "unknown", "choices": [], "can_disable": False, "can_enable": False}
@@ -188,14 +212,18 @@ def normalize_hermes_model_options(payload, *, checked_at=None):
         raise ValueError("inference_response_invalid")
     current_provider = payload.get("provider") if type(payload.get("provider")) is str and payload.get("provider") else None
     current_model = payload.get("model") if type(payload.get("model")) is str and payload.get("model") else None
+    ordered_providers = sorted(
+        (row for row in payload["providers"] if type(row) is dict),
+        key=lambda row: 0 if str(row.get("slug") or row.get("provider") or row.get("id") or "").strip() == current_provider else 1,
+    )
     engines, models, seen_engines, seen_models = [], [], set(), set()
-    for row in payload["providers"]:
-        if type(row) is not dict:
-            continue
+    for row in ordered_providers:
         slug = str(row.get("slug") or row.get("provider") or row.get("id") or "").strip()
         if not slug or slug in seen_engines:
             continue
-        if row.get("configured") is False and slug != current_provider:
+        authenticated = row.get("authenticated")
+        configured = row.get("configured")
+        if (authenticated is False or (authenticated is None and configured is False)) and slug != current_provider:
             continue
         label = str(row.get("label") or row.get("display_name") or row.get("name") or slug).strip() or slug
         raw_models = row.get("models") if isinstance(row.get("models"), list) else []
@@ -208,7 +236,15 @@ def normalize_hermes_model_options(payload, *, checked_at=None):
                 continue
             seen_models.add((slug, model_id))
             model_label = entry.get("label") if isinstance(entry, dict) and type(entry.get("label")) is str and entry.get("label") else model_id
-            model_caps = entry.get("capabilities") if isinstance(entry, dict) and isinstance(entry.get("capabilities"), dict) else caps_map.get(model_id)
+            if isinstance(entry, dict):
+                if isinstance(entry.get("capabilities"), dict):
+                    model_caps = entry["capabilities"]
+                elif "reasoning" in entry or "reasoning_efforts" in entry or "can_disable_reasoning" in entry:
+                    model_caps = entry
+                else:
+                    model_caps = caps_map.get(model_id)
+            else:
+                model_caps = caps_map.get(model_id)
             provider_models.append({
                 "provider": slug,
                 "id": model_id,

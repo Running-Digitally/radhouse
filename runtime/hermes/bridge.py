@@ -21,6 +21,7 @@ import threading
 from urllib.parse import urlsplit
 from uuid import uuid4
 from urllib.request import (
+    HTTPHandler,
     HTTPRedirectHandler,
     HTTPSHandler,
     ProxyHandler,
@@ -88,18 +89,52 @@ def current_run_context(*, task_id=None, session_id=None, documents=False):
     return context
 
 
+def _is_internal_callback_host(host: str | None) -> bool:
+    if not isinstance(host, str) or not host or len(host) > 253:
+        return False
+    lowered = host.lower().rstrip(".")
+    if lowered in {"127.0.0.1", "localhost", "::1"}:
+        return True
+    if "." not in lowered and re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", lowered):
+        return True
+    return False
+
+
 @dataclass(frozen=True)
 class Callback:
     base_url: str
-    ca_file: str
-    tls_server_name: str
+    ca_file: str | None = None
+    tls_server_name: str | None = None
+    allow_internal_http: bool = False
 
     def __post_init__(self):
         parsed = urlsplit(self.base_url)
-        if (parsed.scheme != "https" or parsed.hostname not in {"127.0.0.1", "localhost", "::1"}
-                or parsed.username or parsed.password or parsed.path not in {"", "/"}
-                or parsed.query or parsed.fragment or not Path(self.ca_file).is_file()
-                or not _tls_identity(self.tls_server_name)):
+        if (
+            parsed.username
+            or parsed.password
+            or parsed.path not in {"", "/"}
+            or parsed.query
+            or parsed.fragment
+            or not parsed.hostname
+            or (parsed.port is not None and not 1 <= parsed.port <= 65535)
+        ):
+            raise ValueError("invalid_document_callback")
+        if parsed.scheme == "http":
+            if (
+                not self.allow_internal_http
+                or not _is_internal_callback_host(parsed.hostname)
+                or self.ca_file is not None
+                or self.tls_server_name is not None
+            ):
+                raise ValueError("invalid_document_callback")
+            return
+        if (
+            parsed.scheme != "https"
+            or parsed.hostname not in {"127.0.0.1", "localhost", "::1"}
+            or not isinstance(self.ca_file, str)
+            or not Path(self.ca_file).is_file()
+            or not _tls_identity(self.tls_server_name)
+        ):
             raise ValueError("invalid_document_callback")
         # Certificate verification and hostname checks remain on across the SSH forward.
         ssl.create_default_context(cafile=self.ca_file)
@@ -111,18 +146,21 @@ class Callback:
                           data=json.dumps(body).encode(), method="POST",
                           headers={"Authorization": "Bearer " + context.scope_token,
                                    "Content-Type": "application/json"})
-        context_tls = ssl.create_default_context(cafile=self.ca_file)
-        server_name = self.tls_server_name
-        class ForwardedTLS(http.client.HTTPSConnection):
-            def connect(self):
-                if self._tunnel_host:
-                    raise ValueError("document_callback_unavailable")
-                http.client.HTTPConnection.connect(self)  # TCP stays on the fixed loopback forward.
-                self.sock = self._context.wrap_socket(self.sock, server_hostname=server_name)
-        class PinnedIdentity(HTTPSHandler):
-            def https_open(self, request):
-                return self.do_open(ForwardedTLS, request, context=context_tls)
-        client = build_opener(ProxyHandler({}), _NoRedirect(), PinnedIdentity())
+        if urlsplit(self.base_url).scheme == "http":
+            client = build_opener(ProxyHandler({}), _NoRedirect(), HTTPHandler())
+        else:
+            context_tls = ssl.create_default_context(cafile=self.ca_file)
+            server_name = self.tls_server_name
+            class ForwardedTLS(http.client.HTTPSConnection):
+                def connect(self):
+                    if self._tunnel_host:
+                        raise ValueError("document_callback_unavailable")
+                    http.client.HTTPConnection.connect(self)  # TCP stays on the fixed loopback forward.
+                    self.sock = self._context.wrap_socket(self.sock, server_hostname=server_name)
+            class PinnedIdentity(HTTPSHandler):
+                def https_open(self, request):
+                    return self.do_open(ForwardedTLS, request, context=context_tls)
+            client = build_opener(ProxyHandler({}), _NoRedirect(), PinnedIdentity())
         with client.open(request, timeout=20) as response:
             data = response.read(MAX_RESPONSE + 1)
         if len(data) > MAX_RESPONSE:
@@ -487,10 +525,10 @@ def _register(ctx):
             control_store, profile_home=ctx.get_config("browser_vault_home")
         )
         if _streaming is not None:
-            from radhouse_browser_file_bridge import register as register_files
+            register_files = _load_sibling_module("radhouse_browser_file_bridge", "browser_files.py").register
             register_files(ctx, __import__("sys").modules[__name__])
         if _vault is not None:
-            from radhouse_vault_bridge import LOGIN_TOOL_DEFINITIONS
+            LOGIN_TOOL_DEFINITIONS = _load_sibling_module("radhouse_vault_bridge", "vault_bridge.py").LOGIN_TOOL_DEFINITIONS
 
             for definition in LOGIN_TOOL_DEFINITIONS:
                 name = definition["name"]
@@ -753,6 +791,27 @@ def configure_browser(configuration):
             or proof.get("chromium_sha256") != configuration["chromium_sha256"]):
         raise ValueError("browser_installation_unverified")
     _browser_configuration = dict(configuration)
+
+
+def configure_container_browser(
+    *,
+    network_kind: str,
+    endpoint: str,
+    agent_browser_path: str,
+    empty_config_path: str,
+    chromium_path: str,
+):
+    """Configure container/remote browser metadata for radhouse-sidecard."""
+    global _browser_configuration
+    if network_kind not in {"container-browser-v1", "space-browser-v1"} or not http_url(endpoint):
+        raise ValueError("browser_installation_unverified")
+    _browser_configuration = {
+        "mode": network_kind,
+        "endpoint": endpoint.rstrip("/"),
+        "agent_browser_path": agent_browser_path,
+        "empty_config_path": empty_config_path,
+        "chromium_path": chromium_path,
+    }
 
 
 def bridge_run_active():
@@ -1299,10 +1358,10 @@ def _redacted(value):
 
 
 def suppress_private_page_observation(state):
-    """Never expose or roll private human-control URLs/titles into agent-visible page_context."""
+    """Never expose or roll private/paused/unsettled URLs/titles into page_context."""
     if state is None:
         return True
-    if state.mode in {"recovering", "takeover_pending"}:
+    if state.mode in {"paused", "recovering", "takeover_pending"}:
         return True
     if state.mode == "human" and (state.lease is None or state.lease.observation_mode != "observe"):
         return True
@@ -1315,6 +1374,105 @@ def scrub_private_handback(owned):
     owned.current_page = None
     if _controller is not None:
         _controller.record_page(owned.identity, None, None)
+
+
+def rebind_browser_run(session_id, old_run_id, dispatch_key, new_run_id):
+    """Atomically rebind a pre-attach synthetic adm_ run_id to the real Hermes run_id."""
+    owned = _owned_browsers.get(session_id)
+    lock = owned.operation_lock if owned is not None else None
+    if lock is not None:
+        lock.acquire()
+    try:
+        if _controller is not None and hasattr(_controller, "rebind_admitted_run"):
+            _controller.rebind_admitted_run(session_id, old_run_id, dispatch_key, new_run_id)
+        if owned is not None and owned.last_browser_run == old_run_id:
+            owned.last_browser_run = new_run_id
+        if _streaming is not None and getattr(_streaming, "runtime", None) is not None:
+            observers = getattr(_streaming.runtime, "observers", None)
+            if isinstance(observers, dict) and (old_run_id, dispatch_key) in observers:
+                observers[(new_run_id, dispatch_key)] = observers.pop((old_run_id, dispatch_key))
+    finally:
+        if lock is not None:
+            lock.release()
+
+
+def clear_browser_observer(run_id, dispatch_key):
+    """Remove any completed/released observer entry for a run."""
+    if _streaming is not None and getattr(_streaming, "runtime", None) is not None:
+        observers = getattr(_streaming.runtime, "observers", None)
+        if isinstance(observers, dict):
+            observers.pop((run_id, dispatch_key), None)
+
+
+def _retire_owned_on_shutdown(owned):
+    control, _ = _control_modules()
+    browser, lifecycle, _ = _browser_tools_modules()
+    session_id = owned.identity.session_id
+    with _browser_lock:
+        with owned.operation_lock:
+            try:
+                owned.handle(owned.channel.submit_close(uuid4().hex), timeout=5)
+            except Exception:
+                pass
+            try:
+                owned.channel.close()
+            except Exception:
+                pass
+            if _streaming is not None:
+                try:
+                    _streaming.retire()
+                except Exception:
+                    pass
+            deadline = time.monotonic() + 3
+            while owned.pid and owned.started and not _pid_gone(owned.pid, owned.started) and time.monotonic() < deadline:
+                time.sleep(0.05)
+            if owned.pid and owned.started and not _pid_gone(owned.pid, owned.started):
+                try:
+                    state = _controller.state(owned.identity) if _controller is not None else None
+                    name = state.native_name if state is not None else owned.record.get("session_name")
+                    if name and re.fullmatch(NATIVE_BROWSER_NAME_PATTERN, name):
+                        directory = Path(browser._socket_safe_tmpdir()) / ("agent-browser-" + name)
+                        lifecycle._kill_verified_daemon(str(directory), name)
+                except Exception:
+                    pass
+            try:
+                lifecycle._release_session_resources(session_id, owned.record)
+            except Exception:
+                pass
+            if _owned_browsers.get(session_id) is owned:
+                _owned_browsers.pop(session_id, None)
+            with browser._cleanup_lock:
+                browser._active_sessions.pop(session_id, None)
+            if _controller is not None and (not owned.pid or not owned.started or _pid_gone(owned.pid, owned.started)):
+                try:
+                    _controller.retire_browser(
+                        owned.identity, control.RetirementObservation(owned.identity, True, True)
+                    )
+                except Exception:
+                    pass
+
+
+async def shutdown_browsers():
+    """Cleanly stop streaming runtime, relays, and active owned browsers on sidecar shutdown."""
+    for relay in list(_relays.values()):
+        task = getattr(relay, "task", None)
+        if task is not None and not task.done():
+            task.cancel()
+    _relays.clear()
+    if _streaming is not None:
+        runtime = getattr(_streaming, "runtime", None)
+        if runtime is not None and hasattr(runtime, "stop"):
+            try:
+                await runtime.stop()
+            except Exception:
+                pass
+    for owned in list(_owned_browsers.values()):
+        await asyncio.to_thread(_retire_owned_on_shutdown, owned)
+    if _streaming is not None and hasattr(_streaming, "retire"):
+        try:
+            await asyncio.to_thread(_streaming.retire)
+        except Exception:
+            pass
 
 
 def _private_owner(body):
@@ -1369,6 +1527,14 @@ class OwnedBrowser:
         return handle.result(timeout)
 
     def metadata(self):
+        state = (
+            _controller.state(self.identity)
+            if _controller is not None and hasattr(_controller, "state")
+            else None
+        )
+        if state is not None and suppress_private_page_observation(state):
+            self.current_page = None
+            return None
         result = self.handle(self.channel.submit_metadata(uuid4().hex))
         if not result.legacy["success"]:
             _, native = _control_modules()
@@ -1393,27 +1559,22 @@ class OwnedBrowser:
         url = urlsplit(safe["url"])._replace(query="", fragment="").geturl()[:2048]
         title = " ".join(re.sub(r"[\x00-\x1f\x7f]+", " ", safe["title"]).split())[:512]
         page = {"url": url, "title": title}
-        state = (
+        after = (
             _controller.state(self.identity)
             if _controller is not None and hasattr(_controller, "state")
             else None
         )
-        private = state is not None and suppress_private_page_observation(state)
-        if not private:
-            if self.current_page and self.current_page["url"] != page["url"]:
-                self.previous_page = self.current_page
-            self.current_page, self.viewport = (
-                page,
-                {"width": value["width"], "height": value["height"]},
-            )
+        if after is not None and suppress_private_page_observation(after):
+            self.current_page = None
+            return None
+        if self.current_page and self.current_page["url"] != page["url"]:
+            self.previous_page = self.current_page
+        self.current_page, self.viewport = (
+            page,
+            {"width": value["width"], "height": value["height"]},
+        )
+        if _controller is not None:
             _controller.record_page(self.identity, self.current_page, self.previous_page)
-        else:
-            # Private human control: keep live display page and viewport for the owner only;
-            # never roll private URLs/titles into previous_page or durable controller history.
-            self.current_page, self.viewport = (
-                page,
-                {"width": value["width"], "height": value["height"]},
-            )
         return page
 
     def evaluate(self, expression, *, secret=False):
@@ -1787,11 +1948,14 @@ def _fence_takeover(owned, state):
         or not ack.quiescent
     ):
         raise control.ControlRejected("quiescence_unproven")
-    return _controller.confirm_takeover(
+    confirmed = _controller.confirm_takeover(
         owned.identity,
         state.revision,
         control.FenceObservation(owned.identity, state.takeover_after, True),
     )
+    if suppress_private_page_observation(confirmed):
+        owned.current_page = None
+    return confirmed
 
 
 def _human_input(owned, owner, body):
@@ -2046,7 +2210,7 @@ async def handle_browser_session(adapter, request, *, operation, api_server):
             raise control.ControlRejected("browser_control_unavailable")
         body = await request.json()
         if operation == "files" and "collector" in body:
-            from radhouse_browser_file_bridge import collect
+            collect = _load_sibling_module("radhouse_browser_file_bridge", "browser_files.py").collect
             result = await collect(__import__("sys").modules[__name__], request.match_info["session_id"], body)
             return web.json_response(result, headers={"Cache-Control": "no-store"})
         owner, conversation, expiry = _private_owner(body)
@@ -2079,10 +2243,17 @@ async def handle_browser_session(adapter, request, *, operation, api_server):
                 raise control.ControlRejected("browser_control_busy")
             if _streaming is None:
                 state = await asyncio.to_thread(_fence_takeover, owned, state)
+            if suppress_private_page_observation(state):
+                owned.current_page = None
         else:
             owned, state = _current_owned(conversation, session_id, owner.principal_id)
             if operation == "reset":
                 if owned is not None:
+                    if (
+                        body.get("generation") is not None
+                        and body["generation"] != state.identity.generation
+                    ):
+                        raise control.ControlRejected("stale_browser")
                     runtime = await _streaming.ensure(__import__("sys").modules[__name__], owned) if _streaming is not None else None
                     if runtime is not None and hasattr(runtime, "remote"):
                         transfers = await runtime.remote.call("files", action="list")
@@ -2103,10 +2274,21 @@ async def handle_browser_session(adapter, request, *, operation, api_server):
                         await asyncio.sleep(0.05)
                     if not _pid_gone(owned.pid, owned.started):
                         raise control.ControlRejected("retirement_unproven")
-                    scrub_private_handback(owned)
-                    _current_owned(conversation, session_id, owner.principal_id)
-                elif state is not None and not state.retired:
-                    _controller.record_page(state.identity, None, None)
+                    def _retire_and_clear_live():
+                        with _browser_lock:
+                            scrub_private_handback(owned)
+                            _current_owned(conversation, session_id, owner.principal_id)
+                            if _controller is not None:
+                                _controller.clear_page_history(conversation, session_id, owner.principal_id)
+                    await asyncio.to_thread(_retire_and_clear_live)
+                else:
+                    if body.get("generation") is not None:
+                        raise control.ControlRejected("stale_browser")
+                    def _clear_idle_history():
+                        with _browser_lock:
+                            if _controller is not None:
+                                _controller.clear_page_history(conversation, session_id, owner.principal_id)
+                    await asyncio.to_thread(_clear_idle_history)
                 if _streaming is not None:
                     await _reset_browser_profile()
                 return web.json_response(
@@ -2130,6 +2312,7 @@ async def handle_browser_session(adapter, request, *, operation, api_server):
                         "state": "idle",
                         "generation": None,
                         "url": None,
+                        "title": None,
                         "control": None,
                         "viewport": None,
                         "page_context": {
@@ -2146,11 +2329,12 @@ async def handle_browser_session(adapter, request, *, operation, api_server):
                 raise control.ControlRejected("stale_browser")
             runtime = await _streaming.ensure(__import__("sys").modules[__name__], owned) if _streaming is not None else None
             if runtime is not None and operation == "files":
-                from radhouse_browser_file_bridge import human
+                human = _load_sibling_module("radhouse_browser_file_bridge", "browser_files.py").human
                 result = await human(__import__("sys").modules[__name__], runtime, owned, owner, expiry, body)
                 return web.json_response(result, headers={"Cache-Control": "no-store"})
             if runtime is not None and operation == "visibility":
-                state = await runtime.visibility(owner,body)
+                owned.current_page = None
+                state = await runtime.visibility(owner, body)
             elif runtime is not None and operation == "take":
                 viewer = await runtime.viewer(owner)
                 if type(body.get("move_here", False)) is not bool:
@@ -2158,6 +2342,7 @@ async def handle_browser_session(adapter, request, *, operation, api_server):
                 take = runtime.boundary.move if body.get("move_here") else runtime.boundary.take
                 state = await take(viewer,request_id=body.get("request_id"),
                     revision=body.get("revision"),auth_expires_at=expiry)
+                owned.current_page = None
             elif operation == "take":
                 state = _controller.request_takeover(
                     owned.identity,
@@ -2166,6 +2351,7 @@ async def handle_browser_session(adapter, request, *, operation, api_server):
                     revision=body.get("revision"),
                     auth_expires_at=expiry,
                 )
+                owned.current_page = None
                 state = await asyncio.to_thread(_fence_takeover, owned, state)
             elif operation == "heartbeat":
                 state = (
@@ -2194,10 +2380,12 @@ async def handle_browser_session(adapter, request, *, operation, api_server):
                 result = await asyncio.to_thread(_human_input, owned, owner, body)
                 return web.json_response(result, headers={"Cache-Control": "no-store"})
             elif operation == "pause":
+                owned.current_page = None
                 if runtime is not None:
-                    _controller.pause(owned.identity,owner)
+                    _controller.pause(owned.identity, owner)
                     await runtime.boundary.reconcile()
-                state = await asyncio.to_thread(_pause_owned, owned, owner)
+                else:
+                    state = await asyncio.to_thread(_pause_owned, owned, owner)
             elif operation == "close":
                 if runtime is not None and hasattr(runtime, "remote"):
                     transfers = await runtime.remote.call("files", action="list")
@@ -2251,8 +2439,10 @@ async def handle_browser_session(adapter, request, *, operation, api_server):
                 state = await runtime.boundary.settle_takeover()
             else:
                 state = await asyncio.to_thread(_fence_takeover, owned, state)
-        if not maintenance_held() and state.active_command is None:
+        if not maintenance_held() and state.active_command is None and not suppress_private_page_observation(state):
             await asyncio.to_thread(_metadata_observation, owned)
+        elif suppress_private_page_observation(state):
+            owned.current_page = None
         stream = _session_stream(session_id)
         if stream is None or stream[1] != owned.identity.generation:
             raise control.ControlRejected("stale_browser")
@@ -2265,19 +2455,28 @@ async def handle_browser_session(adapter, request, *, operation, api_server):
         after = _controller.state(owned.identity)
         if _session_stream(session_id) != stream:
             raise control.ControlRejected("stale_browser")
+        suppressed = suppress_private_page_observation(after)
+        if suppressed:
+            owned.current_page = None
+            page_fields = {"url": None, "title": None}
+            page_context = {"current": None, "previous": None}
+        else:
+            page_fields = _redacted(
+                owned.current_page
+                or {"url": None if _streaming is not None else result["url"], "title": ""}
+            )
+            page_context = {
+                "current": _redacted(owned.current_page),
+                "previous": _redacted(owned.previous_page),
+            }
         response = {
             **base,
             "state": "live",
             "generation": stream[1],
-            **_redacted(owned.current_page or {
-                "url": None if _streaming is not None else result["url"], "title": ""
-            }),
+            **page_fields,
             "control": _control_public(after, owner),
             "viewport": owned.viewport,
-            "page_context": {
-                "current": owned.current_page,
-                "previous": None if suppress_private_page_observation(after) else owned.previous_page,
-            },
+            "page_context": page_context,
         }
         if _streaming is not None:
             if operation == "frame":
@@ -2319,7 +2518,9 @@ def _pause_owned(owned, owner):
             if not ((isinstance(result, (native.AgentAck, native.HumanAck)) and result.completed)
                     or (isinstance(result, native.FenceAck) and result.quiescent)):
                 raise control.ControlRejected("native_ack_unproven")
-        return _controller.pause(owned.identity, owner)
+        paused = _controller.pause(owned.identity, owner)
+        owned.current_page = None
+        return paused
 
 
 def _owner_close(adapter, request, owned, owner, body):
@@ -2345,6 +2546,9 @@ def _owner_close(adapter, request, owned, owner, body):
 def _metadata_observation(owned):
     with owned.operation_lock:
         state = _controller.state(owned.identity)
+        if suppress_private_page_observation(state):
+            owned.current_page = None
+            return None
         if not maintenance_held() and state.active_command is None:
             try:
                 return owned.metadata()
@@ -2368,7 +2572,13 @@ async def _reset_browser_profile():
         import inspect
         import sys
         params = inspect.signature(reset_fn).parameters
-        outcome = reset_fn(sys.modules[__name__]) if params else reset_fn()
+        if inspect.iscoroutinefunction(reset_fn):
+            await (reset_fn(sys.modules[__name__]) if params else reset_fn())
+            return
+        def _sync_reset():
+            with _browser_lock:
+                return reset_fn(sys.modules[__name__]) if params else reset_fn()
+        outcome = await asyncio.to_thread(_sync_reset)
         if asyncio.iscoroutine(outcome):
             await outcome
         return

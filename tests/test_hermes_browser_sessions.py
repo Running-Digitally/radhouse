@@ -340,12 +340,13 @@ def test_status_and_frame_before_chat_are_passive_and_open_is_explicit(
     status, response = session.call("open", payload)
     assert status == 200 and response["control"]["mode"] == "human"
     assert count == [{}] and session.c.state(session.identity).admitted_run is None
+    # Opening a browser enters Private human mode: metadata is suppressed and submit_metadata is not run.
+    assert response["url"] is None
+    assert response["title"] is None
+    assert response["page_context"] == {"current": None, "previous": None}
     assert (
-        response["url"] == "https://fixture.invalid/page"
-    )  # query never leaves private runtime.
-    assert (
-        len(session.executor.requests) == 2
-    )  # same-channel fence and bounded metadata only, no LLM run.
+        len(session.executor.requests) == 1
+    )  # same-channel fence only; Private mode never queries page metadata.
 
 
 def test_agent_presence_renews_native_idle_without_takeover(session):
@@ -851,9 +852,12 @@ def test_invalid_stream_binding_never_reaches_runtime(session, monkeypatch, inva
 ])
 def test_stream_status_preserves_private_control_without_stale_page_metadata(session, monkeypatch, failure):
     session.bind()
-    state = session.human()
+    # Record an agent-mode page first, then transition to Private human mode.
     session.owned.metadata()
     assert session.owned.current_page is not None
+    state = session.human()
+    assert session.owned.current_page is None  # Entering Private clears owned.current_page!
+
     async def viewer(owner):
         return SimpleNamespace(token="v" * 48)
     runtime = SimpleNamespace(
@@ -863,19 +867,125 @@ def test_stream_status_preserves_private_control_without_stale_page_metadata(ses
     async def ensure(*args):
         return runtime
     monkeypatch.setattr(bridge, "_streaming", SimpleNamespace(ensure=ensure))
+
     def unavailable():
         raise failure
     monkeypatch.setattr(session.owned, "metadata", unavailable)
+
+    # In Private mode, metadata() is not even invoked and url/title/page_context stay None.
     status, payload = session.call("status", session.body(state))
     assert status == 200
     assert payload["state"] == "live"
     assert payload["generation"] == session.identity.generation
     assert payload["stream"]["token"] == "v" * 48
     assert payload["url"] is None
-    assert payload["page_context"]["current"] is None
-    assert payload["viewport"] is None
+    assert payload["title"] is None
+    assert payload["page_context"] == {"current": None, "previous": None}
     assert session.c.state(session.identity) == state
     assert payload["control"]["observation_mode"] == "private"
+
+    # In Observe mode, browser_metadata_unavailable clears stale current_page/viewport while keeping stream live!
+    obs_state = session.c.observation_mode(session.identity, session.owner, state.lease.lease_id, state.revision, "observe")
+    session.owned.current_page = {"url": "https://stale.invalid/", "title": "Stale"}
+    status_obs, payload_obs = session.call("status", session.body(obs_state))
+    assert status_obs == 200
+    assert payload_obs["url"] is None
+    assert payload_obs["page_context"]["current"] is None
+    assert payload_obs["viewport"] is None
+
+
+def test_private_and_paused_modes_suppress_metadata_and_clear_on_transitions(session, monkeypatch):
+    """Item 16: Private & Paused modes never call submit_metadata, clear owned.current_page, and suppress url/title/page_context."""
+    session.bind()
+    session.owned.metadata()
+    assert session.owned.current_page == {"url": "https://fixture.invalid/page", "title": "Fixture"}
+
+    # Enter Private mode -> owned.current_page cleared, status does NOT run submit_metadata.
+    state = session.human()
+    assert session.owned.current_page is None
+    count_before = len(session.executor.requests)
+    code, payload = session.call("status", session.body(state))
+    assert code == 200
+    assert len(session.executor.requests) == count_before  # zero submit_metadata calls!
+    assert payload["url"] is None and payload["title"] is None
+    assert payload["page_context"] == {"current": None, "previous": None}
+
+    # Transition Private -> Pause -> owned.current_page cleared, paused status suppresses all page fields & skips submit_metadata.
+    paused = bridge._pause_owned(session.owned, session.owner)
+    assert paused.mode == "paused"
+    assert bridge.suppress_private_page_observation(paused) is True
+    assert session.owned.current_page is None
+    count_paused = len(session.executor.requests)
+    code_p, payload_p = session.call("status", session.body(paused))
+    assert code_p == 200
+    assert len(session.executor.requests) == count_paused
+    assert payload_p["url"] is None and payload_p["title"] is None
+    assert payload_p["page_context"] == {"current": None, "previous": None}
+
+    # Direct owned.metadata() during Paused mode is also a no-op and clears current_page.
+    session.owned.current_page = {"url": "https://private.invalid/", "title": "Leak"}
+    assert session.owned.metadata() is None
+    assert session.owned.current_page is None
+    assert len(session.executor.requests) == count_paused
+
+
+def test_reset_validates_generation_runs_sync_reset_in_thread_and_clears_retired_page_history(session, monkeypatch):
+    """Item 16: Stale generation rejected before close; idle reset clears retired previous_page; sync reset_profile runs off event loop under _browser_lock."""
+    session.bind()
+    session.owned.metadata()
+    assert session.c.state(session.identity).current_page is not None
+
+    # 1. Stale generation on live reset is rejected BEFORE closing!
+    stale_body = {**session.body(), "generation": "wrong-generation"}
+    code_stale, _ = session.call("reset", stale_body)
+    assert code_stale == 409
+    assert not any(r["action"] == "close" for r in session.executor.requests)
+
+    # 2. Close normally so browser is idle with retired previous_page populated!
+    def gone(pid, started):
+        return bool(session.executor.requests and session.executor.requests[-1]["action"] == "close")
+    monkeypatch.setattr(bridge, "_pid_gone", gone)
+    code_close, payload_close = session.call("close", session.body())
+    assert code_close == 200
+    assert payload_close["page_context"]["previous"] == {"url": "https://fixture.invalid/page", "title": "Fixture"}
+    assert session.c.state(session.identity).retired is True
+    assert session.c.state(session.identity).previous_page is not None
+
+    # 3. Idle reset runs synchronous reset_profile in worker thread under _browser_lock AND clears retired previous_page!
+    reset_threads = []
+    main_tid = threading.get_ident()
+
+    def sync_reset_profile(_br):
+        reset_threads.append(threading.get_ident())
+        # Verify _browser_lock is held (non-blocking re-acquire on same thread succeeds; would fail from another thread).
+        assert bridge._browser_lock._is_owned()
+
+    monkeypatch.setattr(bridge, "_streaming", SimpleNamespace(reset_profile=sync_reset_profile))
+    code_reset, payload_reset = session.call("reset")
+    assert code_reset == 200
+    assert payload_reset["profile_reset"] is True
+    assert reset_threads and reset_threads[0] != main_tid
+
+    # Idle status after reset MUST NOT resurrect previous_page!
+    code_status, payload_status = session.call("status")
+    assert code_status == 200
+    assert payload_status["page_context"] == {"current": None, "previous": None}
+    assert session.c.state(session.identity).previous_page is None
+
+    # Launching a brand new generation after reset MUST NOT inherit old previous_page!
+    new_ident = control.BrowserIdentity("conversation", "session", "generation-2")
+    bound = session.c.bind_browser(new_ident, None, "alice", native_name="h_abcdef0123", native_pid=2345, native_started=200.0)
+    assert bound.previous_page is None
+
+
+def test_p1_5_browser_files_loaded_via_sibling_loader_without_preloaded_sys_module(session, monkeypatch):
+    """P1-5: bridge.py loads browser_files.py via _load_sibling_module even when radhouse_browser_file_bridge is absent from sys.modules."""
+    monkeypatch.delitem(sys.modules, "radhouse_browser_file_bridge", raising=False)
+    bridge._control_sibling_cache.pop("radhouse_browser_file_bridge", None)
+    loaded = bridge._load_sibling_module("radhouse_browser_file_bridge", "browser_files.py")
+    assert callable(getattr(loaded, "agent_upload", None))
+    assert callable(getattr(loaded, "collect", None))
+    assert callable(getattr(loaded, "human", None))
 
 
 @pytest.mark.parametrize("failure", [

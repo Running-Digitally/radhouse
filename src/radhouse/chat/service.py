@@ -20,7 +20,7 @@ _PREPARED_ENVELOPE_PREFIX = "\x1erh-v2:"
 
 
 def _pack_prepared_input(user_input: str, instructions: str | None) -> str:
-    if not instructions:
+    if not instructions and not user_input.startswith(_PREPARED_ENVELOPE_PREFIX):
         return user_input
     return _PREPARED_ENVELOPE_PREFIX + json.dumps(
         {"input": user_input, "instructions": instructions},
@@ -489,6 +489,27 @@ class ChatService:
         updated = self.store.find(owner, turn["request_id"]) or turn
         return {**self.store.history(owner), "stopped_request_id": turn["request_id"], "status": updated["status"]}
 
+    def _reconcile_stream_status(self, owner: str, turn: dict) -> dict:
+        run = self.hermes.status(turn["run_id"])
+        self._apply_run_state(owner, turn, run.status, output=run.output)
+        if run.status in TERMINAL:
+            self._advance_queued_followup(owner)
+            updated = self.store.find(owner, turn["request_id"]) or turn
+            return {
+                "event": f"run.{updated['status']}",
+                "request_id": turn["request_id"],
+                "run_id": turn["run_id"],
+                "status": updated["status"],
+                "output": updated["output"],
+                "error": updated["error"],
+            }
+        return {
+            "event": f"run.{run.status}",
+            "request_id": turn["request_id"],
+            "run_id": turn["run_id"],
+            "status": run.status,
+        }
+
     def stream_reply(
         self,
         owner: str,
@@ -522,6 +543,8 @@ class ChatService:
             return
 
         accumulated: list[str] = []
+        saw_terminal = False
+        reconnected = last_event_id is not None and last_event_id > 0
         try:
             for ev in self.hermes.stream_events(turn["run_id"], last_event_id=last_event_id):
                 if ev.event == "message.delta" and ev.delta is not None:
@@ -542,7 +565,21 @@ class ChatService:
                         "text": ev.text,
                     }
                 elif ev.status in TERMINAL:
-                    final_output = ev.output if ev.output is not None else ("".join(accumulated) or None)
+                    saw_terminal = True
+                    if ev.output is not None:
+                        final_output = ev.output
+                    elif reconnected:
+                        # Reconnected mid-stream (Last-Event-ID > 0): never persist a truncated suffix.
+                        try:
+                            reconciled = self.hermes.status(turn["run_id"])
+                            final_output = reconciled.output
+                        except HermesGatewayError:
+                            final_output = None
+                        if final_output is None:
+                            existing = self.store.find(owner, turn["request_id"])
+                            final_output = existing["output"] if existing else None
+                    else:
+                        final_output = "".join(accumulated) or None
                     self._apply_run_state(owner, turn, ev.status, output=final_output)
                     self._advance_queued_followup(owner)
                     updated = self.store.find(owner, turn["request_id"]) or turn
@@ -566,6 +603,14 @@ class ChatService:
                         "seq": ev.seq,
                         "status": ev.status,
                     }
-        except HermesGatewayError:
+            if not saw_terminal:
+                yield self._reconcile_stream_status(owner, turn)
+        except HermesGatewayError as exc:
+            if exc.code == "runtime_run_missing":
+                try:
+                    yield self._reconcile_stream_status(owner, turn)
+                    return
+                except HermesGatewayError:
+                    pass
             self.store.note_error(turn, "reply_status_unavailable")
             raise Rejected("assistant_unavailable", 503) from None

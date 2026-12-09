@@ -17,6 +17,17 @@ MAX_RPC_RESPONSE_BYTES = 1_048_576
 DEFAULT_TIMEOUT_SECONDS = 60.0
 DEFAULT_HOOK_TIMEOUT_SECONDS = 10.0
 
+# Stock Hermes v1.0.0 built-in browser tools that Radhouse overrides with its isolated browser.
+BROWSER_OVERRIDE_TOOLS: frozenset[str] = frozenset({
+    "browser_navigate",
+    "browser_snapshot",
+    "browser_click",
+    "browser_type",
+    "browser_scroll",
+    "browser_back",
+    "browser_press",
+})
+
 # Patterns adhering to Hermes v1.0.0 agent.redact.register_redaction_patterns rules
 # (>= 2 literal prefix chars, no top-level alternation, no nested unbounded quantifiers).
 VAULT_REDACTION_PATTERNS: tuple[str, ...] = (
@@ -184,10 +195,16 @@ def _verified_socket_path(raw_path: str | None) -> str:
     path = (raw_path or "").strip()
     if not path:
         raise ValueError("sidecar_socket_unconfigured")
+    parent = os.path.dirname(os.path.abspath(path))
+    parent_info = os.lstat(parent)
+    if not stat.S_ISDIR(parent_info.st_mode):
+        raise ValueError("sidecar_socket_parent_invalid")
+    if parent_info.st_uid not in {0, os.geteuid()} or (parent_info.st_mode & 0o022):
+        raise ValueError("sidecar_socket_parent_permissions_invalid")
     info = os.lstat(path)
     if not stat.S_ISSOCK(info.st_mode):
         raise ValueError("sidecar_socket_invalid")
-    if info.st_uid not in {0, os.geteuid()} or (info.st_mode & 0o022):
+    if info.st_uid not in {0, os.geteuid()} or (info.st_mode & 0o077):
         raise ValueError("sidecar_socket_permissions_invalid")
     return path
 
@@ -300,6 +317,7 @@ def register(ctx: Any) -> None:
                     "turn_id": str(turn_id or ""),
                     "api_request_id": str(api_request_id or ""),
                     "conversation_id": str(conversation_id or ""),
+                    "run_id": str(_extra.get("run_id") or ""),
                 },
                 timeout=min(DEFAULT_HOOK_TIMEOUT_SECONDS, _current_timeout()),
             )
@@ -345,6 +363,7 @@ def register(ctx: Any) -> None:
                             "task_id": str(trusted.get("task_id") or ""),
                             "run_id": str(trusted.get("run_id") or ""),
                             "tool_call_id": str(trusted.get("tool_call_id") or ""),
+                            "conversation_id": str(trusted.get("conversation_id") or ""),
                         },
                         timeout=_current_timeout(),
                     )
@@ -357,9 +376,12 @@ def register(ctx: Any) -> None:
 
             return _handler
 
-        ctx.register_tool(
-            name=tool_name,
-            toolset="radhouse",
-            schema=schema,
-            handler=_make_handler(tool_name),
-        )
+        register_kwargs: dict[str, Any] = {
+            "name": tool_name,
+            "toolset": "radhouse",
+            "schema": schema,
+            "handler": _make_handler(tool_name),
+        }
+        if tool_name in BROWSER_OVERRIDE_TOOLS:
+            register_kwargs["override"] = True
+        ctx.register_tool(**register_kwargs)

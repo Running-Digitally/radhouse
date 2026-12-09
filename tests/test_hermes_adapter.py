@@ -259,13 +259,13 @@ def test_sidecar_bind_precedes_stock_hermes_runs_and_strips_nonstandard_fields()
         )
 
     assert dispatch == HermesDispatch("run_v1", "session-1", "queued", False)
+    # P1-9: per-turn model overrides are sent on POST /v1/runs without locking SessionDB via /api/sessions/{id}/model.
     assert [e[:2] for e in events] == [
         ("sidecar", "/v1/admissions/bind"),
-        ("hermes", "/api/sessions/session-1/model"),
         ("hermes", "/v1/runs"),
         ("sidecar", "/v1/admissions/attach"),
     ]
-    hermes_run_body = events[2][2]
+    hermes_run_body = events[1][2]
     assert set(hermes_run_body) == {"input", "session_id", "instructions", "model", "provider", "model_options"}
     assert hermes_run_body["input"] == "Summarize the quarterly note."
     assert "Use document_read" in hermes_run_body["instructions"]
@@ -409,3 +409,110 @@ def test_https_and_explicit_internal_docker_http_origins():
         sidecar_transport=httpx.MockTransport(lambda _: httpx.Response(200, json={})),
     ) as gw:
         assert gw.has_sidecar is True
+
+
+@pytest.mark.parametrize("status_code,expected_error", [
+    (400, "runtime_request_rejected"),
+    (401, "runtime_authentication_failed"),
+    (403, "runtime_authentication_failed"),
+    (409, "runtime_dispatch_conflict"),
+    (429, "runtime_capacity_limited"),
+])
+def test_p1_2_releases_non_replayed_admission_on_definite_hermes_rejection(status_code, expected_error):
+    releases = []
+
+    def sidecar_handler(request):
+        body = json.loads(request.content)
+        if request.url.path == "/v1/admissions/bind":
+            return httpx.Response(200, json={
+                "admitted": True, "replayed": False, "admission_id": "adm_reject_1",
+                "session_id": body["session_id"], "dispatch_key": body["dispatch_key"],
+            })
+        if request.url.path == "/v1/admissions/release":
+            releases.append(body)
+            return httpx.Response(200, json={"released": True, "session_id": body["session_id"]})
+        return httpx.Response(404)
+
+    with client_for(lambda _: httpx.Response(status_code), sidecar_handler=sidecar_handler) as gw:
+        with pytest.raises(HermesGatewayError, match=expected_error):
+            gw.start_or_attach(input_text="Hi", session_id="s-1", dispatch_key="d-1", disable_tools=True)
+
+    assert releases == [{"session_id": "s-1", "dispatch_key": "d-1", "run_id": "adm_reject_1", "status": "failed"}]
+
+
+def test_p1_2_does_not_release_replayed_or_ambiguous_5xx_admission():
+    releases = []
+    replayed_flag = [False]
+
+    def sidecar_handler(request):
+        body = json.loads(request.content)
+        if request.url.path == "/v1/admissions/bind":
+            return httpx.Response(200, json={
+                "admitted": True, "replayed": replayed_flag[0], "admission_id": "adm_keep_1",
+                "session_id": body["session_id"], "dispatch_key": body["dispatch_key"],
+            })
+        if request.url.path == "/v1/admissions/release":
+            releases.append(body)
+            return httpx.Response(200, json={"released": True})
+        return httpx.Response(404)
+
+    # 503 is ambiguous (Hermes may have started the run) -> do NOT release.
+    with client_for(lambda _: httpx.Response(503), sidecar_handler=sidecar_handler) as gw:
+        with pytest.raises(HermesGatewayError, match="runtime_unexpected_status"):
+            gw.start_or_attach(input_text="Hi", session_id="s-1", dispatch_key="d-1", disable_tools=True)
+    assert releases == []
+
+    # Replayed admission + 409 -> do NOT release an already-active admission!
+    replayed_flag[0] = True
+    with client_for(lambda _: httpx.Response(409), sidecar_handler=sidecar_handler) as gw:
+        with pytest.raises(HermesGatewayError, match="runtime_dispatch_conflict"):
+            gw.start_or_attach(input_text="Hi", session_id="s-1", dispatch_key="d-1", disable_tools=True)
+    assert releases == []
+
+
+def test_p1_9_switching_back_to_default_omits_model_without_locking_session_db():
+    hermes_calls = []
+
+    def hermes_handler(request):
+        hermes_calls.append((request.method, request.url.path, json.loads(request.content)))
+        rid = f"run_{len(hermes_calls)}"
+        return httpx.Response(202, headers={"Idempotency-Replayed": "false"}, json={"run_id": rid, "status": "started", "replayed": False})
+
+    def sidecar_handler(request):
+        body = json.loads(request.content)
+        if request.url.path == "/v1/admissions/bind":
+            return httpx.Response(200, json={"admitted": True, "replayed": False, "admission_id": "adm_m1", "session_id": body["session_id"], "dispatch_key": body["dispatch_key"]})
+        return httpx.Response(200, json={"attached": True})
+
+    with client_for(hermes_handler, sidecar_handler=sidecar_handler) as gw:
+        gw.start_or_attach(
+            input_text="Turn 1 override", session_id="sess-m", dispatch_key="d-1", disable_tools=True,
+            model="gpt-6.1-terra", provider="openai", model_options={"reasoning": {"enabled": True, "effort": "high"}},
+        )
+        gw.start_or_attach(
+            input_text="Turn 2 default", session_id="sess-m", dispatch_key="d-2", disable_tools=True,
+        )
+
+    assert [c[:2] for c in hermes_calls] == [("POST", "/v1/runs"), ("POST", "/v1/runs")]
+    assert hermes_calls[0][2]["model"] == "gpt-6.1-terra"
+    assert hermes_calls[0][2]["provider"] == "openai"
+    assert "model" not in hermes_calls[1][2]
+    assert "provider" not in hermes_calls[1][2]
+    assert "model_options" not in hermes_calls[1][2]
+
+
+def test_model_options_requests_include_unconfigured_false():
+    seen_urls = []
+
+    def handler(request):
+        seen_urls.append(str(request.url))
+        return httpx.Response(200, json={"provider": "openai", "model": "gpt-6.1-sol", "providers": []})
+
+    with client_for(handler) as gw:
+        gw.model_options()
+        gw.model_options(refresh=True)
+
+    assert seen_urls == [
+        "http://127.0.0.1:8642/api/model/options?include_unconfigured=false",
+        "http://127.0.0.1:8642/api/model/options?include_unconfigured=false&refresh=true",
+    ]

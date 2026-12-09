@@ -594,3 +594,39 @@ def test_state_transitions_preserve_concrete_types_and_durable_owner_binding(fix
     assert admitted.mode == "agent"
     assert taken.mode == "human"
     assert all(type(state) is control.ControlState for state in states)
+
+
+def test_rebind_admitted_run_atomically_updates_synthetic_run_id_and_rejects_mismatches(fixture):
+    c, identity, run, owner, _, _ = fixture
+    # Rebind matching session/run/dispatch replaces run_id atomically.
+    rebound = c.rebind_admitted_run(identity.session_id, run.run_id, run.dispatch_key, "run_real_42")
+    assert rebound is not None
+    assert rebound.admitted_run == control.RunBinding("run_real_42", identity.session_id, run.dispatch_key)
+    # Old run_id is now rejected, new run_id succeeds.
+    with pytest.raises(control.ControlRejected, match="run_mismatch"):
+        c.reserve_agent(identity, run, "cmd-old")
+    new_binding = control.RunBinding("run_real_42", identity.session_id, run.dispatch_key)
+    assert c.reserve_agent(identity, new_binding, "cmd-new").run == new_binding
+    c.complete_agent(identity, new_binding, "cmd-new", outcome="completed")
+    # Wrong dispatch_key or wrong old_run_id is ignored safely (returns None).
+    assert c.rebind_admitted_run(identity.session_id, "wrong-run", run.dispatch_key, "run_other") is None
+    assert c.rebind_admitted_run(identity.session_id, "run_real_42", "wrong-dispatch", "run_other") is None
+
+
+def test_clear_page_history_clears_retired_rows_so_rebind_cannot_resurrect_previous_page(fixture):
+    c, identity, run, owner, _, _ = fixture
+    c.record_page(identity, {"url": "https://example.invalid/a", "title": "A"}, {"url": "https://example.invalid/prev", "title": "Prev"})
+    retired = c.retire_browser(identity, control.RetirementObservation(identity, True, True))
+    assert retired.retired is True
+    assert retired.previous_page == {"url": "https://example.invalid/a", "title": "A"}
+    # Wrong owner rejected.
+    with pytest.raises(control.ControlRejected, match="owner_mismatch"):
+        c.clear_page_history(identity.conversation_id, identity.session_id, "wrong-owner")
+    # Valid clear removes page history even on retired rows.
+    c.clear_page_history(identity.conversation_id, identity.session_id, owner.principal_id)
+    assert c.state(identity).previous_page is None
+    assert c.state(identity).current_page is None
+    # New generation bound afterwards starts with previous_page=None!
+    next_id = control.BrowserIdentity(identity.conversation_id, identity.session_id, "generation-2")
+    rebound = c.bind_browser(next_id, None, owner.principal_id)
+    assert rebound.previous_page is None

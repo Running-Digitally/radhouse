@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import hashlib
 import hmac
 import importlib.util
@@ -20,6 +20,8 @@ import logging
 import os
 from pathlib import Path
 import re
+import secrets
+import shutil
 import signal
 import stat
 import sys
@@ -51,6 +53,9 @@ PLUGIN_TOOLS = (
 )
 _TOOL_NAME_RE = re.compile(r"[A-Za-z0-9_-]{1,128}")
 _MAX_ADMISSIONS = 256
+_MAX_RUN_STATUSES = 1024
+_TERMINAL_RUN_STATUS_TTL = 86400
+_TERMINAL_STATUSES = frozenset({"completed", "failed", "cancelled", "interrupted"})
 _MAX_BODY_BYTES = 1_048_576
 _NO_STORE = {"Cache-Control": "no-store"}
 
@@ -100,6 +105,17 @@ class SidecarConfig:
     admission_ttl_seconds: int = 3600
     sidecar_config_path: Path | None = None
     state_dir: Path | None = None
+    web_callback_origin: str | None = None
+    web_callback_ca_file: str | None = None
+    web_callback_tls_server_name: str | None = None
+    allow_internal_http: bool = False
+    browser_network_kind: str | None = None
+    browser_endpoint: str | None = None
+    browser_service_token_file: Path | None = None
+    browser_service_token: str | None = field(default=None, repr=False)
+    browser_ca_file: Path | None = None
+    agent_browser_path: str | None = None
+    chromium_bin: str | None = None
 
     @classmethod
     def from_env(cls) -> "SidecarConfig":
@@ -122,6 +138,19 @@ class SidecarConfig:
         cfg_path = Path(raw_cfg) if raw_cfg else None
         raw_state = (os.environ.get("RADHOUSE_SIDECAR_STATE_DIR") or "").strip()
         state_dir = Path(raw_state) if raw_state else None
+        web_callback_origin = (os.environ.get("RADHOUSE_WEB_CALLBACK_ORIGIN") or "").strip() or None
+        web_callback_ca_file = (os.environ.get("RADHOUSE_WEB_CALLBACK_CA_FILE") or "").strip() or None
+        web_callback_tls_server_name = (os.environ.get("RADHOUSE_WEB_CALLBACK_TLS_SERVER_NAME") or "").strip() or None
+        allow_internal_http = (os.environ.get("RADHOUSE_ALLOW_INTERNAL_HTTP") or "").strip() == "1"
+        browser_network_kind = (os.environ.get("RADHOUSE_BROWSER_NETWORK_KIND") or "").strip() or None
+        browser_endpoint = (os.environ.get("RADHOUSE_BROWSER_ENDPOINT") or "").strip() or None
+        raw_token_file = (os.environ.get("RADHOUSE_BROWSER_SERVICE_TOKEN_FILE") or "").strip()
+        browser_service_token_file = Path(raw_token_file) if raw_token_file else None
+        browser_service_token = (os.environ.get("RADHOUSE_BROWSER_SERVICE_TOKEN") or "").strip() or None
+        raw_browser_ca = (os.environ.get("RADHOUSE_BROWSER_CA_FILE") or "").strip()
+        browser_ca_file = Path(raw_browser_ca) if raw_browser_ca else None
+        agent_browser_path = (os.environ.get("RADHOUSE_AGENT_BROWSER_PATH") or "").strip() or None
+        chromium_bin = (os.environ.get("RADHOUSE_CHROMIUM_BIN") or "").strip() or None
         return cls(
             host=host,
             port=port,
@@ -134,6 +163,17 @@ class SidecarConfig:
             admission_ttl_seconds=admission_ttl,
             sidecar_config_path=cfg_path,
             state_dir=state_dir,
+            web_callback_origin=web_callback_origin,
+            web_callback_ca_file=web_callback_ca_file,
+            web_callback_tls_server_name=web_callback_tls_server_name,
+            allow_internal_http=allow_internal_http,
+            browser_network_kind=browser_network_kind,
+            browser_endpoint=browser_endpoint,
+            browser_service_token_file=browser_service_token_file,
+            browser_service_token=browser_service_token,
+            browser_ca_file=browser_ca_file,
+            agent_browser_path=agent_browser_path,
+            chromium_bin=chromium_bin,
         )
 
 
@@ -145,6 +185,7 @@ class AdmissionRecord:
     fingerprint: str
     disable_tools: bool
     allowed_tools: frozenset[str]
+    conversation_id: str | None = None
     document_scope_token: str | None = field(default=None, repr=False)
     browser_owner: dict[str, str] | None = field(default=None, repr=False)
     run_id: str | None = None
@@ -157,10 +198,12 @@ def _admission_fingerprint(body: dict[str, Any]) -> str:
     stable = {
         "session_id": body.get("session_id"),
         "dispatch_key": body.get("dispatch_key"),
+        "conversation_id": body.get("conversation_id"),
         "disable_tools": bool(body.get("disable_tools", False)),
         "allowed_tools": list(body.get("allowed_tools") or ()),
         "document_scope_token": body.get("document_scope_token"),
         "browser_owner": body.get("browser_owner"),
+        "browser_context": body.get("browser_context"),
         "model": body.get("model"),
         "provider": body.get("provider"),
         "model_options": body.get("model_options"),
@@ -181,6 +224,18 @@ class AdmissionRegistry:
         self._by_session: dict[str, AdmissionRecord] = {}
         self._by_dispatch: dict[tuple[str, str], AdmissionRecord] = {}
         self._by_run: dict[str, AdmissionRecord] = {}
+        self._by_admission: dict[str, AdmissionRecord] = {}
+        self._by_conversation: dict[str, AdmissionRecord] = {}
+
+    def _unlink_record_locked(self, record: AdmissionRecord) -> None:
+        if self._by_session.get(record.session_id) is record:
+            self._by_session.pop(record.session_id, None)
+        if record.run_id and self._by_run.get(record.run_id) is record:
+            self._by_run.pop(record.run_id, None)
+        if self._by_admission.get(record.admission_id) is record:
+            self._by_admission.pop(record.admission_id, None)
+        if record.conversation_id and self._by_conversation.get(record.conversation_id) is record:
+            self._by_conversation.pop(record.conversation_id, None)
 
     def _prune_locked(self, now: float) -> None:
         expired_dispatches = [
@@ -188,12 +243,8 @@ class AdmissionRegistry:
         ]
         for key in expired_dispatches:
             record = self._by_dispatch.pop(key, None)
-            if record is None:
-                continue
-            if self._by_session.get(record.session_id) is record:
-                self._by_session.pop(record.session_id, None)
-            if record.run_id and self._by_run.get(record.run_id) is record:
-                self._by_run.pop(record.run_id, None)
+            if record is not None:
+                self._unlink_record_locked(record)
 
     def lookup_dispatch(self, session_id: str, dispatch_key: str, fingerprint: str) -> tuple[str, AdmissionRecord | None]:
         with self._lock:
@@ -215,6 +266,7 @@ class AdmissionRegistry:
         fingerprint: str,
         disable_tools: bool,
         allowed_tools: tuple[str, ...] | list[str],
+        conversation_id: str | None = None,
         document_scope_token: str | None = None,
         browser_owner: dict[str, str] | None = None,
         run_id: str | None = None,
@@ -226,10 +278,13 @@ class AdmissionRegistry:
             if len(self._by_dispatch) >= _MAX_ADMISSIONS and (session_id, dispatch_key) not in self._by_dispatch:
                 oldest_key = min(self._by_dispatch, key=lambda k: self._by_dispatch[k].created_at)
                 oldest = self._by_dispatch.pop(oldest_key)
-                if self._by_session.get(oldest.session_id) is oldest:
-                    self._by_session.pop(oldest.session_id, None)
-                if oldest.run_id and self._by_run.get(oldest.run_id) is oldest:
-                    self._by_run.pop(oldest.run_id, None)
+                self._unlink_record_locked(oldest)
+            prior = self._by_dispatch.get((session_id, dispatch_key))
+            if prior is not None:
+                self._unlink_record_locked(prior)
+            effective_conv = conversation_id or (
+                browser_owner.get("conversation_id") if isinstance(browser_owner, dict) else None
+            ) or session_id
             record = AdmissionRecord(
                 admission_id=admission_id,
                 session_id=session_id,
@@ -237,6 +292,7 @@ class AdmissionRegistry:
                 fingerprint=fingerprint,
                 disable_tools=disable_tools,
                 allowed_tools=frozenset(allowed_tools),
+                conversation_id=effective_conv,
                 document_scope_token=document_scope_token,
                 browser_owner=dict(browser_owner) if isinstance(browser_owner, dict) else None,
                 run_id=run_id,
@@ -246,19 +302,31 @@ class AdmissionRegistry:
             )
             self._by_session[session_id] = record
             self._by_dispatch[(session_id, dispatch_key)] = record
+            self._by_admission[admission_id] = record
+            if effective_conv:
+                self._by_conversation[effective_conv] = record
             if run_id:
                 self._by_run[run_id] = record
             return record
 
-    def attach_run(self, session_id: str, dispatch_key: str, run_id: str) -> AdmissionRecord | None:
+    def attach_run_rebind(
+        self, session_id: str, dispatch_key: str, run_id: str
+    ) -> tuple[AdmissionRecord | None, str | None]:
         with self._lock:
             self._prune_locked(self.clock())
             record = self._by_dispatch.get((session_id, dispatch_key))
             if record is None:
-                return None
+                return None, None
+            previous_run_id = record.run_id
+            if previous_run_id and previous_run_id != run_id and self._by_run.get(previous_run_id) is record:
+                self._by_run.pop(previous_run_id, None)
             record.run_id = run_id
             self._by_run[run_id] = record
-            return record
+            return record, previous_run_id
+
+    def attach_run(self, session_id: str, dispatch_key: str, run_id: str) -> AdmissionRecord | None:
+        record, _ = self.attach_run_rebind(session_id, dispatch_key, run_id)
+        return record
 
     def release(self, session_id: str, dispatch_key: str | None = None) -> bool:
         with self._lock:
@@ -267,17 +335,13 @@ class AdmissionRegistry:
                 record = self._by_dispatch.pop((session_id, dispatch_key), None)
                 if record is None:
                     return False
-                if self._by_session.get(session_id) is record:
-                    self._by_session.pop(session_id, None)
-                if record.run_id and self._by_run.get(record.run_id) is record:
-                    self._by_run.pop(record.run_id, None)
+                self._unlink_record_locked(record)
                 return True
             record = self._by_session.pop(session_id, None)
             if record is None:
                 return False
             self._by_dispatch.pop((session_id, record.dispatch_key), None)
-            if record.run_id and self._by_run.get(record.run_id) is record:
-                self._by_run.pop(record.run_id, None)
+            self._unlink_record_locked(record)
             return True
 
     def active_for_session(self, session_id: str) -> AdmissionRecord | None:
@@ -285,10 +349,29 @@ class AdmissionRegistry:
             self._prune_locked(self.clock())
             return self._by_session.get(session_id)
 
+    def active_for_dispatch(self, session_id: str, dispatch_key: str) -> AdmissionRecord | None:
+        with self._lock:
+            self._prune_locked(self.clock())
+            return self._by_dispatch.get((session_id, dispatch_key))
+
     def active_for_run(self, run_id: str) -> AdmissionRecord | None:
         with self._lock:
             self._prune_locked(self.clock())
             return self._by_run.get(run_id)
+
+    def corroborate(self, identifier: str) -> AdmissionRecord | None:
+        """Corroborate an active admission by run_id, admission_id (adm_...), or dispatch_key."""
+        if not identifier:
+            return None
+        with self._lock:
+            self._prune_locked(self.clock())
+            record = self._by_run.get(identifier) or self._by_admission.get(identifier)
+            if record is not None:
+                return record
+            matches = [rec for rec in self._by_dispatch.values() if rec.dispatch_key == identifier]
+            if len(matches) == 1:
+                return matches[0]
+            return None
 
     def active_count(self) -> int:
         with self._lock:
@@ -301,11 +384,26 @@ class AdmissionRegistry:
         session_id: str,
         tool_name: str,
         args: dict[str, Any] | None = None,
+        conversation_id: str = "",
+        run_id: str = "",
         maintenance_held_fn=None,
     ) -> tuple[bool, str | None, AdmissionRecord | None]:
         if maintenance_held_fn is not None and maintenance_held_fn():
             return False, "BLOCKED: runtime maintenance is in progress", None
-        record = self.active_for_session(session_id) if session_id else None
+        with self._lock:
+            self._prune_locked(self.clock())
+            record = self._by_session.get(session_id) if session_id else None
+            if record is not None:
+                if conversation_id and conversation_id not in {record.session_id, record.conversation_id}:
+                    return False, f"BLOCKED: conversation mismatch for active Radhouse admission ({tool_name})", None
+                if run_id and record.run_id and run_id not in {record.run_id, record.admission_id}:
+                    return False, f"BLOCKED: run mismatch for active Radhouse admission ({tool_name})", None
+            elif conversation_id:
+                candidate = self._by_conversation.get(conversation_id) or self._by_session.get(conversation_id)
+                if candidate is not None:
+                    if run_id and candidate.run_id and run_id not in {candidate.run_id, candidate.admission_id}:
+                        return False, f"BLOCKED: run mismatch for active Radhouse admission ({tool_name})", None
+                    record = candidate
         if record is None:
             if self.enforce_admission:
                 return False, f"BLOCKED: no active Radhouse admission for session ({tool_name})", None
@@ -336,20 +434,41 @@ class SidecarAdapter:
 
     _sidecar_mode = True
 
-    def __init__(self, config: SidecarConfig, *, registry: AdmissionRegistry | None = None, inference_catalog=None):
+    def __init__(
+        self,
+        config: SidecarConfig,
+        *,
+        registry: AdmissionRegistry | None = None,
+        inference_catalog=None,
+        clock=time.time,
+        max_run_statuses: int = _MAX_RUN_STATUSES,
+        terminal_status_ttl: int = _TERMINAL_RUN_STATUS_TTL,
+    ):
         self.config = config
         self.admissions = registry or AdmissionRegistry(
             ttl_seconds=config.admission_ttl_seconds,
             enforce_admission=config.enforce_admission,
+            clock=clock,
         )
         self.hermes_home = config.hermes_home
+        self._clock = clock
+        self._max_run_statuses = max(1, int(max_run_statuses))
+        self._terminal_status_ttl = max(1, int(terminal_status_ttl))
         self._run_statuses: dict[str, dict[str, Any]] = {}
+        self._run_status_updated: dict[str, float] = {}
         self._run_idempotency_store = _DurableIdempotencyShim(self._run_statuses)
         self._pending_agent_requests = 0
-        self._inflight_agent_runs = 0
         self._active_run_tasks: dict[str, Any] = {}
         if inference_catalog is not None:
             self._radhouse_inference_catalog = inference_catalog
+
+    @property
+    def _inflight_agent_runs(self) -> int:
+        return self.admissions.active_count()
+
+    @property
+    def active_agent_runs(self) -> int:
+        return self.admissions.active_count()
 
     def _check_auth(self, request: web.Request) -> web.Response | None:
         expected = self.config.token
@@ -359,7 +478,7 @@ class SidecarAdapter:
         if not auth.startswith("Bearer "):
             return web.json_response({"error": "authentication_required"}, status=401, headers=_NO_STORE)
         supplied = auth[7:].strip()
-        if not supplied or not hmac.compare_digest(supplied, expected):
+        if not supplied or not hmac.compare_digest(supplied.encode("utf-8"), expected.encode("utf-8")):
             return web.json_response({"error": "authentication_required"}, status=401, headers=_NO_STORE)
         return None
 
@@ -382,7 +501,8 @@ class SidecarAdapter:
         headers = {"Accept": "application/json"}
         if self.config.hermes_token:
             headers["Authorization"] = f"Bearer {self.config.hermes_token}"
-        url = endpoint.rstrip("/") + "/api/model/options" + ("?refresh=true" if refresh else "")
+        query = "include_unconfigured=false" + ("&refresh=true" if refresh else "")
+        url = endpoint.rstrip("/") + "/api/model/options?" + query
         with httpx.Client(timeout=10.0, follow_redirects=False, trust_env=False) as client:
             response = client.get(url, headers=headers)
             response.raise_for_status()
@@ -391,8 +511,50 @@ class SidecarAdapter:
             raise ValueError("invalid_hermes_model_options")
         return payload
 
+    def _prune_run_statuses(self, now: float) -> None:
+        expired = [
+            rid
+            for rid, entry in self._run_statuses.items()
+            if entry.get("status") in _TERMINAL_STATUSES
+            and now - self._run_status_updated.get(rid, now) >= self._terminal_status_ttl
+        ]
+        for rid in expired:
+            self._run_statuses.pop(rid, None)
+            self._run_status_updated.pop(rid, None)
+        while len(self._run_statuses) > self._max_run_statuses:
+            victim = next(
+                (rid for rid, entry in self._run_statuses.items() if entry.get("status") in _TERMINAL_STATUSES),
+                None,
+            )
+            if victim is None:
+                victim = next(
+                    (rid for rid in self._run_statuses if self.admissions.active_for_run(rid) is None),
+                    None,
+                )
+            if victim is None:
+                victim = next(iter(self._run_statuses))
+            self._run_statuses.pop(victim, None)
+            self._run_status_updated.pop(victim, None)
+
     def record_run_status(self, run_id: str, session_id: str, status: str, **extra: Any) -> None:
+        now = self._clock()
+        self._run_statuses.pop(run_id, None)
         self._run_statuses[run_id] = {"run_id": run_id, "session_id": session_id, "status": status, **extra}
+        self._run_status_updated[run_id] = now
+        self._prune_run_statuses(now)
+
+    def rebind_run_status(
+        self,
+        old_run_id: str | None,
+        new_run_id: str,
+        session_id: str,
+        status: str,
+        **extra: Any,
+    ) -> None:
+        if old_run_id and old_run_id != new_run_id and old_run_id.startswith("adm_"):
+            self._run_statuses.pop(old_run_id, None)
+            self._run_status_updated.pop(old_run_id, None)
+        self.record_run_status(new_run_id, session_id, status, **extra)
 
 
 def _configure_bridge_from_file(path: Path) -> None:
@@ -449,6 +611,106 @@ def _configure_bridge_from_file(path: Path) -> None:
         bridge.configure_control(
             cfg["browser_control_store"],
             profile_home=cfg.get("browser_vault_home"),
+        )
+    if bridge._streaming is not None:
+        _browser_files_module()
+
+
+def _write_private_file(path: Path, data: bytes) -> None:
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    tmp = path.parent / f".{path.name}.{secrets.token_hex(6)}.tmp"
+    fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(tmp, path)
+    finally:
+        if tmp.exists():
+            tmp.unlink(missing_ok=True)
+
+
+def _configure_bridge_from_env(config: SidecarConfig, *, loop: asyncio.AbstractEventLoop | None = None) -> None:
+    """Auto-wire callback, controller/vault, and container-mode browser streaming from SidecarConfig."""
+    bridge = _bridge_module()
+    if config.state_dir is not None:
+        state_dir = config.state_dir
+        state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if bridge._controller is None:
+            bridge.configure_control(
+                str(state_dir / "browser-control.sqlite3"),
+                profile_home=str(state_dir),
+            )
+    if config.web_callback_origin:
+        parsed_cb = urlsplit(config.web_callback_origin)
+        if parsed_cb.scheme == "http":
+            callback = bridge.Callback(
+                config.web_callback_origin,
+                allow_internal_http=config.allow_internal_http,
+            )
+        else:
+            callback = bridge.Callback(
+                config.web_callback_origin,
+                config.web_callback_ca_file,
+                config.web_callback_tls_server_name,
+            )
+        bridge.configure_documents(callback)
+    if config.browser_network_kind and config.browser_endpoint:
+        kind = config.browser_network_kind
+        if kind not in {"container-browser-v1", "space-browser-v1"}:
+            raise ValueError("invalid_browser_network_kind")
+        credential_path: Path | None = config.browser_service_token_file
+        if credential_path is None:
+            if not config.browser_service_token:
+                raise ValueError("browser_service_token_required")
+            if config.state_dir is None:
+                raise ValueError("sidecar_state_dir_required")
+            credential_path = config.state_dir / "browser-service-token"
+            _write_private_file(credential_path, (config.browser_service_token + "\n").encode("utf-8"))
+        network: dict[str, str] = {
+            "kind": kind,
+            "origin": config.browser_endpoint.rstrip("/"),
+            "credential_path": str(credential_path),
+        }
+        if config.browser_ca_file is not None:
+            network["ca_path"] = str(config.browser_ca_file)
+        selkies_dir = PACKAGE.parent / "selkies"
+        platform_path = selkies_dir / "platform.py"
+        streaming = sys.modules.get("radhouse_selkies_platform")
+        if streaming is None:
+            spec = importlib.util.spec_from_file_location("radhouse_selkies_platform", platform_path)
+            streaming = importlib.util.module_from_spec(spec)
+            sys.modules[spec.name] = streaming
+            spec.loader.exec_module(streaming)
+        streaming.load("radhouse_space_protocol", selkies_dir / "space_protocol.py")
+        client_mod = streaming.load("radhouse_space_client", selkies_dir / "space_client.py")
+        # Validate browser endpoint, host policy, TLS CA, and 0600 credential token fail-closed.
+        client_mod.Client(network, bridge._root_file)
+        streaming.configuration = {
+            "schema": "radhouse.selkies-platform.v2",
+            "root": str(selkies_dir),
+            "files": {},
+            "dependencies": {},
+            "network": network,
+        }
+        streaming._root = selkies_dir
+        if loop is not None:
+            streaming.control_loop = loop
+        bridge._streaming = streaming
+        _browser_files_module()
+
+        empty_cfg_path: Path | None = None
+        if config.state_dir is not None:
+            empty_cfg_path = config.state_dir / "empty-browser-config.json"
+            if not empty_cfg_path.exists():
+                _write_private_file(empty_cfg_path, b"{}")
+        bridge.configure_container_browser(
+            network_kind=kind,
+            endpoint=config.browser_endpoint.rstrip("/"),
+            agent_browser_path=config.agent_browser_path or shutil.which("agent-browser") or "/usr/local/bin/agent-browser",
+            empty_config_path=str(empty_cfg_path) if empty_cfg_path is not None else "",
+            chromium_path=config.chromium_bin or "/usr/bin/chromium",
         )
 
 
@@ -545,9 +807,21 @@ def create_http_app(adapter: SidecarAdapter) -> web.Application:
             return err
         session_id = _validate_id_field(body.get("session_id"), max_len=512)
         dispatch_key = _validate_id_field(body.get("dispatch_key"), max_len=255)
+        raw_conversation_id = body.get("conversation_id")
+        conversation_id = (
+            _validate_id_field(raw_conversation_id, max_len=512)
+            if raw_conversation_id is not None
+            else None
+        )
         disable_tools = body.get("disable_tools", False)
         allowed_tools = _validate_allowed_tools(body.get("allowed_tools"))
-        if session_id is None or dispatch_key is None or type(disable_tools) is not bool or allowed_tools is None:
+        if (
+            session_id is None
+            or dispatch_key is None
+            or (raw_conversation_id is not None and conversation_id is None)
+            or type(disable_tools) is not bool
+            or allowed_tools is None
+        ):
             return web.json_response({"error": "invalid_admission_request", "admitted": False}, status=400, headers=_NO_STORE)
         if disable_tools and allowed_tools:
             return web.json_response({"error": "invalid_admission_request", "admitted": False}, status=400, headers=_NO_STORE)
@@ -613,6 +887,7 @@ def create_http_app(adapter: SidecarAdapter) -> web.Application:
             fingerprint=fingerprint,
             disable_tools=disable_tools,
             allowed_tools=allowed_tools,
+            conversation_id=conversation_id,
             document_scope_token=validation_body.get("document_scope_token"),
             browser_owner=validation_body.get("browser_owner"),
             run_id=effective_run_id,
@@ -631,6 +906,7 @@ def create_http_app(adapter: SidecarAdapter) -> web.Application:
                 "replayed": False,
                 "admission_id": record.admission_id,
                 "session_id": record.session_id,
+                "conversation_id": record.conversation_id,
                 "dispatch_key": record.dispatch_key,
                 "disable_tools": record.disable_tools,
                 "allowed_tools": list(allowed_tools),
@@ -651,11 +927,21 @@ def create_http_app(adapter: SidecarAdapter) -> web.Application:
         run_id = _validate_id_field(body.get("run_id"), max_len=255)
         if not (session_id and dispatch_key and run_id):
             return web.json_response({"error": "invalid_admission_request"}, status=400, headers=_NO_STORE)
-        record = adapter.admissions.attach_run(session_id, dispatch_key, run_id)
+        record, previous_run_id = adapter.admissions.attach_run_rebind(session_id, dispatch_key, run_id)
         if record is None:
             return web.json_response({"error": "admission_not_found"}, status=404, headers=_NO_STORE)
         status = str(body.get("status") or "running")
-        adapter.record_run_status(
+        bridge = _bridge_module()
+        if previous_run_id and previous_run_id != run_id:
+            await asyncio.to_thread(
+                bridge.rebind_browser_run,
+                session_id,
+                previous_run_id,
+                dispatch_key,
+                run_id,
+            )
+        adapter.rebind_run_status(
+            previous_run_id,
             run_id,
             session_id,
             status,
@@ -663,6 +949,36 @@ def create_http_app(adapter: SidecarAdapter) -> web.Application:
             allowed_tools=sorted(record.allowed_tools),
         )
         return web.json_response({"attached": True, "run_id": run_id, "session_id": session_id}, headers=_NO_STORE)
+
+    async def handle_admissions_corroborate(request: web.Request) -> web.Response:
+        error = adapter._check_auth(request)
+        if error is not None:
+            return error
+        identifier = _validate_id_field(request.match_info.get("run_id"), max_len=255)
+        if not identifier:
+            return web.json_response({"corroborated": False, "error": "invalid_admission_request"}, status=400, headers=_NO_STORE)
+        record = adapter.admissions.corroborate(identifier)
+        if record is None:
+            return web.json_response({"corroborated": False, "error": "admission_not_found"}, status=404, headers=_NO_STORE)
+        effective_run = record.run_id or record.admission_id
+        status_entry = adapter._run_statuses.get(effective_run) or adapter._run_statuses.get(record.admission_id) or {}
+        effective_status = str(status_entry.get("status") or "queued")
+        attached = bool(record.run_id and record.run_id != record.admission_id)
+        return web.json_response(
+            {
+                "corroborated": True,
+                "admission_id": record.admission_id,
+                "run_id": effective_run,
+                "session_id": record.session_id,
+                "conversation_id": record.conversation_id or record.session_id,
+                "dispatch_key": record.dispatch_key,
+                "disable_tools": record.disable_tools,
+                "allowed_tools": sorted(record.allowed_tools),
+                "status": effective_status,
+                "attached": attached,
+            },
+            headers=_NO_STORE,
+        )
 
     async def handle_admissions_release(request: web.Request) -> web.Response:
         error = adapter._check_auth(request)
@@ -675,10 +991,24 @@ def create_http_app(adapter: SidecarAdapter) -> web.Application:
         dispatch_key = body.get("dispatch_key")
         if session_id is None or (dispatch_key is not None and _validate_id_field(dispatch_key, max_len=255) is None):
             return web.json_response({"error": "invalid_admission_request"}, status=400, headers=_NO_STORE)
-        run_id = body.get("run_id")
+        existing = (
+            adapter.admissions.active_for_dispatch(session_id, dispatch_key)
+            if dispatch_key is not None
+            else adapter.admissions.active_for_session(session_id)
+        )
+        run_id = body.get("run_id") or (existing.run_id if existing is not None else None)
         terminal_status = body.get("status")
-        if run_id and terminal_status in {"completed", "failed", "cancelled", "interrupted"}:
+        if run_id and terminal_status in _TERMINAL_STATUSES:
             adapter.record_run_status(str(run_id), session_id, str(terminal_status))
+            if existing is not None and existing.admission_id and existing.admission_id != run_id:
+                adapter._run_statuses.pop(existing.admission_id, None)
+                adapter._run_status_updated.pop(existing.admission_id, None)
+        effective_dispatch = dispatch_key or (existing.dispatch_key if existing is not None else None)
+        if run_id and effective_dispatch:
+            bridge = _bridge_module()
+            bridge.clear_browser_observer(str(run_id), effective_dispatch)
+            if existing is not None and existing.admission_id and existing.admission_id != run_id:
+                bridge.clear_browser_observer(existing.admission_id, effective_dispatch)
         released = adapter.admissions.release(session_id, dispatch_key=dispatch_key)
         return web.json_response({"released": released, "session_id": session_id}, headers=_NO_STORE)
 
@@ -758,6 +1088,7 @@ def create_http_app(adapter: SidecarAdapter) -> web.Application:
     app.router.add_get("/v1/capabilities", handle_capabilities)
     app.router.add_post("/v1/admissions/bind", handle_admissions_bind)
     app.router.add_post("/v1/admissions/attach", handle_admissions_attach)
+    app.router.add_get("/v1/admissions/corroborate/{run_id}", handle_admissions_corroborate)
     app.router.add_post("/v1/admissions/release", handle_admissions_release)
     app.router.add_get("/v1/browser-stream/{tail:.*}", handle_browser_stream)
     app.router.add_post("/v1/browser-sessions/open", handle_browser_session)
@@ -780,7 +1111,7 @@ def create_http_app(adapter: SidecarAdapter) -> web.Application:
 
 def _dispatch_plugin_tool(adapter: SidecarAdapter, tool_name: str, args: dict[str, Any], record: AdmissionRecord | None, meta: dict[str, Any]) -> str:
     bridge = _bridge_module()
-    session_id = str(meta.get("session_id") or meta.get("task_id") or "")
+    session_id = (record.session_id if record is not None else None) or str(meta.get("session_id") or meta.get("task_id") or "")
     run_id = (record.run_id if record and record.run_id else None) or str(meta.get("run_id") or session_id or uuid4().hex)
     dispatch_key = record.dispatch_key if record else str(meta.get("dispatch_key") or run_id)
     scope_token = record.document_scope_token if record else None
@@ -823,6 +1154,8 @@ def create_plugin_app(adapter: SidecarAdapter) -> web.Application:
             )
         tool_name = str(body.get("tool_name") or "").strip()
         session_id = str(body.get("session_id") or body.get("task_id") or "").strip()
+        conversation_id = str(body.get("conversation_id") or "").strip()
+        run_id = str(body.get("run_id") or "").strip()
         args = body.get("args") if isinstance(body.get("args"), dict) else {}
         if not tool_name:
             return web.json_response(
@@ -835,6 +1168,8 @@ def create_plugin_app(adapter: SidecarAdapter) -> web.Application:
             session_id=session_id,
             tool_name=tool_name,
             args=args,
+            conversation_id=conversation_id,
+            run_id=run_id,
             maintenance_held_fn=bridge.maintenance_held,
         )
         if not allowed:
@@ -852,11 +1187,15 @@ def create_plugin_app(adapter: SidecarAdapter) -> web.Application:
         if not isinstance(args, dict):
             return web.json_response({"result": json.dumps({"error": "invalid_tool_arguments"})}, headers=_NO_STORE)
         session_id = str(body.get("session_id") or body.get("task_id") or "").strip()
+        conversation_id = str(body.get("conversation_id") or "").strip()
+        run_id = str(body.get("run_id") or "").strip()
         bridge = _bridge_module()
         allowed, message, record = adapter.admissions.check_tool(
             session_id=session_id,
             tool_name=tool_name,
             args=args,
+            conversation_id=conversation_id,
+            run_id=run_id,
             maintenance_held_fn=bridge.maintenance_held,
         )
         if not allowed:
@@ -876,7 +1215,15 @@ def create_plugin_app(adapter: SidecarAdapter) -> web.Application:
 
 
 def _prepare_plugin_socket_path(socket_path: Path) -> None:
-    socket_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    parent = socket_path.parent
+    parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    parent_info = parent.lstat()
+    if (
+        not stat.S_ISDIR(parent_info.st_mode)
+        or parent_info.st_uid not in {0, os.geteuid()}
+        or (parent_info.st_mode & 0o022)
+    ):
+        raise ValueError("plugin_socket_parent_permissions_invalid")
     try:
         info = socket_path.lstat()
     except FileNotFoundError:
@@ -900,14 +1247,14 @@ class SidecarServer:
         self.bound_port: int | None = None
 
     async def start(self) -> None:
+        loop = asyncio.get_running_loop()
         if self.config.sidecar_config_path is not None:
             _configure_bridge_from_file(self.config.sidecar_config_path)
-        elif self.config.state_dir is not None:
-            state_dir = self.config.state_dir
-            state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
             bridge = _bridge_module()
-            if bridge._controller is None:
-                bridge.configure_control(str(state_dir / "browser-control.sqlite3"), profile_home=str(state_dir))
+            if bridge._streaming is not None:
+                bridge._streaming.control_loop = loop
+        else:
+            _configure_bridge_from_env(self.config, loop=loop)
 
         http_app = create_http_app(self.adapter)
         self._http_runner = web.AppRunner(http_app, access_log=None)
@@ -925,7 +1272,11 @@ class SidecarServer:
             self._plugin_runner = web.AppRunner(plugin_app, access_log=None)
             await self._plugin_runner.setup()
             self._plugin_site = web.UnixSite(self._plugin_runner, path=str(sock_path))
-            await self._plugin_site.start()
+            previous_umask = os.umask(0o177)
+            try:
+                await self._plugin_site.start()
+            finally:
+                os.umask(previous_umask)
             os.chmod(sock_path, 0o600)
 
     async def stop(self) -> None:
@@ -933,6 +1284,10 @@ class SidecarServer:
             await _owner_terminal_module().shutdown_owner_terminals()
         except Exception:
             logger.debug("Owner terminal shutdown failed", exc_info=True)
+        try:
+            await _bridge_module().shutdown_browsers()
+        except Exception:
+            logger.debug("Browser shutdown failed", exc_info=True)
         if self._plugin_runner is not None:
             await self._plugin_runner.cleanup()
             self._plugin_runner = None
@@ -980,18 +1335,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--plugin-socket", default=None)
     args = parser.parse_args(argv)
     base = SidecarConfig.from_env()
-    config = SidecarConfig(
+    config = replace(
+        base,
         host=args.host or base.host,
         port=args.port if args.port is not None else base.port,
-        token=base.token,
         plugin_socket=args.plugin_socket if args.plugin_socket is not None else base.plugin_socket,
-        hermes_endpoint=base.hermes_endpoint,
-        hermes_token=base.hermes_token,
-        hermes_home=base.hermes_home,
-        enforce_admission=base.enforce_admission,
-        admission_ttl_seconds=base.admission_ttl_seconds,
-        sidecar_config_path=base.sidecar_config_path,
-        state_dir=base.state_dir,
     )
     if not config.token:
         print("RADHOUSE_SIDECAR_TOKEN is required", file=sys.stderr)

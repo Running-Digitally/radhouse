@@ -6,6 +6,8 @@ description: Isolated Private-takeover browser, Library document bridge, local l
 license: Apache-2.0
 kind: standalone
 requires_hermes: ">=1.0.0"
+capabilities:
+  - tool_override
 optional_env:
   - RADHOUSE_SIDECAR_PLUGIN_SOCKET
   - RADHOUSE_SIDECAR_PLUGIN_TIMEOUT
