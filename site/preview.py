@@ -1,11 +1,18 @@
 """Loopback-only static preview with the deployment's actual response headers."""
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+import os
 from pathlib import Path
 import re
 from urllib.parse import urlsplit
 
 PUBLIC = Path(__file__).resolve().parent / "public"
 HEADERS = [line.strip().split(": ", 1) for line in (PUBLIC / "_headers").read_text().splitlines() if line.startswith("  ")]
+REDUCED_STYLESHEETS = {
+    "/__qa/reduced.css": "styles.css",
+    "/__qa/reduced-demos.css": "demos.css",
+    "/__qa/reduced-gallery.css": "gallery.css",
+    "/__qa/reduced-icons.css": "platform-icons.css",
+}
 
 
 class Preview(SimpleHTTPRequestHandler):
@@ -25,13 +32,12 @@ class Preview(SimpleHTTPRequestHandler):
         body, mime = None, "text/html; charset=utf-8"
         if path == "/__qa/reduced-motion":
             html = (PUBLIC / "index.html").read_text()
-            html = html.replace('href="/styles.css"', 'href="/__qa/reduced.css"')
-            html = html.replace('href="/gallery.css"', 'href="/__qa/reduced-gallery.css"')
-            html = html.replace('href="/platform-icons.css"', 'href="/__qa/reduced-icons.css"')
+            for qa_path, source in REDUCED_STYLESHEETS.items():
+                html = html.replace(f'href="/{source}"', f'href="{qa_path}"')
             html = html.replace('<script src="/journey.js"', '<script src="/__qa/preferences.js"></script><script src="/journey.js"')
             body = html.encode()
-        elif path in {"/__qa/reduced.css", "/__qa/reduced-gallery.css", "/__qa/reduced-icons.css"}:
-            source = {"/__qa/reduced.css": "styles.css", "/__qa/reduced-gallery.css": "gallery.css", "/__qa/reduced-icons.css": "platform-icons.css"}[path]
+        elif path in REDUCED_STYLESHEETS:
+            source = REDUCED_STYLESHEETS[path]
             body = re.sub(r"@media\s*\(prefers-reduced-motion:\s*reduce\)", "@media all", (PUBLIC / source).read_text()).encode()
             mime = "text/css"
         elif path == "/__qa/preferences.js":
@@ -65,5 +71,6 @@ class Preview(SimpleHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    print("Radhouse preview: http://127.0.0.1:8931/?analytics=preview", flush=True)
-    ThreadingHTTPServer(("127.0.0.1", 8931), Preview).serve_forever()
+    port = int(os.environ.get("RADHOUSE_PREVIEW_PORT", "8931"))
+    print(f"Radhouse preview: http://127.0.0.1:{port}/?analytics=preview", flush=True)
+    ThreadingHTTPServer(("127.0.0.1", port), Preview).serve_forever()

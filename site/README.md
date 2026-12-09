@@ -1,45 +1,49 @@
 # Radhouse public site
 
-The source for https://radhouse.runningdigitally.com/, separate from `web/`,
-the authenticated operator application. The October refresh was approved for
-public rollout on Cloudflare. Its frozen files are in `release-manifest.json`;
-[release preparation](RELEASE-2026-10-06.md) records the verified analytics target
-and release scope.
+The source for https://radhouse.runningdigitally.com/, positioning Radhouse as
+the open-source, `<5-minute` self-hosted security boundary, isolated
+Private-takeover browser, and calm governance layer for stock Hermes Agent v1.0.
+Its frozen deployable file list and SHA-256 checksums live in
+`release-manifest.json`. Local preview verification runs before any Cloudflare
+rollout is authorized.
 
-The page leads with the vision: a private, always-on, open-source agent with
-clear security boundaries, running on infrastructure the owner controls.
-The private pilot is a compact development note below the vision. Browser
-now describes qualified owner control, return and saved logins. A separate
-workspace section describes Terminal, About You and model controls activated
-in the private pilot on 8 October. The workspace section pairs three compact
-feature rows with a larger character showcase. The feature list is labeled as
-available in the private pilot; the green identity panel is labeled as a design
-preview. Echo plays between smaller static Beacon and Orbit portraits, with
-Hearthside and Kiln Club links beneath, each showing all its characters as
-small static portraits. The columns stack on narrow screens.
-Paper Trails has been removed from the public preview. Each theme
-opens the ten-character popup gallery; working identity settings are the
-next private-app step. [The update receipt](RELEASE-2026-10-08-WORKSPACE.md) records the evidence.
-Echo uses the approved Blender neutral photograph and A/B/C reactions in the
-Visuals card and featured gallery portrait. Silent A/B/C clips play continuously
-in shuffled order without pauses or immediate repeats. All three clips preload,
-and the previous final frame remains visible until the next clip starts.
-Gallery thumbnails remain static. Pause/Play controls, reduced motion, hidden tabs and offscreen
-portraits suspend playback; unavailable media retains the neutral photograph.
-[The Echo release receipt](RELEASE-2026-10-09-ECHO.md) records sources and checks.
-The hero keeps its original message and uses a tactile conversation notebook.
-Talk, Reply, Away and Return move the scene from day to night and back while
-the notebook stays in place. This is an illustration, not a live agent or a
-product screenshot. Future capabilities are framed as the direction of the
-build; current limitations sit in the pilot's native disclosure.
+## Structure
 
-The browser feature section reflects the deployed private pilot: one shared
-live view of the assistant's browser and Hide/Show controls. Its native disclosure
-shows the owner's real Google search screenshot for Running Digitally, unchanged
-and at its original aspect ratio. Hide/Show works without JavaScript; the caption
-identifies it as a preview. The page explains qualified
-human takeover, return and page sharing. The pilot note also describes selective
-access to large attached documents.
+- **Header & Hero (`#top`):** Brand wordmark (`radhouse-logo.svg`),
+  `Built for Hermes Agent v1.0 · Apache-2.0` pill, primary navigation targeting
+  on-page sections and `main` repository docs, primary CTAs, and an interactive
+  4-tab **Containment Boundary Diagram** (`journey.js`: `01 Boundary`,
+  `02 Private Takeover`, `03 Public-Only Egress`, `04 Calm Governance`) with
+  keyboard navigation, polite ARIA live announcements, and a `<noscript>`
+  fallback.
+- **`<5-Minute` Self-Hosted Quickstart (`#quickstart`):** High-contrast Evening
+  (`#202d28`) terminal card on Warm Paper (`#f3efe5`) with two tabs
+  (`Docker Compose Quickstart` vs. `Existing Hermes v1.0 Host`), acknowledged
+  `RadhouseIcons` copy control (`clipboard` → hand-drawn `check` + live status),
+  and compatibility pills.
+- **Interactive Private-Takeover Browser Simulator (`#browser`):** Pure
+  client-side, zero-network, CSP-safe inline-SVG state machine
+  (`browser-demo.js`) walking through `Agent browsing` → `Take control privately`
+  (terracotta Private shield fencing frames, DOM, and downloads) →
+  `Fill from Vault` (`0` secret bytes in model context) → `Let agent observe` →
+  `Return to agent` (capability rotation and `previous_page` scrub), paired with
+  a native `<details>` no-JS walkthrough.
+- **Defense-in-Depth Containment (`#containment`):** Four architectural cards
+  contrasting OS/container/SPACE microVM isolation, ADR-0005 public-only browser
+  egress, bounded 50 MB+ Library reads, and secret-scrubbed human Terminal
+  against tool-level prompt fences.
+- **Calm Governance (`#governance`):** Interactive Standing Responsibility card
+  specimen (`Confirm`, `Snooze`, `Pause responsibility`, `Reset`) demonstrating
+  explicit read scope, coverage caveats, and quiet-hours discipline.
+- **Personal Workspace & Characters (`#workspace`, `#characters`):** Live
+  interactive **Warm Paper ↔ Evening + 4-accent (`Fern`, `Clay`, `Tide`, `Plum`)**
+  workspace theme studio, native Hermes v1.0 feature highlights, the 3D Blender
+  **Echo** continuous shuffled video centerpiece (`echo.js`), and the native
+  `<dialog id="character-gallery">` modal (`gallery.js`).
+- **SEO, Open Graph & Privacy:** Metadata-stripped `1200×630` `og-card.png`
+  (`summary_large_image`), `SoftwareApplication` JSON-LD, repository links on
+  `main`, and a 1-click footer `Analytics: On/Off` opt-out button wired to
+  `radhouse-analytics-disabled` (`analytics-policy.js` / `analytics.js`).
 
 ## Preview
 
@@ -51,104 +55,66 @@ python3 site/preview.py
 
 Open http://127.0.0.1:8931/ for the ordinary preview, or
 http://127.0.0.1:8931/?analytics=preview to explicitly enable preview analytics.
-The server binds only to loopback and applies `public/_headers`, including the
-production content security policy. It serves the actual error page with 404
-status for missing paths.
+Set `RADHOUSE_PREVIEW_PORT` to bind a different loopback port. The server binds
+only to loopback, applies `public/_headers` (including the strict CSP), and
+serves `public/404.html` with status 404 for missing paths.
 
-`/__qa/reduced-motion` forces the source's reduced-motion CSS branch,
-without changing the operating system.
-`/__qa/no-js` serves the unenhanced HTML with its fallback explanation.
-These preview-only fixtures aren't in `public/` and aren't uploaded.
+- `/__qa/reduced-motion` forces the source's reduced-motion CSS branches across
+  `styles.css`, `demos.css`, `gallery.css`, and `platform-icons.css` without
+  changing OS preferences.
+- `/__qa/no-js` serves the unenhanced HTML with `<noscript>` fallbacks exposed.
 
 ## Files and checks
 
-`public/` is the complete deployable artifact: HTML, CSS, conversation interaction,
-analytics policy/loader, platform glyphs, character portraits and gallery,
-brand SVGs, headers, error page and vendored PostHog SDK/license. No build or dependency installation is required.
+`public/` is the complete deployable static artifact: HTML, CSS, zero-network
+interactive scripts, synced 26-glyph `platform-icons.js` & `platform-icons.css`,
+analytics policy/loader, character portraits and Echo clips, `og-card.png`,
+byte-identical brand SVGs (`favicon.svg`, `radhouse-logo.svg`,
+`radhouse-mark.svg`), `_headers`, `404.html`, and vendored PostHog SDK/license.
+No build step or external CDN is required.
 
 ```sh
 node --check site/public/journey.js
+node --check site/public/browser-demo.js
+node --check site/public/analytics-policy.js
 node --check site/public/analytics.js
 node --check site/public/platform-icons.js
 node --check site/public/gallery.js
 node --check site/public/echo.js
 node --test site/test/analytics.test.mjs
-.venv/bin/python -m pytest tests/test_brand_assets.py -q
+python3.14 -m pytest tests/test_brand_assets.py -q
+python3.14 scripts/public_privacy.py --source .
 git diff --check -- site
 ```
 
-The focused video/gallery browser check uses the existing Playwright runtime;
-no site dependencies or build are needed:
+Run the Playwright walkthrough suites against `site/preview.py`:
 
 ```sh
 RADHOUSE_PLAYWRIGHT_MODULE=/absolute/path/to/playwright/index.mjs \
-RADHOUSE_BROWSER_CHANNEL=chrome \
 RADHOUSE_BROWSER_ORIGIN=http://127.0.0.1:8931 \
 node site/test/echo-walkthrough.mjs
+
+RADHOUSE_PLAYWRIGHT_MODULE=/absolute/path/to/playwright/index.mjs \
+RADHOUSE_BROWSER_ORIGIN=http://127.0.0.1:8931 \
+node site/test/site-walkthrough.mjs
 ```
 
-The conversation example has a single next action and four keyboard-accessible stages.
-Its tabs use Left/Right, Home/End and normal Tab navigation. Enter advances the
-next action, retaining focus; the changed state is announced in a polite live
-region. One reading panel is exposed at a time. Reduced motion removes the clock,
-paper and day/night transitions while preserving the completed state. Static project
-links, the first illustration and a full prose fallback work without enhancement.
+## Constraints
 
-The character gallery uses a native modal dialog, collection and portrait
-buttons, previous/next controls and short character stories. Escape and backdrop
-click close it; focus returns to the collection link. Arrow keys and Home/End
-select within each button group. Three native disclosures expose all portraits
-without JavaScript. Reduced motion removes gallery and glyph animation.
-
-The platform glyph module is copied exactly from the qualified app source,
-excluding the app navigation bootstrap. Thirteen original character PNGs are
-resized to 640px WebP previews (695,498 bytes total); canonical artwork stays
-untouched. [The asset receipt](ASSETS-2026-10-08-GALLERY.json) pins sources and
-hashes. The gallery shows the accepted identity design, with no claim that
-working identity settings have shipped.
-
-Brand assets remain byte-identical copies of `../brand/`. The
-[logo refinement](REVIEW-2026-10-06-LOGO.md) updates the canonical SVGs and their
-website and operator-app copies together. See the
-[vision review receipt](REVIEW-2026-10-06-VISION.md)
-for the visual references, vision copy, checks and limits. The earlier
-[web scope review](REVIEW-2026-10-06-WEB-ONLY.md) records the pilot evidence. The
-[assignment review](REVIEW-2026-10-06-INTENT.md) preserves the article reference
-and rationale. The original [house review](REVIEW-2026-10-06.md) is historical.
-Current screenshots and browser records are under ignored
-`outputs/review-20261006-vision/` and `outputs/review-20261006-logo/`.
-
-## Analytics
-
-The public browser ingestion configuration comes from the approved personal
-PostHog integration on Running Digitally and sati.sh, project 1 at
-https://posthog.sati.sh. Its project token and received Radhouse preview events
-were confirmed in that project on 6 October. Filter by
-`site=radhouse.runningdigitally.com` and `environment=production` for the public
-site. It is separate from RiseWithMe analytics.
-
-Production requires the exact hostname `radhouse.runningdigitally.com`.
-Loopback requires explicit `?analytics=preview`; other hostnames, private
-paths, DNT/GPC and the `radhouse-analytics-disabled` preference disable capture.
-Browser persistence and consent keys are specific to Radhouse, with cross-
-subdomain cookies disabled. No account identity is supplied.
-
-Replay masks inputs and sensitive markers and blocks private content, editable
-regions and iframes. Console recording, request bodies/headers, copied text and
-network timing are disabled. The page has no input forms. URL credentials,
-fragments and non-campaign parameters are removed from telemetry. Product
-example, navigation, outbound links, disclosures, section views, reading depth
-and web vitals complement pageviews, heatmaps and session replay.
-
-`vendor/posthog-1.436.1.js` is the full, no-external SDK from the already
-installed `posthog-js` 1.436.1 package used by the accepted RD preview. Only the
-missing source-map directive was removed. It is covered by the adjacent Apache
-license. Its SHA-256 is
-`2c14307d97092d9587b5fdde4858437a8c970682d2c35a6158a3fb0afa6ccb96`.
-Update it deliberately from the same pinned package, preserve the license,
-and repeat the analytics and browser checks. No Matomo integration is present.
+- **Brand asset parity:** Do not add extra top-level `*.svg` files to
+  `site/public/`. `tests/test_brand_assets.py` enforces that `site/public/*.svg`
+  matches `brand/*.svg` byte-for-byte. Use inline SVGs for diagrams and
+  illustrations.
+- **Strict CSP (`public/_headers`):** Zero inline `style` attributes or `<style>`
+  blocks, zero inline executable `<script>` blocks, zero `data:image/` URIs, and
+  zero external origins beyond first-party analytics (`connect-src https://posthog.sati.sh`).
+- **Analytics & privacy:** Production requires exact hostname
+  `radhouse.runningdigitally.com`. Loopback requires `?analytics=preview`. DNT,
+  Global Privacy Control, and the footer `Analytics: On/Off` toggle
+  (`localStorage` key `radhouse-analytics-disabled`) suppress capture.
 
 ## Hosting
 
-See [HOSTING.md](HOSTING.md). Upload only `public/` to the existing Cloudflare
-Worker after the design is reviewed and release is authorized.
+See [HOSTING.md](HOSTING.md). Only upload `public/` to the Cloudflare Worker
+(`radhouserunningdigitallycom`) after local preview review and explicit owner
+approval.

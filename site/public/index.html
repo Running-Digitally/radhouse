@@ -5,161 +5,753 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light">
   <meta name="theme-color" content="#315d4b">
-  <title>Radhouse | A private agent. A place of your own.</title>
-  <meta name="description" content="Building a private, always-on, open-source agent on your infrastructure. Security and privacy first, with clear boundaries you control.">
+  <title>Radhouse | Hardened security and calm control for Hermes Agent</title>
+  <meta name="description" content="Open-source, under-5-minute self-hosted security boundary, isolated Private-takeover browser, and calm governance layer for stock Hermes Agent v1.0.">
   <link rel="canonical" href="https://radhouse.runningdigitally.com/">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://radhouse.runningdigitally.com/">
   <meta property="og:site_name" content="Radhouse">
-  <meta property="og:title" content="Radhouse | A private agent. A place of your own.">
-  <meta property="og:description" content="Building a private, always-on, open-source agent. Your infrastructure, your context and clear permissions. In early development.">
-  <meta name="twitter:card" content="summary">
-  <meta name="twitter:title" content="Radhouse | A private agent. A place of your own.">
-  <meta name="twitter:description" content="Building a private, always-on, open-source agent. Your infrastructure, your context and clear permissions. In early development.">
+  <meta property="og:title" content="Radhouse | Hardened security and calm control for Hermes Agent">
+  <meta property="og:description" content="Self-hosted on your infrastructure in under 5 minutes. Isolated Private-takeover browser, zero-secret vault fill, ADR-0005 public-only egress, and calm governance for stock Hermes Agent v1.0.">
+  <meta property="og:image" content="https://radhouse.runningdigitally.com/og-card.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Radhouse — Hardened Hermes. On your infrastructure.">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Radhouse | Hardened security and calm control for Hermes Agent">
+  <meta name="twitter:description" content="Self-hosted on your infrastructure in under 5 minutes. Isolated Private-takeover browser, zero-secret vault fill, and calm governance for stock Hermes Agent v1.0.">
+  <meta name="twitter:image" content="https://radhouse.runningdigitally.com/og-card.png">
+  <meta name="twitter:image:alt" content="Radhouse — Hardened Hermes. On your infrastructure.">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/styles.css">
   <link rel="stylesheet" href="/platform-icons.css">
+  <link rel="stylesheet" href="/demos.css">
   <link rel="stylesheet" href="/gallery.css">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    "name": "Radhouse",
+    "alternateName": "Hardened Hermes",
+    "applicationCategory": "SecurityApplication",
+    "operatingSystem": "Linux, macOS (Docker Compose)",
+    "license": "https://www.apache.org/licenses/LICENSE-2.0",
+    "url": "https://radhouse.runningdigitally.com/",
+    "image": "https://radhouse.runningdigitally.com/og-card.png",
+    "codeRepository": "https://github.com/Running-Digitally/radhouse",
+    "description": "Open-source self-hosted security boundary, isolated Private-takeover browser, bounded 50 MB+ document Library, and calm standing governance layer for stock Hermes Agent v1.0.",
+    "offers": {
+      "@type": "Offer",
+      "price": "0",
+      "priceCurrency": "USD"
+    },
+    "author": {
+      "@type": "Organization",
+      "name": "Running Digitally",
+      "url": "https://runningdigitally.com/"
+    }
+  }
+  </script>
   <script src="/journey.js" defer></script>
   <script src="/platform-icons.js" defer></script>
+  <script src="/browser-demo.js" defer></script>
   <script src="/echo.js" defer></script>
   <script src="/gallery.js" defer></script>
   <script src="/analytics.js" type="module"></script>
 </head>
 <body data-public-site>
   <a class="skip-link" href="#main-content">Skip to content</a>
+
   <header class="site-header wrap" id="top">
-    <a class="brand" href="#top" aria-label="Radhouse home"><img src="/radhouse-logo.svg" alt="Radhouse" width="500" height="128"></a>
-    <nav aria-label="Main navigation"><a href="#vision">The vision</a><a href="#progress">The build</a><a href="#characters">Visuals</a><a href="https://github.com/Running-Digitally/radhouse" target="_blank" rel="noopener noreferrer">GitHub <span aria-hidden="true">↗</span></a></nav>
+    <div class="header-brand-group">
+      <a class="brand" href="#top" aria-label="Radhouse home"><img src="/radhouse-logo.svg" alt="Radhouse" width="500" height="128"></a>
+      <span class="header-pill"><span class="pill-dot" aria-hidden="true"></span>Built for Hermes Agent v1.0 · Apache-2.0</span>
+    </div>
+    <nav aria-label="Primary">
+      <a href="#quickstart">Quickstart</a>
+      <a href="#containment">Security</a>
+      <a href="#browser">Private Browser</a>
+      <a href="#governance">Governance</a>
+      <a href="#workspace">Workspace</a>
+      <a href="https://github.com/Running-Digitally/radhouse/tree/main/docs" target="_blank" rel="noopener noreferrer">Docs</a>
+      <a class="nav-github" href="https://github.com/Running-Digitally/radhouse" target="_blank" rel="noopener noreferrer">GitHub <span aria-hidden="true">↗</span></a>
+    </nav>
   </header>
+
   <main id="main-content" tabindex="-1">
     <section class="opening wrap" aria-labelledby="page-title">
       <div class="opening-copy">
-        <p class="eyebrow status"><span aria-hidden="true"></span> Early development · Private web pilot</p>
-        <h1 id="page-title">A home for <br><em>your assistant.</em></h1>
-        <p class="infrastructure">On your infrastructure.</p>
-        <p class="lede">I'm building Radhouse around one private web conversation with your assistant. Close the browser, come back later and pick up where you left off.</p>
-        <div class="opening-actions"><a class="primary" href="#conversation-example"><span class="site-glyph" data-site-icon="chat" aria-hidden="true"></span>See the conversation <span aria-hidden="true">↓</span></a><a class="text-link" href="https://github.com/Running-Digitally/radhouse/blob/codex/browser-handover/README.md" target="_blank" rel="noopener noreferrer">Read the pilot build <span aria-hidden="true">↗</span></a></div>
-        <p class="byline">By <a href="https://sati.sh/" target="_blank" rel="noopener noreferrer">Satish Surath</a> · Running Agents Digitally</p>
-      </div>
-      <div class="conversation-journey" id="conversation-example" data-step="0" tabindex="-1" aria-label="An illustrated conversation over time">
-        <div class="journey-heading"><span>One conversation, over time</span><span class="illustration-label">Try it below ↙</span></div>
-        <div class="journey-drawing" role="img" aria-labelledby="journey-art-title journey-art-desc">
-          <span id="journey-art-title" class="sr-only">A conversation you can return to.</span>
-          <span id="journey-art-desc" class="sr-only">A notebook holds your question about a small garden. The day begins, and your private conversation has a place to stay.</span>
-          <div class="conversation-scene" aria-hidden="true">
-            <div class="day-disc"><span class="sun"></span><span class="moon"></span><span class="star star-one">+</span><span class="star star-two">·</span><span class="star star-three">+</span></div>
-            <svg class="time-ring" viewBox="0 0 500 440" fill="none"><ellipse cx="250" cy="219" rx="211" ry="186" stroke="currentColor" stroke-dasharray="1 15"/><path d="M250 21v14M250 403v14M25 219h14M461 219h14" stroke="currentColor"/><g class="time-hand"><circle cx="250" cy="32" r="5" fill="currentColor"/></g></svg>
-            <span class="time-label time-morning">A thought today.</span><span class="time-label time-later">Still here tomorrow.</span>
-            <div class="notebook">
-              <div class="notebook-cover"></div><div class="page-edge edge-one"></div><div class="page-edge edge-two"></div>
-              <div class="notebook-page">
-                <div class="binding"></div><span class="book-kicker">A conversation worth keeping</span>
-                <span class="book-title">A small garden.</span>
-                <div class="journal-entry question-entry"><span>You</span><p>Help me plan<br>a small garden.</p></div>
-                <div class="journal-entry reply-entry"><span>Your assistant</span><p>Start with sunlight<br>and space.</p></div>
-                <svg class="garden-sketch" viewBox="0 0 90 95" fill="none"><path d="M47 85V31m0 24C24 56 17 44 20 28c19 0 29 11 27 27Zm1-14c-3-20 4-28 22-31 4 19-6 29-22 31Zm0 29c19 1 29-7 31-23-16-3-30 7-31 23ZM23 86h49" stroke="currentColor" stroke-width="1.6"/><path d="m8 64 7-1m-4-3 1 7m64 15 7-1m-4-3 1 7" stroke="currentColor"/></svg>
-                <div class="book-footer"><span class="keeper-dot"></span><span>Kept in your space</span><span>01</span></div>
-              </div>
-              <span class="ribbon"></span>
-            </div>
-            <div class="away-note"><span>Back tomorrow.</span><svg viewBox="0 0 80 25" fill="none"><path d="M4 10c19 12 42 12 65-4m-10-1 12-1-3 11" stroke="currentColor" stroke-width="1.5"/></svg></div>
-            <div class="return-note"><span>Picking up the thread…</span><p>What about<br>a shady corner?</p></div>
-            <span class="scene-signature">Yours to come back to.</span>
-          </div>
+        <p class="eyebrow status"><span aria-hidden="true"></span> Open Source · Built for Hermes Agent v1.0</p>
+        <h1 id="page-title">Hardened security and calm control for <em>Hermes Agent.</em></h1>
+        <p class="infrastructure">Self-hosted on your infrastructure in under 5 minutes.</p>
+        <p class="lede">Wrap stock, unpatched Hermes Agent v1.0 in real containment: an isolated Private-takeover browser, zero-secret credential fill, bounded 50 MB+ document reads, and calm standing governance.</p>
+        <div class="opening-actions">
+          <a class="primary" href="#quickstart"><span class="site-glyph" data-site-icon="terminal" aria-hidden="true"></span>Deploy in &lt;5 minutes <span aria-hidden="true">↓</span></a>
+          <a class="secondary-cta" href="#browser"><span class="site-glyph" data-site-icon="browser" aria-hidden="true"></span>Try Private Takeover <span aria-hidden="true">↓</span></a>
+          <a class="text-link" href="https://github.com/Running-Digitally/radhouse" target="_blank" rel="noopener noreferrer">GitHub (Apache-2.0) <span aria-hidden="true">↗</span></a>
         </div>
+        <p class="byline">By <a href="https://sati.sh/" target="_blank" rel="noopener noreferrer">Satish Surath</a> · <a href="https://runningdigitally.com/" target="_blank" rel="noopener noreferrer">Running Agents Digitally</a> · 0 lines of Hermes core patches</p>
+      </div>
+
+      <div class="boundary-stage" id="boundary-diagram" data-step="0" tabindex="-1" aria-label="Interactive Radhouse containment architecture diagram">
+        <div class="stage-heading">
+          <span>Containment Boundary</span>
+          <span class="stage-subtitle">Topology A2+ · Unpatched Hermes v1.0</span>
+        </div>
+
+        <div class="boundary-diagram-frame" role="img" aria-labelledby="boundary-art-title boundary-art-desc">
+          <span id="boundary-art-title" class="sr-only">Radhouse containment architecture for Hermes Agent v1.0</span>
+          <span id="boundary-art-desc" class="sr-only">Stock Hermes Agent v1.0 communicates through a fail-closed sidecar supervisor across a hard containment wall into an isolated browser guest and ADR-0005 public-only egress proxy.</span>
+
+          <svg class="boundary-svg" viewBox="0 0 540 340" fill="none" aria-hidden="true">
+            <!-- Outer Paper Grid Backdrop -->
+            <rect class="svg-canvas" x="4" y="4" width="532" height="332" rx="10"/>
+
+            <!-- Hard Containment Wall (Center Vertical Separation) -->
+            <line class="svg-wall-line" x1="276" y1="24" x2="276" y2="316"/>
+            <rect class="svg-wall-pill" x="216" y="14" width="120" height="22" rx="11"/>
+            <text class="svg-wall-label" x="276" y="29" text-anchor="middle">ISOLATION WALL</text>
+
+            <!-- Connectors -->
+            <path class="svg-flow flow-web-sidecar" d="M138 112 V136"/>
+            <path class="svg-flow flow-sidecar-hermes" d="M138 208 V232"/>
+            <path class="svg-flow flow-sidecar-browser" d="M248 172 H302"/>
+            <path class="svg-flow flow-browser-egress" d="M412 198 V232"/>
+            <path class="svg-flow flow-governance" d="M44 82 H20 V268 H44"/>
+
+            <!-- Node 1: Owner Workspace (radhouse-web) -->
+            <g class="svg-node node-web">
+              <rect class="node-box" x="44" y="48" width="198" height="64" rx="7"/>
+              <rect class="node-accent" x="44" y="48" width="5" height="64" rx="2"/>
+              <text class="node-kicker" x="60" y="67">OWNER WORKSPACE · PWA</text>
+              <text class="node-title" x="60" y="86">radhouse-web</text>
+              <text class="node-meta" x="60" y="102">SQLite Auth · Chat · Responsibilities</text>
+            </g>
+
+            <!-- Node 2: Sidecar Supervisor -->
+            <g class="svg-node node-sidecar">
+              <rect class="node-box" x="44" y="136" width="204" height="72" rx="7"/>
+              <rect class="node-accent" x="44" y="136" width="5" height="72" rx="2"/>
+              <text class="node-kicker" x="60" y="155">AUTHORITY &amp; LEASE GATE</text>
+              <text class="node-title" x="60" y="175">radhouse-sidecard</text>
+              <text class="node-meta" x="60" y="191">0600 SQLite leases · pre_tool_call</text>
+              <text class="node-meta" x="60" y="203">Unix socket · VaultBridge broker</text>
+            </g>
+
+            <!-- Node 3: Stock Unpatched Hermes v1.0 -->
+            <g class="svg-node node-hermes">
+              <rect class="node-box" x="44" y="232" width="198" height="74" rx="7"/>
+              <rect class="node-accent" x="44" y="232" width="5" height="74" rx="2"/>
+              <text class="node-kicker" x="60" y="251">0 CORE PATCHES · PLUGIN API V1</text>
+              <text class="node-title" x="60" y="271">Stock Hermes v1.0</text>
+              <text class="node-meta" x="60" y="287">Native SSE /events · /stop</text>
+              <text class="node-meta" x="60" y="299">Built-in desktop browser disabled</text>
+            </g>
+
+            <!-- Node 4: Isolated Browser Guest -->
+            <g class="svg-node node-browser">
+              <rect class="node-box" x="302" y="64" width="218" height="134" rx="7"/>
+              <rect class="node-accent" x="302" y="64" width="5" height="134" rx="2"/>
+              <text class="node-kicker" x="318" y="84">INTERNAL NET / SPACE MICROVM</text>
+              <text class="node-title" x="318" y="104">Isolated Browser Guest</text>
+              <text class="node-meta" x="318" y="122">Selkies stream + DW-3 profile</text>
+              <text class="node-meta" x="318" y="136">Managed policy: 0 plaintext pwds</text>
+              <!-- Private Takeover Shield Badge inside browser node -->
+              <g class="svg-private-shield">
+                <rect class="shield-box" x="316" y="148" width="190" height="38" rx="5"/>
+                <text class="shield-title" x="328" y="164">PRIVATE TAKEOVER FENCE</text>
+                <text class="shield-meta" x="328" y="178">Frames &amp; DOM blocked · 0 secret bytes</text>
+              </g>
+            </g>
+
+            <!-- Node 5: ADR-0005 Public-Only Egress Proxy -->
+            <g class="svg-node node-egress">
+              <rect class="node-box" x="302" y="232" width="218" height="74" rx="7"/>
+              <rect class="node-accent" x="302" y="232" width="5" height="74" rx="2"/>
+              <text class="node-kicker" x="318" y="251">ADR-0005 EGRESS GUARD</text>
+              <text class="node-title" x="318" y="271">public_proxy.py</text>
+              <text class="node-meta" x="318" y="287">Blocks LAN, loopback &amp; 169.254.x.x</text>
+              <text class="node-meta" x="318" y="299">Public HTTPS only · No default route</text>
+            </g>
+
+            <!-- Governance Loop Tag -->
+            <g class="svg-gov-badge">
+              <rect class="gov-pill" x="8" y="158" width="24" height="58" rx="4"/>
+              <text class="gov-pill-text" x="20" y="191" text-anchor="middle">CALM</text>
+            </g>
+          </svg>
+        </div>
+
         <div class="journey-controls" hidden>
-          <div class="journey-tabs" role="tablist" aria-label="Stages of an illustrated conversation">
-            <button id="journey-talk" type="button" role="tab" data-step-name="talk" aria-selected="true" aria-controls="journey-panel-talk" tabindex="0"><span>01</span> Talk</button>
-            <button id="journey-reply" type="button" role="tab" data-step-name="reply" aria-selected="false" aria-controls="journey-panel-reply" tabindex="-1"><span>02</span> Reply</button>
-            <button id="journey-away" type="button" role="tab" data-step-name="away" aria-selected="false" aria-controls="journey-panel-away" tabindex="-1"><span>03</span> Away</button>
-            <button id="journey-return" type="button" role="tab" data-step-name="return" aria-selected="false" aria-controls="journey-panel-return" tabindex="-1"><span>04</span> Return</button>
+          <div class="journey-tabs" role="tablist" aria-label="Containment architecture layers">
+            <button id="boundary-tab-0" type="button" role="tab" data-step-name="boundary" aria-selected="true" aria-controls="boundary-panel-0" tabindex="0"><span>01</span> Boundary</button>
+            <button id="boundary-tab-1" type="button" role="tab" data-step-name="private-takeover" aria-selected="false" aria-controls="boundary-panel-1" tabindex="-1"><span>02</span> Private Takeover</button>
+            <button id="boundary-tab-2" type="button" role="tab" data-step-name="public-egress" aria-selected="false" aria-controls="boundary-panel-2" tabindex="-1"><span>03</span> Public-Only Egress</button>
+            <button id="boundary-tab-3" type="button" role="tab" data-step-name="calm-governance" aria-selected="false" aria-controls="boundary-panel-3" tabindex="-1"><span>04</span> Calm Governance</button>
           </div>
         </div>
+
         <div class="journey-reading">
-          <section id="journey-panel-talk" role="tabpanel" aria-labelledby="journey-talk" tabindex="0"><h2>A simple place to begin.</h2><p>Open the private web app and ask your assistant a question. One conversation, with room to think.</p></section>
-          <section id="journey-panel-reply" role="tabpanel" aria-labelledby="journey-reply" tabindex="0" hidden><h2>The reply joins the conversation.</h2><p>Your message and the assistant's reply stay together, ready for you to pick up again.</p></section>
-          <section id="journey-panel-away" role="tabpanel" aria-labelledby="journey-away" tabindex="0" hidden><h2>You can step away.</h2><p>Close the browser. Your earlier messages and the assistant's context are kept.</p></section>
-          <section id="journey-panel-return" role="tabpanel" aria-labelledby="journey-return" tabindex="0" hidden><h2>Pick up the same conversation.</h2><p>Sign in again when needed and continue where you left off, with the same assistant and earlier context.</p></section>
+          <section id="boundary-panel-0" role="tabpanel" aria-labelledby="boundary-tab-0" tabindex="0">
+            <h2>Zero core patches. Real process boundaries.</h2>
+            <p>Stock Hermes Agent v1.0 connects over a <code>0600</code> Unix socket plugin with a fail-closed <code>pre_tool_call</code> gate. Browser cookies, credentials, and files never share Hermes's container or shell space.</p>
+          </section>
+          <section id="boundary-panel-1" role="tabpanel" aria-labelledby="boundary-tab-1" tabindex="0" hidden>
+            <h2>Take control privately with zero secret leakage.</h2>
+            <p>Taking control flips the lease to human-private: frames, DOM snapshots, downloads, and navigation history are fenced from Hermes while <code>VaultBridge</code> fills credentials directly into the isolated browser.</p>
+          </section>
+          <section id="boundary-panel-2" role="tabpanel" aria-labelledby="boundary-tab-2" tabindex="0" hidden>
+            <h2>Browser egress locked to the public web.</h2>
+            <p>The browser guest sits on an <code>internal: true</code> network with no default gateway. Every request passes through <code>public_proxy.py</code>, blocking private LANs, loopback services, and cloud metadata IPs.</p>
+          </section>
+          <section id="boundary-panel-3" role="tabpanel" aria-labelledby="boundary-tab-3" tabindex="0" hidden>
+            <h2>Standing help that respects quiet hours.</h2>
+            <p>Proactive responsibilities declare exact read scope, carry explicit coverage caveats, wait for human confirmation before acting, and pause with a single click.</p>
+          </section>
         </div>
-        <div class="journey-action"><button class="journey-next" type="button" aria-controls="conversation-example" hidden><span class="action-label">See the reply</span><span aria-hidden="true">→</span></button></div>
-        <p class="journey-caption">An interactive illustration. No message is sent.</p>
-        <output id="journey-status" class="sr-only" aria-live="polite" aria-atomic="true"></output>
-        <noscript><p class="no-script-note">Radhouse is a private web conversation with one Hermes assistant. Your messages and the assistant's context are kept when you close the browser, so you can return and continue later.</p></noscript>
-      </div>
-    </section>
-    <section class="vision wrap" id="vision" aria-labelledby="vision-title">
-      <div class="vision-intro">
-        <div><p class="eyebrow">What I'm building toward</p><h2 id="vision-title">Always there.<br><em>Still yours.</em></h2></div>
-        <div class="vision-copy"><p class="vision-lede">A private, always-on agent that gets to know you, carries useful work forward and lives on infrastructure you control.</p><p>Personal agents like <a href="https://x.ai/bot" target="_blank" rel="noopener noreferrer">Grok Bot</a>, <a href="https://about.fb.com/news/2026/09/introducing-muse-personal-ai-agent/" target="_blank" rel="noopener noreferrer">Meta's Muse</a> and <a href="https://help.openai.com/en/articles/20001529-dots-privacy-security-and-safety-faqs" target="_blank" rel="noopener noreferrer">OpenAI's Dots</a> point toward this kind of relationship with AI. Radhouse is my open-source take on that idea, built around security, privacy and explicit boundaries.</p></div>
-      </div>
-      <div class="principles" aria-label="The principles shaping Radhouse">
-        <article class="principle"><div class="principle-mark" aria-hidden="true"><span>01</span><svg viewBox="0 0 64 64" fill="none"><path d="M12 29 32 12l20 17v25H12V29Z"/><path d="M25 54V35h14v19M7 30l25-22 25 22"/><circle cx="32" cy="26" r="3"/></svg></div><h3>A space of your own.</h3><p>Private by design. Your conversations, files and memory in an environment you control, with a clear view of what stays there and what leaves.</p><span class="principle-foot">Privacy begins with ownership.</span></article>
-        <article class="principle"><div class="principle-mark" aria-hidden="true"><span>02</span><svg viewBox="0 0 64 64" fill="none"><path d="M10 22V10h12m20 0h12v12M10 42v12h12m20 0h12V42M9 32h17m12 0h17"/><rect x="26" y="23" width="12" height="18" rx="3"/><path d="M30 31h4"/></svg></div><h3>Power, with clear limits.</h3><p>A separate space for the agent, with limits on files, tools and network access enforced outside its prompts. Clear approval for consequential actions. Permissions you can inspect and revoke.</p><span class="principle-foot">Security is part of the design.</span></article>
-        <article class="principle"><div class="principle-mark" aria-hidden="true"><span>03</span><svg viewBox="0 0 64 64" fill="none"><path d="m22 18-14 14 14 14m20-28 14 14-14 14M37 12 27 52"/><path d="M8 55h48"/></svg></div><h3>Open to make your own.</h3><p>Open-source code to inspect, run and adapt. Room to choose models and tools, understand how they connect and shape an agent around your life.</p><a class="principle-foot" href="https://github.com/Running-Digitally/radhouse" target="_blank" rel="noopener noreferrer">Built in the open <span aria-hidden="true">↗</span></a></article>
-      </div>
-      <p class="vision-note">The ambition: useful work can continue while you step away, within the access you've chosen. These are the principles guiding the build.</p>
-    </section>
-    <section class="build-section wrap" id="progress" aria-label="The current development">
-      <div class="build-note beginning-note"><p class="eyebrow">A smaller beginning</p><h2>One good conversation.</h2><p>I'm starting with one assistant and one private web conversation you can return to. Everyday use will help decide what deserves to grow from there.</p><span class="margin-mark" aria-hidden="true">Start here ↗</span></div>
-      <div class="build-note current-note"><p class="eyebrow">The build, as it stands</p><h2><span class="pilot-dot" aria-hidden="true"></span> A private pilot.</h2><p>A conversation that stays with you, files you can return to and a browser you can use together. Built around one Hermes assistant in your own space.</p><details id="pilot-details"><summary>Pilot notes &amp; what's next <span aria-hidden="true">+</span></summary><div><p>Ask about an attached PDF or document, then follow up. Saved originals remain available for the assistant to read the parts it needs, with source references, instead of putting the whole file into every prompt.</p><p>Library keeps your shared files close. Browser opens on demand: watch the assistant, take the controls, then return them when its reply has finished. Saved logins stay in the private browser's credential vault, with explicit save and remove controls.</p><p>This is a private pilot, with each new capability checked before activation. Scanned-document OCR, audio transcription, streamed reply text and a reliable Stop action still need qualification. Hosting Radhouse and choosing a model are separate decisions: data sent to a connected model follows that provider's handling.</p><a class="text-link" href="https://github.com/Running-Digitally/radhouse/blob/codex/browser-handover/README.md" target="_blank" rel="noopener noreferrer">Read the pilot build <span aria-hidden="true">↗</span></a><a class="text-link" href="https://github.com/Running-Digitally/radhouse/tree/codex/browser-handover" target="_blank" rel="noopener noreferrer">Follow the latest work <span aria-hidden="true">↗</span></a></div></details></div>
-    </section>
-    <section class="browser-feature wrap" id="browser-view" aria-labelledby="browser-title">
-      <div class="browser-copy"><p class="eyebrow">Now in the private pilot</p><h2 id="browser-title">Browse together.<br><em>Take the controls.</em></h2><p>Open a browser beside your conversation, even before your first message. It's the same session your assistant uses, so you can see the page and pick up the controls when you need to.</p><p>Navigate yourself, fill a form or sign in. Return control when the assistant has finished its reply. Share a page into the conversation when you want to talk about it.</p><p class="browser-boundary">Open when you need it. Close when you are done. Hiding the view keeps the browser open; Close ends the session.</p></div>
-      <div class="browser-example">
-        <details class="browser-preview" id="browser-preview" open>
-          <summary><span><span class="pilot-dot" aria-hidden="true"></span> Browser preview</span><span class="browser-hide">Hide view <span aria-hidden="true">−</span></span><span class="browser-show">Show view <span aria-hidden="true">+</span></span></summary>
-          <div class="browser-window">
-            <div class="browser-address"><span class="browser-dots" aria-hidden="true">● ● ●</span><span>google.com</span><span class="browser-owner">Running Digitally</span></div>
-            <img class="browser-search-image" src="/running-digitally-google-search.png" alt="Google search results for runningdigitally, including Running Digitally on YouTube and Instagram." width="2202" height="1170" loading="lazy" decoding="async">
+
+        <div class="journey-action">
+          <button class="journey-next" type="button" aria-controls="boundary-diagram" hidden>
+            <span class="action-label">Inspect Private Takeover</span>
+            <span aria-hidden="true">→</span>
+          </button>
+        </div>
+        <p class="journey-caption">Interactive topology diagram. Runs locally in your browser with zero network calls.</p>
+        <output id="boundary-status" class="sr-only" aria-live="polite" aria-atomic="true"></output>
+
+        <noscript>
+          <div class="no-script-note">
+            <p><strong>Four containment layers:</strong> (01) Stock Hermes v1.0 behind a fail-closed sidecar supervisor; (02) Private-by-default human browser takeover with zero-secret Vault fill; (03) ADR-0005 public-web-only egress proxy blocking LAN and metadata IPs; (04) Calm standing governance with explicit scope, quiet hours, and one-click pause.</p>
           </div>
-        </details>
-        <ol class="browser-handover" aria-label="The browser handover in the private app"><li><span class="site-glyph" data-site-icon="browser" aria-hidden="true"></span><span>01</span> Open browser</li><li><span class="site-glyph" data-site-icon="pointer" aria-hidden="true"></span><span>02</span> Take control</li><li><span class="site-glyph" data-site-icon="agent" aria-hidden="true"></span><span>03</span> Return to agent</li></ol>
-        <p class="browser-caption">Google search for Running Digitally. Hide/Show controls this preview.</p>
+        </noscript>
       </div>
     </section>
+
+    <section class="quickstart-section wrap" id="quickstart" aria-labelledby="quickstart-title">
+      <div class="section-intro">
+        <div>
+          <p class="eyebrow section-eyebrow">Self-hosted deployment</p>
+          <h2 id="quickstart-title">Up and running in <em>under 5 minutes.</em></h2>
+        </div>
+        <p class="section-lede">One Compose stack on macOS Apple Silicon, Linux laptops, or a modest VPS. No PostgreSQL, no KVM required, and zero patches to upstream Hermes Agent v1.0.</p>
+      </div>
+
+      <div class="terminal-card" id="quickstart-terminal">
+        <div class="terminal-header">
+          <div class="terminal-chrome">
+            <span class="terminal-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+            <div class="qs-tabs" role="tablist" aria-label="Self-hosted installation method">
+              <button id="qs-tab-docker" type="button" role="tab" data-qs-tab="docker" aria-selected="true" aria-controls="qs-panel-docker" tabindex="0">Docker Compose Quickstart</button>
+              <button id="qs-tab-existing" type="button" role="tab" data-qs-tab="existing" aria-selected="false" aria-controls="qs-panel-existing" tabindex="-1">Existing Hermes v1.0 Host</button>
+            </div>
+          </div>
+
+          <span class="copy-control">
+            <button type="button" class="qs-copy-btn" id="qs-copy-btn" command="--copy" commandfor="qs-code-docker" aria-label="Copy Docker Compose Quickstart commands">Copy</button>
+            <span class="copy-tip" id="qs-copy-tip" role="status" aria-live="polite" aria-atomic="true"></span>
+          </span>
+        </div>
+
+        <div class="terminal-body">
+          <div id="qs-panel-docker" role="tabpanel" aria-labelledby="qs-tab-docker" tabindex="0">
+            <p class="terminal-note" id="qs-caption-docker">Boot the complete 5-service stack: <code>radhouse-web</code>, stock <code>hermes-v1</code>, <code>radhouse-sidecar</code>, isolated <code>radhouse-browser</code>, and <code>radhouse-browser-egress</code>.</p>
+            <pre role="region" aria-labelledby="qs-caption-docker" tabindex="0"><code id="qs-code-docker">git clone https://github.com/Running-Digitally/radhouse.git
+cd radhouse
+./scripts/quickstart.sh
+docker compose up -d</code></pre>
+            <p class="terminal-output-line"><span class="prompt-arrow" aria-hidden="true">→</span> Generates local Argon2id owner credentials, Fernet vault key &amp; <code>0600</code> SQLite stores. Open <code>http://127.0.0.1:8090</code>.</p>
+          </div>
+
+          <div id="qs-panel-existing" role="tabpanel" aria-labelledby="qs-tab-existing" tabindex="0" hidden>
+            <p class="terminal-note" id="qs-caption-existing">Attach Radhouse's Manifest v2 plugin and isolated browser sidecar directly to an existing stock Hermes Agent v1.0 installation.</p>
+            <pre role="region" aria-labelledby="qs-caption-existing" tabindex="0"><code id="qs-code-existing">hermes plugins install ./runtime/hermes/plugin
+python -m radhouse.chat init-owner
+docker compose up -d radhouse-sidecar radhouse-browser radhouse-browser-egress radhouse-web</code></pre>
+            <p class="terminal-output-line"><span class="prompt-arrow" aria-hidden="true">→</span> Uses standard Hermes Plugin API v1 (<code>requires_hermes &gt;= 1.0.0</code>) with <code>agent.disabled_toolsets: [browser]</code>.</p>
+          </div>
+        </div>
+      </div>
+
+      <ul class="compat-pills" aria-label="Deployment compatibility highlights">
+        <li><span class="site-glyph" data-site-icon="check" aria-hidden="true"></span>Works with stock Hermes Agent v1.0</li>
+        <li><span class="site-glyph" data-site-icon="infrastructure" aria-hidden="true"></span>No KVM required (optional SPACE microVM)</li>
+        <li><span class="site-glyph" data-site-icon="library" aria-hidden="true"></span>Single SQLite + originals store</li>
+      </ul>
+
+      <p class="boundary-footnote">Hosting Radhouse and selecting a model provider are independent choices. Prompts sent to an upstream model follow that provider's handling; your browser logins, private takeover sessions, and raw documents stay on your infrastructure.</p>
+    </section>
+
+    <section class="browser-sim-section wrap" id="browser" aria-labelledby="browser-title">
+      <div class="section-intro">
+        <div>
+          <p class="eyebrow section-eyebrow">Isolated Private-Takeover Browser</p>
+          <h2 id="browser-title">Take the wheel <em>privately.</em></h2>
+        </div>
+        <p class="section-lede">Share one live browser session with your assistant—without giving the model your password, cookies, or private steps. Click through the real lease state machine below.</p>
+      </div>
+
+      <div class="browser-sim-shell" id="browser-simulator" data-sim-state="agent">
+        <div class="sim-stage">
+          <div class="sim-chrome">
+            <div class="sim-status-row">
+              <span class="sim-agent-glyph" id="sim-agent-icon" data-site-icon="agent" aria-hidden="true"></span>
+              <span class="sim-owner-badge" id="sim-owner-badge">Agent browsing</span>
+              <span class="sim-egress-pill">ADR-0005 Public-Only</span>
+            </div>
+            <div class="sim-address-bar">
+              <span class="sim-dots" aria-hidden="true">● ● ●</span>
+              <span class="sim-url" id="sim-url">https://billing.example.test/invoices</span>
+              <span class="sim-lease-epoch" id="sim-lease-epoch">Lease #14 · Agent</span>
+            </div>
+          </div>
+
+          <div class="sim-viewport" role="img" aria-labelledby="sim-svg-title sim-svg-desc">
+            <span id="sim-svg-title" class="sr-only">Interactive Private-Takeover browser viewport illustration</span>
+            <span id="sim-svg-desc" class="sr-only">The assistant is currently viewing a public billing invoice list inside the isolated browser guest.</span>
+
+            <svg class="sim-svg" viewBox="0 0 600 296" fill="none" aria-hidden="true">
+              <!-- Base Web Page Canvas -->
+              <rect class="sim-page-bg" x="0" y="0" width="600" height="296"/>
+              <!-- Synthetic Page Header -->
+              <rect class="sim-page-nav" x="0" y="0" width="600" height="44"/>
+              <rect class="sim-page-brand" x="22" y="15" width="94" height="14" rx="3"/>
+              <rect class="sim-page-nav-item" x="424" y="17" width="44" height="10" rx="3"/>
+              <rect class="sim-page-nav-item" x="480" y="17" width="44" height="10" rx="3"/>
+              <rect class="sim-page-nav-item" x="536" y="17" width="42" height="10" rx="3"/>
+
+              <!-- State 1: Agent browsing invoice portal -->
+              <g class="sim-layer layer-agent">
+                <rect class="sim-card" x="24" y="64" width="356" height="206" rx="8"/>
+                <text class="sim-h" x="44" y="96">Acme Cloud Billing — Sign-in Required</text>
+                <text class="sim-p" x="44" y="118">Public pricing summary loaded. Accessing Q4 PDF</text>
+                <text class="sim-p" x="44" y="136">invoices requires your account credentials.</text>
+                <rect class="sim-line-bar" x="44" y="158" width="220" height="10" rx="3"/>
+                <rect class="sim-line-bar short" x="44" y="178" width="164" height="10" rx="3"/>
+                <rect class="sim-cta-btn" x="44" y="206" width="142" height="36" rx="5"/>
+                <text class="sim-cta-text" x="115" y="229" text-anchor="middle">Continue to Sign-In</text>
+
+                <!-- Agent observation indicator on right -->
+                <rect class="sim-agent-panel" x="398" y="64" width="178" height="206" rx="8"/>
+                <text class="sim-panel-kicker" x="414" y="90">HERMES SEES</text>
+                <text class="sim-panel-val" x="414" y="112">Page text snapshot</text>
+                <text class="sim-panel-sub" x="414" y="132">• Public billing page</text>
+                <text class="sim-panel-sub" x="414" y="150">• "Sign-in required"</text>
+                <text class="sim-panel-sub" x="414" y="168">• Pauses &amp; asks owner</text>
+                <rect class="sim-green-pill" x="414" y="220" width="146" height="28" rx="4"/>
+                <text class="sim-green-pill-text" x="487" y="238" text-anchor="middle">Waiting for takeover</text>
+              </g>
+
+              <!-- State 2 & 3: Private Takeover & Vault Fill -->
+              <g class="sim-layer layer-private">
+                <!-- Human-visible Sign-in Form -->
+                <rect class="sim-card sim-card--private" x="24" y="64" width="320" height="208" rx="8"/>
+                <text class="sim-h" x="44" y="94">Sign in to auth.example.test</text>
+                <text class="sim-field-label" x="44" y="118">Account email</text>
+                <rect class="sim-input-box" x="44" y="124" width="276" height="30" rx="4"/>
+                <text class="sim-input-val input-email" x="54" y="143">owner@example.test</text>
+                <text class="sim-field-label" x="44" y="174">Password</text>
+                <rect class="sim-input-box" x="44" y="180" width="276" height="30" rx="4"/>
+                <text class="sim-input-val input-pwd-empty" x="54" y="199">Enter or fill from Vault…</text>
+                <text class="sim-input-val input-pwd-filled" x="54" y="199">••••••••••••••</text>
+                <rect class="sim-vault-chip" x="190" y="185" width="122" height="20" rx="3"/>
+                <text class="sim-vault-chip-text" x="251" y="199" text-anchor="middle">Vault exact-origin</text>
+                <rect class="sim-cta-btn sim-cta-btn--clay" x="44" y="224" width="126" height="32" rx="5"/>
+                <text class="sim-cta-text" x="107" y="244" text-anchor="middle">Sign in (Private)</text>
+
+                <!-- Terracotta Fence Curtain on Hermes Side -->
+                <rect class="sim-fence-panel" x="364" y="64" width="212" height="208" rx="8"/>
+                <line class="sim-fence-bar" x1="354" y1="60" x2="354" y2="276"/>
+                <text class="sim-fence-kicker" x="382" y="94">PRIVATE SHIELD ACTIVE</text>
+                <text class="sim-fence-title" x="382" y="118">Hermes is blindfolded</text>
+                <text class="sim-fence-item" x="382" y="144">✕ Frames fenced by default</text>
+                <text class="sim-fence-item" x="382" y="164">✕ DOM &amp; downloads blocked</text>
+                <text class="sim-fence-item" x="382" y="184">✕ History &amp; URLs hidden</text>
+                <text class="sim-fence-item" x="382" y="204">✓ 0 secret bytes in context</text>
+                <rect class="sim-fence-badge" x="382" y="224" width="176" height="30" rx="4"/>
+                <text class="sim-fence-badge-text" x="470" y="243" text-anchor="middle">pre_tool_call → 409 Fenced</text>
+              </g>
+
+              <!-- State 4: Optional Observe Mode -->
+              <g class="sim-layer layer-observe">
+                <rect class="sim-card" x="24" y="64" width="332" height="208" rx="8"/>
+                <text class="sim-h" x="44" y="94">Billing Dashboard · Q4 Invoices</text>
+                <text class="sim-p" x="44" y="116">Signed in. You switched observation on so Hermes</text>
+                <text class="sim-p" x="44" y="134">can see this table while you keep the keyboard.</text>
+                <rect class="sim-table-row" x="44" y="154" width="292" height="26" rx="4"/>
+                <text class="sim-table-text" x="56" y="171">INV-2026-104 · October Hosting · $42.00</text>
+                <rect class="sim-table-row" x="44" y="188" width="292" height="26" rx="4"/>
+                <text class="sim-table-text" x="56" y="205">INV-2026-118 · November Hosting · $42.00</text>
+                <rect class="sim-table-row" x="44" y="222" width="292" height="26" rx="4"/>
+                <text class="sim-table-text" x="56" y="239">INV-2026-129 · December Hosting · $42.00</text>
+
+                <rect class="sim-observe-panel" x="374" y="64" width="202" height="208" rx="8"/>
+                <text class="sim-panel-kicker" x="392" y="92">EXPLICIT VIEW-ONLY</text>
+                <text class="sim-panel-val" x="392" y="116">Human keeps input</text>
+                <text class="sim-panel-sub" x="392" y="142">✓ Sees current table only</text>
+                <text class="sim-panel-sub" x="392" y="162">✕ Cannot click or type</text>
+                <text class="sim-panel-sub" x="392" y="182">✕ Prior login URLs hidden</text>
+                <rect class="sim-green-pill" x="392" y="222" width="166" height="28" rx="4"/>
+                <text class="sim-green-pill-text" x="475" y="240" text-anchor="middle">Click Return when ready</text>
+              </g>
+
+              <!-- State 5: Returned to Agent -->
+              <g class="sim-layer layer-returned">
+                <rect class="sim-card" x="24" y="64" width="332" height="208" rx="8"/>
+                <text class="sim-h" x="44" y="94">Billing Dashboard · Returned</text>
+                <text class="sim-p" x="44" y="116">Capability token rotated. Single-tab handback</text>
+                <text class="sim-p" x="44" y="134">exposes only this chosen page to Hermes.</text>
+                <rect class="sim-table-row active-row" x="44" y="156" width="292" height="30" rx="4"/>
+                <text class="sim-table-text" x="56" y="175">Extracting Q4 totals → Library summary…</text>
+                <rect class="sim-line-bar" x="44" y="204" width="240" height="10" rx="3"/>
+                <rect class="sim-line-bar short" x="44" y="224" width="180" height="10" rx="3"/>
+
+                <rect class="sim-agent-panel" x="374" y="64" width="202" height="208" rx="8"/>
+                <text class="sim-panel-kicker" x="392" y="92">CAPABILITY ROTATED</text>
+                <text class="sim-panel-val" x="392" y="116">Clean handback</text>
+                <text class="sim-panel-sub" x="392" y="142">✓ previous_page scrubbed</text>
+                <text class="sim-panel-sub" x="392" y="162">✓ Private tabs closed</text>
+                <text class="sim-panel-sub" x="392" y="182">✓ DW-3 profile retained</text>
+                <text class="sim-panel-sub" x="392" y="202">✓ 0 secret bytes exposed</text>
+                <rect class="sim-green-pill" x="392" y="224" width="166" height="28" rx="4"/>
+                <text class="sim-green-pill-text" x="475" y="242" text-anchor="middle">Lease #15 · Active</text>
+              </g>
+            </svg>
+          </div>
+
+          <dl class="sim-telemetry" aria-label="Live security boundary telemetry">
+            <div><dt>Model frame stream</dt><dd id="sim-metric-frames">Public snapshot</dd></div>
+            <div><dt>Secret bytes in context</dt><dd id="sim-metric-secrets">0 bytes</dd></div>
+            <div><dt>Agent browser tools</dt><dd id="sim-metric-tools">Allowed (Lease #14)</dd></div>
+            <div><dt>Private history</dt><dd id="sim-metric-history">No private steps</dd></div>
+          </dl>
+        </div>
+
+        <div class="sim-sidebar">
+          <div class="sim-steps" role="tablist" aria-label="Private takeover browser walkthrough steps">
+            <button type="button" role="tab" id="sim-step-agent" data-sim-step="agent" aria-selected="true" aria-controls="sim-detail-box" tabindex="0"><span>01</span> Agent browsing</button>
+            <button type="button" role="tab" id="sim-step-private" data-sim-step="private" aria-selected="false" aria-controls="sim-detail-box" tabindex="-1"><span>02</span> Take control privately</button>
+            <button type="button" role="tab" id="sim-step-vault" data-sim-step="vault" aria-selected="false" aria-controls="sim-detail-box" tabindex="-1"><span>03</span> Fill from Vault</button>
+            <button type="button" role="tab" id="sim-step-observe" data-sim-step="observe" aria-selected="false" aria-controls="sim-detail-box" tabindex="-1"><span>04</span> Let agent observe</button>
+            <button type="button" role="tab" id="sim-step-returned" data-sim-step="returned" aria-selected="false" aria-controls="sim-detail-box" tabindex="-1"><span>05</span> Return to agent</button>
+          </div>
+
+          <div class="sim-detail-box" id="sim-detail-box" role="tabpanel" aria-labelledby="sim-step-agent" tabindex="0">
+            <p class="eyebrow sim-detail-eyebrow" id="sim-detail-eyebrow">Step 1 of 5 · Agent Lease</p>
+            <h3 id="sim-detail-title">Hermes browses inside its own sandbox.</h3>
+            <p id="sim-detail-body">The assistant navigates public pages through the isolated browser guest. When it encounters an account sign-in or sensitive form, it stops and waits—credentials are never handed to the prompt.</p>
+            <p class="sim-detail-guarantee" id="sim-detail-guarantee">Enforced outside the prompt: <code>space_guest.py</code> runs in a separate container or SPACE microVM with managed Chromium policies disabling browser password storage.</p>
+          </div>
+
+          <div class="sim-cta-bar">
+            <button type="button" class="primary sim-primary-action" id="sim-next-action">
+              <span class="site-glyph" data-site-icon="pointer" aria-hidden="true"></span>
+              <span id="sim-next-label">Take control privately</span>
+            </button>
+            <button type="button" class="sim-reset-btn" id="sim-reset-btn" hidden>Reset simulator</button>
+          </div>
+          <output id="sim-status" class="sr-only" aria-live="polite" aria-atomic="true"></output>
+        </div>
+      </div>
+
+      <details class="sim-fallback" id="browser-takeover-fallback">
+        <summary>Read the 5-step Private Takeover flow (no JavaScript required)</summary>
+        <ol class="sim-fallback-list">
+          <li><strong>01 Agent browsing:</strong> Stock Hermes navigates public pages inside the isolated browser guest via the sidecar lease gate.</li>
+          <li><strong>02 Take control privately:</strong> Taking control defaults to Private mode—the terracotta fence blocks frames, DOM reads, downloads, and agent tools (<code>409</code>).</li>
+          <li><strong>03 Fill from Vault:</strong> <code>VaultBridge</code> injects exact-origin credentials directly into the isolated browser with <code>0</code> secret bytes entering model context, while managed Chromium policy prevents plaintext password saves.</li>
+          <li><strong>04 Let agent observe (optional):</strong> You can explicitly enable view-only observation while retaining keyboard and pointer control.</li>
+          <li><strong>05 Return to agent:</strong> Handback rotates the capability token, scrubs intermediate private <code>previous_page</code> metadata, closes unshared private tabs, and keeps your DW-3 browser profile ready (with explicit <em>Reset browser data</em> whenever you want a clean slate).</li>
+        </ol>
+      </details>
+    </section>
+
+    <section class="containment-section wrap" id="containment" aria-labelledby="containment-title">
+      <div class="section-intro">
+        <div>
+          <p class="eyebrow section-eyebrow">Defense in depth</p>
+          <h2 id="containment-title">Prompts aren't permissions.<br><em>Boundaries are.</em></h2>
+        </div>
+        <p class="section-lede">Instruction-level fences break the moment a shell command or prompt injection runs inside the same process. Radhouse enforces containment at the container, network, and sidecar layers.</p>
+      </div>
+
+      <div class="hermes-contrast" role="note">
+        <span class="site-glyph" data-site-icon="warning" aria-hidden="true"></span>
+        <p><strong>Why stock Hermes needs an external boundary:</strong> Hermes Agent v1.0's built-in desktop takeover lease is a <em>tool-level</em> fence—any script run via its terminal tool still shares the same OS user, cookies, filesystem, and <code>DISPLAY</code>. Radhouse runs stock Hermes v1.0 untouched while isolating the browser, vault, and network egress outside Hermes's reach.</p>
+      </div>
+
+      <div class="containment-grid">
+        <article class="containment-card">
+          <div class="containment-card-head">
+            <span class="card-index">01</span>
+            <span class="site-glyph" data-site-icon="infrastructure" aria-hidden="true"></span>
+          </div>
+          <h3>OS, Container &amp; microVM Isolation</h3>
+          <p>Runs the browser inside an isolated <code>container-browser-v1</code> guest on an <code>internal: true</code> Docker network by default (zero KVM needed on Mac or VPS), or opt-in Firecracker <code>space-browser-v1</code> microVMs on Linux KVM. Retained profiles (DW-3) persist across restarts with explicit <em>Reset browser data</em>.</p>
+          <p class="card-spec">Enforced via <code>radhouse-sidecard</code> + <code>fcntl.flock</code> lease lock</p>
+        </article>
+
+        <article class="containment-card">
+          <div class="containment-card-head">
+            <span class="card-index">02</span>
+            <span class="site-glyph" data-site-icon="browser" aria-hidden="true"></span>
+          </div>
+          <h3>ADR-0005 Public-Only Browser Egress</h3>
+          <p>The isolated browser has no direct internet gateway. Every HTTP/CONNECT request passes through <code>public_proxy.py</code>, rejecting RFC1918 private LANs, loopback services, link-local ranges, and cloud metadata endpoints before traffic can reach your internal network.</p>
+          <p class="card-spec">Zero direct route · DNS-rebinding &amp; CORS hardened</p>
+        </article>
+
+        <article class="containment-card">
+          <div class="containment-card-head">
+            <span class="card-index">03</span>
+            <span class="site-glyph" data-site-icon="library" aria-hidden="true"></span>
+          </div>
+          <h3>Bounded 50 MB+ Library Reads</h3>
+          <p>Keep large PDF, DOCX, XLSX, and PPTX originals in your private store without stuffing whole documents into every prompt. Hermes receives opaque file IDs and fetches bounded, cited excerpts on demand—while DW-2 browser file transfers are blocked during Private takeover.</p>
+          <p class="card-spec">Opaque file handles · Source-cited selective reads</p>
+        </article>
+
+        <article class="containment-card">
+          <div class="containment-card-head">
+            <span class="card-index">04</span>
+            <span class="site-glyph" data-site-icon="terminal" aria-hidden="true"></span>
+          </div>
+          <h3>Secret-Scrubbed Human Terminal</h3>
+          <p>Open a personal shell beside your conversation whenever you need direct diagnostics. Terminal output starts unshared by default; when you opt in to include an excerpt with your next turn, sensitive tokens are scrubbed before the message reaches the model.</p>
+          <p class="card-spec">Opt-in context chip · Automatic secret redaction</p>
+        </article>
+      </div>
+    </section>
+
+    <section class="governance-section wrap" id="governance" aria-labelledby="governance-title">
+      <div class="governance-layout">
+        <div class="governance-copy">
+          <p class="eyebrow section-eyebrow">Calm Governance</p>
+          <h2 id="governance-title">Proactive preparation.<br><em>Zero quiet-hours spam.</em></h2>
+          <p>Standing responsibilities let your assistant watch explicitly authorized conversation threads, prepare concrete next steps, and wait for your confirmation instead of acting silently in the background.</p>
+          <p>Every responsibility card surfaces its exact source scope, states what it <em>cannot</em> see, respects your quiet hours, and pauses with a single click.</p>
+          <ul class="governance-pillars">
+            <li><span class="site-glyph" data-site-icon="responsibilities" aria-hidden="true"></span>Explicit read scope &amp; coverage caveats on every card</li>
+            <li><span class="site-glyph" data-site-icon="settings" aria-hidden="true"></span>Quiet-hours schedule with selective attention budgets</li>
+            <li><span class="site-glyph" data-site-icon="check" aria-hidden="true"></span>Human confirm, snooze, or instant pause—no silent sends</li>
+          </ul>
+        </div>
+
+        <article class="resp-specimen" id="governance-specimen" data-resp-state="pending" aria-labelledby="resp-card-title">
+          <div class="resp-specimen-head">
+            <span class="site-glyph" data-site-icon="responsibilities" aria-hidden="true"></span>
+            <span class="resp-pill resp-pill--active" id="resp-status-pill">Active · Quiet hours 21:00–08:00</span>
+            <span class="resp-scope-badge">Read-only · Recent chat</span>
+          </div>
+
+          <h3 id="resp-card-title">Follow up on Q4 vendor renewal quote</h3>
+          <p class="resp-specimen-meta" id="resp-meta-line">Prepared at 08:15 · Waiting for your confirmation before anything is sent.</p>
+
+          <blockquote class="resp-specimen-quote">
+            <p>“Remind me before Friday if Acme hasn't sent the revised annual terms.”</p>
+          </blockquote>
+
+          <p class="resp-specimen-step" id="resp-next-step"><strong>Prepared next step:</strong> Drafted a 3-line check-in note for your review. External email and messaging remain disconnected.</p>
+
+          <p class="resp-specimen-caveat"><strong>Coverage caveat:</strong> Watches explicitly authorized Radhouse conversation threads only. External inboxes and calendars are outside this responsibility's scope.</p>
+
+          <details class="resp-specimen-disclosure">
+            <summary>Inspect source scope &amp; quiet-hours rule</summary>
+            <div class="resp-specimen-scope-body">
+              <p><strong>Authorized source:</strong> Primary Radhouse conversation (last 14 days, tool-free JSON review pass).</p>
+              <p><strong>Quiet hours:</strong> 21:00–08:00 local time. Notifications hold until morning unless manually opened.</p>
+              <p><strong>Authority ceiling:</strong> Can prepare drafts and reminders; cannot trigger browser actions or outbound sends.</p>
+            </div>
+          </details>
+
+          <div class="resp-specimen-actions" role="group" aria-label="Standing responsibility controls">
+            <button type="button" class="primary resp-btn-confirm" id="resp-confirm-btn">Confirm</button>
+            <button type="button" class="resp-btn-secondary" id="resp-snooze-btn">Snooze</button>
+            <button type="button" class="resp-btn-pause" id="resp-pause-btn" aria-pressed="false">Pause responsibility</button>
+            <button type="button" class="resp-btn-reset" id="resp-reset-btn" hidden>Reset</button>
+          </div>
+          <output id="governance-status" class="sr-only" aria-live="polite" aria-atomic="true"></output>
+        </article>
+      </div>
+    </section>
+
     <section class="workspace-feature wrap" id="workspace" aria-labelledby="workspace-title">
-      <div class="workspace-heading"><div><p class="eyebrow">Make it yours</p><h2 id="workspace-title">Your context.<br><em>Your choices.</em></h2></div><p>Know what your assistant remembers. Choose how you work. Explore a character that makes the space feel like yours.</p></div>
+      <div class="workspace-heading">
+        <div>
+          <p class="eyebrow">Personal Workspace</p>
+          <h2 id="workspace-title">Warm by day.<br><em>Calm by evening.</em></h2>
+        </div>
+        <p>One quiet web app for your Hermes assistant—complete with live SSE streaming, trustworthy Stop, installable PWA support, Warm Paper and Evening surfaces, and a character of your own.</p>
+      </div>
+
+      <div class="theme-studio" id="workspace-theme-studio">
+        <div class="theme-studio-controls">
+          <div class="studio-control-group">
+            <span class="studio-label" id="surface-group-label">Surface</span>
+            <div class="studio-segmented" role="group" aria-labelledby="surface-group-label">
+              <button type="button" class="studio-surface-btn" data-surface-choice="paper" aria-pressed="true">Warm Paper</button>
+              <button type="button" class="studio-surface-btn" data-surface-choice="night" aria-pressed="false">Evening</button>
+            </div>
+          </div>
+
+          <div class="studio-control-group">
+            <span class="studio-label" id="accent-group-label">Accent</span>
+            <div class="studio-accents" role="group" aria-labelledby="accent-group-label">
+              <button type="button" class="studio-accent-btn" data-accent-choice="fern" aria-pressed="true"><span class="swatch swatch-fern" aria-hidden="true"></span>Fern</button>
+              <button type="button" class="studio-accent-btn" data-accent-choice="clay" aria-pressed="false"><span class="swatch swatch-clay" aria-hidden="true"></span>Clay</button>
+              <button type="button" class="studio-accent-btn" data-accent-choice="tide" aria-pressed="false"><span class="swatch swatch-tide" aria-hidden="true"></span>Tide</button>
+              <button type="button" class="studio-accent-btn" data-accent-choice="plum" aria-pressed="false"><span class="swatch swatch-plum" aria-hidden="true"></span>Plum</button>
+            </div>
+          </div>
+
+          <p class="studio-summary" id="studio-summary">Previewing <strong>Warm Paper</strong> with <strong>Fern</strong> accent</p>
+        </div>
+
+        <div class="studio-preview" id="studio-preview" data-surface="paper" data-accent="fern" aria-label="Interactive Radhouse workspace theme preview">
+          <div class="studio-topbar">
+            <span class="studio-brand-mark">Radhouse</span>
+            <span class="studio-pill"><span class="studio-dot" aria-hidden="true"></span>Hermes v1.0 · Stream live</span>
+            <span class="studio-browser-badge">Browser: Isolated</span>
+          </div>
+          <div class="studio-body">
+            <aside class="studio-rail" aria-hidden="true">
+              <div class="studio-rail-agent">
+                <img src="/characters/echo-neutral.png" alt="" width="32" height="32" loading="lazy" decoding="async">
+                <span>Echo</span>
+              </div>
+              <span class="studio-nav-item is-current">Chat</span>
+              <span class="studio-nav-item">Responsibilities <i>1</i></span>
+              <span class="studio-nav-item">Library</span>
+              <span class="studio-nav-item">Browser</span>
+              <span class="studio-nav-item">About You</span>
+              <span class="studio-nav-item">Terminal</span>
+            </aside>
+            <div class="studio-chat">
+              <div class="studio-msg studio-msg--user">
+                <p>Summarize the Q4 hosting renewal terms from the attached 54 MB PDF and flag any auto-renewal clause.</p>
+              </div>
+              <div class="studio-msg studio-msg--assistant">
+                <p class="studio-msg-meta">Echo · Bounded read (pages 14–16)</p>
+                <p>Section 6.2 sets a 30-day written notice window before December 31. Pricing locks at $42/mo for 12 months with no metered egress surcharge.</p>
+                <div class="studio-citations">
+                  <span>renewal-2026.pdf · p.14</span>
+                  <span>0 secrets in prompt</span>
+                </div>
+              </div>
+              <div class="studio-composer">
+                <span class="studio-composer-text">Ask Echo or attach a file…</span>
+                <span class="studio-send-pill">Send</span>
+              </div>
+            </div>
+          </div>
+        </div>
+        <output id="studio-status" class="sr-only" aria-live="polite" aria-atomic="true"></output>
+      </div>
+
       <div class="workspace-layout">
         <div class="workspace-controls">
-          <p class="eyebrow workspace-live-label">In the private pilot</p>
+          <p class="eyebrow workspace-live-label">Shipped in radhouse.chat</p>
           <div class="workspace-features">
-            <article class="workspace-feature-item"><span class="site-glyph" data-site-icon="about-you" aria-hidden="true"></span><div><span class="workspace-number">01 / Memory</span><h3>About You.</h3><p>Read the notes your assistant has saved about you and its ongoing memory. See the saved context in one place; editing those notes comes later.</p></div></article>
-            <article class="workspace-feature-item"><span class="site-glyph" data-site-icon="terminal" aria-hidden="true"></span><div><span class="workspace-number">02 / Your space</span><h3>A terminal of your own.</h3><p>Open a shell when you need it. Choose whether to include a short excerpt in your next message. Terminal context starts off; you decide when to share it.</p></div></article>
-            <article class="workspace-feature-item"><span class="site-glyph" data-site-icon="settings" aria-hidden="true"></span><div><span class="workspace-number">03 / The next reply</span><h3>Choose the model.</h3><p>Pick from the models offered by your connected engine. Thinking choices appear only when supported. Each choice belongs to that message.</p></div></article>
+            <article class="workspace-feature-item">
+              <span class="site-glyph" data-site-icon="about-you" aria-hidden="true"></span>
+              <div>
+                <span class="workspace-number">01 / Transparent memory</span>
+                <h3>About You.</h3>
+                <p>Inspect the notes and ongoing memory your Hermes assistant carries forward in one plain view—stored in your own SQLite database, never locked inside a hosted cloud profile.</p>
+              </div>
+            </article>
+            <article class="workspace-feature-item">
+              <span class="site-glyph" data-site-icon="settings" aria-hidden="true"></span>
+              <div>
+                <span class="workspace-number">02 / Native Hermes v1.0</span>
+                <h3>Live streaming &amp; trustworthy Stop.</h3>
+                <p>Streams incremental replies directly over Hermes v1.0's native <code>/v1/runs/{id}/events</code> SSE feed, supports immediate <code>/stop</code> cancellation, and lets you switch models per message.</p>
+              </div>
+            </article>
+            <article class="workspace-feature-item">
+              <span class="site-glyph" data-site-icon="search" aria-hidden="true"></span>
+              <div>
+                <span class="workspace-number">03 / Own your mobile access</span>
+                <h3>Installable Web PWA.</h3>
+                <p>Add your self-hosted Radhouse domain straight to your iOS or Android Home Screen with native viewport framing and zero App Store or third-party relay lock-in.</p>
+              </div>
+            </article>
           </div>
-          <p class="workspace-status">Available in the private pilot since 8 October. Choices depend on your connected model engine. <a href="https://github.com/Running-Digitally/radhouse/blob/codex/browser-handover/README.md" target="_blank" rel="noopener noreferrer">Follow the release <span aria-hidden="true">↗</span></a></p>
+          <p class="workspace-status">Zero core patches to upstream Hermes Agent v1.0. Inspect the full architecture in <a href="https://github.com/Running-Digitally/radhouse/blob/main/ROADMAP.md" target="_blank" rel="noopener noreferrer">ROADMAP.md <span aria-hidden="true">↗</span></a></p>
         </div>
+
         <article class="visuals-card" id="characters" aria-labelledby="characters-title">
-          <div class="visuals-intro"><p class="eyebrow">Visuals · Design preview</p><h3 id="characters-title">A familiar face.</h3><p>Three worlds to explore. One assistant to make your own.</p></div>
+          <div class="visuals-intro">
+            <p class="eyebrow">Agent Identity · Three worlds</p>
+            <h3 id="characters-title">A familiar face.</h3>
+            <p>Three handcrafted worlds and ten portraits. Choose a look for your assistant without altering its memory, boundaries, or model.</p>
+          </div>
           <div class="visual-themes">
             <a class="visual-theme visual-theme--signal" data-gallery-open="signal" data-gallery-character="echo" href="#collection-signal" aria-label="Explore Signal Station characters"><span class="signal-portraits" aria-hidden="true"><span class="signal-companion"><img src="/characters/beacon.webp" alt="" width="640" height="640" loading="lazy" decoding="async"></span><span class="signal-echo" data-echo-avatar><img src="/characters/echo-neutral.png" alt="" width="256" height="256" loading="lazy" decoding="async"></span><span class="signal-companion"><img src="/characters/orbit.webp" alt="" width="640" height="640" loading="lazy" decoding="async"></span></span><span class="signal-label"><span>Echo</span><span>Signal Station <span aria-hidden="true">↗</span></span></span></a>
             <a class="visual-theme" data-gallery-open="hearthside" href="#collection-hearthside" aria-label="Explore Hearthside characters"><span class="theme-portraits" aria-hidden="true"><img src="/characters/ember.webp" alt="" width="640" height="640" loading="lazy" decoding="async"><img src="/characters/moss.webp" alt="" width="640" height="640" loading="lazy" decoding="async"><img src="/characters/aster.webp" alt="" width="640" height="640" loading="lazy" decoding="async"><img src="/characters/lumi.webp" alt="" width="640" height="640" loading="lazy" decoding="async"></span><span class="theme-caption"><span>Hearthside</span><span class="theme-arrow" aria-hidden="true">↗</span></span></a>
             <a class="visual-theme" data-gallery-open="kiln" href="#collection-kiln" aria-label="Explore Kiln Club characters"><span class="theme-portraits" aria-hidden="true"><img src="/characters/miro.webp" alt="" width="640" height="640" loading="lazy" decoding="async"><img src="/characters/nori.webp" alt="" width="640" height="640" loading="lazy" decoding="async"><img src="/characters/pebble.webp" alt="" width="640" height="640" loading="lazy" decoding="async"></span><span class="theme-caption"><span>Kiln Club</span><span class="theme-arrow" aria-hidden="true">↗</span></span></a>
           </div>
-          <div class="visuals-footer"><p class="gallery-boundary">3 collections · 10 characters</p><button class="echo-toggle" id="echo-toggle" data-echo-toggle type="button" aria-pressed="false" hidden>Pause Echo</button></div>
-      <details class="gallery-fallback" id="collection-hearthside"><summary>Hearthside — meet all 4 characters</summary><div class="gallery-fallback-portraits"><figure><img src="/characters/ember.webp" alt="Ember" width="640" height="640" loading="lazy"><figcaption>Ember</figcaption></figure><figure><img src="/characters/moss.webp" alt="Moss" width="640" height="640" loading="lazy"><figcaption>Moss</figcaption></figure><figure><img src="/characters/aster.webp" alt="Aster" width="640" height="640" loading="lazy"><figcaption>Aster</figcaption></figure><figure><img src="/characters/lumi.webp" alt="Lumi" width="640" height="640" loading="lazy"><figcaption>Lumi</figcaption></figure></div></details>
-      <details class="gallery-fallback" id="collection-kiln"><summary>Kiln Club — meet all 3 characters</summary><div class="gallery-fallback-portraits"><figure><img src="/characters/miro.webp" alt="Miro" width="640" height="640" loading="lazy"><figcaption>Miro</figcaption></figure><figure><img src="/characters/nori.webp" alt="Nori" width="640" height="640" loading="lazy"><figcaption>Nori</figcaption></figure><figure><img src="/characters/pebble.webp" alt="Pebble" width="640" height="640" loading="lazy"><figcaption>Pebble</figcaption></figure></div></details>
-      <details class="gallery-fallback" id="collection-signal"><summary>Signal Station — meet all 3 characters</summary><div class="gallery-fallback-portraits"><figure><img src="/characters/beacon.webp" alt="Beacon" width="640" height="640" loading="lazy"><figcaption>Beacon</figcaption></figure><figure><img src="/characters/echo-neutral.png" alt="Echo" width="640" height="640" loading="lazy"><figcaption>Echo</figcaption></figure><figure><img src="/characters/orbit.webp" alt="Orbit" width="640" height="640" loading="lazy"><figcaption>Orbit</figcaption></figure></div></details>
+          <div class="visuals-footer">
+            <p class="gallery-boundary">3 collections · 10 characters</p>
+            <button class="echo-toggle" id="echo-toggle" data-echo-toggle type="button" aria-pressed="false" hidden>Pause Echo</button>
+          </div>
+          <details class="gallery-fallback" id="collection-hearthside"><summary>Hearthside — meet all 4 characters</summary><div class="gallery-fallback-portraits"><figure><img src="/characters/ember.webp" alt="Ember" width="640" height="640" loading="lazy"><figcaption>Ember</figcaption></figure><figure><img src="/characters/moss.webp" alt="Moss" width="640" height="640" loading="lazy"><figcaption>Moss</figcaption></figure><figure><img src="/characters/aster.webp" alt="Aster" width="640" height="640" loading="lazy"><figcaption>Aster</figcaption></figure><figure><img src="/characters/lumi.webp" alt="Lumi" width="640" height="640" loading="lazy"><figcaption>Lumi</figcaption></figure></div></details>
+          <details class="gallery-fallback" id="collection-kiln"><summary>Kiln Club — meet all 3 characters</summary><div class="gallery-fallback-portraits"><figure><img src="/characters/miro.webp" alt="Miro" width="640" height="640" loading="lazy"><figcaption>Miro</figcaption></figure><figure><img src="/characters/nori.webp" alt="Nori" width="640" height="640" loading="lazy"><figcaption>Nori</figcaption></figure><figure><img src="/characters/pebble.webp" alt="Pebble" width="640" height="640" loading="lazy"><figcaption>Pebble</figcaption></figure></div></details>
+          <details class="gallery-fallback" id="collection-signal"><summary>Signal Station — meet all 3 characters</summary><div class="gallery-fallback-portraits"><figure><img src="/characters/beacon.webp" alt="Beacon" width="640" height="640" loading="lazy"><figcaption>Beacon</figcaption></figure><figure><img src="/characters/echo-neutral.png" alt="Echo" width="640" height="640" loading="lazy"><figcaption>Echo</figcaption></figure><figure><img src="/characters/orbit.webp" alt="Orbit" width="640" height="640" loading="lazy"><figcaption>Orbit</figcaption></figure></div></details>
         </article>
       </div>
     </section>
-    <section class="invitation wrap" aria-labelledby="invitation-title">
-      <div><p class="eyebrow">Built in the open</p><h2 id="invitation-title">Help shape <br>the next version.</h2></div>
-      <div class="invitation-copy"><p>What would you want an agent to remember, take care of or ask you before doing? Those are the questions I want to build around.</p><p>If you're exploring the same questions, follow the build or bring an idea to the repository.</p><a class="primary" href="https://github.com/Running-Digitally/radhouse" target="_blank" rel="noopener noreferrer">Explore the current build <span aria-hidden="true">↗</span></a><a class="text-link" href="https://github.com/Running-Digitally/radhouse/issues" target="_blank" rel="noopener noreferrer">Share an idea <span aria-hidden="true">↗</span></a></div>
+
+    <section class="invitation wrap" id="contribute" aria-labelledby="invitation-title">
+      <div>
+        <p class="eyebrow">Built in the open · Apache-2.0</p>
+        <h2 id="invitation-title">Inspect every boundary.<br><em>Own every byte.</em></h2>
+      </div>
+      <div class="invitation-copy">
+        <p>Radhouse is developed in public under Apache-2.0. Audit the sidecar lease state machine, inspect the ADR-0005 egress proxy, or self-host your own hardened Hermes v1.0 workspace today.</p>
+        <p>Have a containment requirement, security question, or governance idea? Bring it straight to the repository.</p>
+        <div class="invitation-actions">
+          <a class="primary" href="https://github.com/Running-Digitally/radhouse" target="_blank" rel="noopener noreferrer">Explore on GitHub <span aria-hidden="true">↗</span></a>
+          <a class="text-link" href="https://github.com/Running-Digitally/radhouse/blob/main/SECURITY.md" target="_blank" rel="noopener noreferrer">Read SECURITY.md <span aria-hidden="true">↗</span></a>
+          <a class="text-link" href="https://github.com/Running-Digitally/radhouse/issues" target="_blank" rel="noopener noreferrer">Open an issue <span aria-hidden="true">↗</span></a>
+        </div>
+      </div>
     </section>
   </main>
-  <footer class="site-footer wrap"><p>A project by <a href="https://runningdigitally.com/" target="_blank" rel="noopener noreferrer">Running Digitally <span aria-hidden="true">↗</span></a></p><p>Say RAD-house. <a href="https://github.com/Running-Digitally/radhouse/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">Apache-2.0</a></p></footer>
-  <dialog class="gallery-dialog" id="character-gallery" aria-labelledby="gallery-title" aria-describedby="gallery-note">
-    <div class="gallery-dialog-header"><div><p class="eyebrow">Three collections · Ten characters</p><h2 id="gallery-title">Meet the characters.</h2></div><button class="gallery-close" id="gallery-close" type="button" aria-label="Close character gallery" autofocus>×</button></div>
+
+  <footer class="site-footer wrap">
+    <div class="footer-brand">
+      <p><strong>Radhouse</strong> (say RAD-house) · Open-source project by <a href="https://runningdigitally.com/" target="_blank" rel="noopener noreferrer">Running Digitally <span aria-hidden="true">↗</span></a></p>
+      <p class="footer-privacy-note">First-party analytics respect Do Not Track &amp; Global Privacy Control with zero personal profiles.</p>
+    </div>
+    <div class="footer-links-area">
+      <nav class="footer-nav" aria-label="Footer">
+        <a href="https://github.com/Running-Digitally/radhouse" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <a href="https://github.com/Running-Digitally/radhouse/tree/main/docs" target="_blank" rel="noopener noreferrer">Docs</a>
+        <a href="https://github.com/Running-Digitally/radhouse/blob/main/ROADMAP.md" target="_blank" rel="noopener noreferrer">ROADMAP.md</a>
+        <a href="https://github.com/Running-Digitally/radhouse/blob/main/SECURITY.md" target="_blank" rel="noopener noreferrer">SECURITY.md</a>
+        <a href="https://github.com/Running-Digitally/radhouse/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">Apache-2.0</a>
+      </nav>
+      <div class="footer-privacy-control">
+        <button type="button" class="analytics-toggle" id="analytics-opt-out" aria-pressed="false">Analytics: On</button>
+        <output id="analytics-toggle-status" class="sr-only" aria-live="polite" aria-atomic="true"></output>
+      </div>
+    </div>
+  </footer>
+
+  <dialog class="gallery-dialog" id="character-gallery" closedby="any" aria-labelledby="gallery-title" aria-describedby="gallery-note">
+    <div class="gallery-dialog-header">
+      <div><p class="eyebrow">Three collections · Ten characters</p><h2 id="gallery-title">Meet the characters.</h2></div>
+      <button class="gallery-close" id="gallery-close" type="button" aria-label="Close character gallery" autofocus>×</button>
+    </div>
     <div class="gallery-themes" role="group" aria-label="Character collections"></div>
     <div class="gallery-layout">
       <section class="gallery-collection" aria-labelledby="gallery-collection-name"><h3 id="gallery-collection-name"></h3><p id="gallery-theme-description"></p><div class="gallery-characters" role="group" aria-label="Characters in this collection"></div></section>
       <figure class="gallery-featured"><span class="gallery-portrait-frame"><img id="gallery-portrait" width="640" height="640" alt=""></span><figcaption><div class="gallery-character-controls"><button type="button" id="gallery-previous" aria-label="Previous character">←</button><div><h3 id="gallery-character-name"></h3><p id="gallery-character-role"></p></div><button type="button" id="gallery-next" aria-label="Next character">→</button></div><p class="gallery-story" id="gallery-character-story"></p><button class="echo-toggle" data-echo-toggle type="button" aria-pressed="false" hidden>Pause Echo</button></figcaption></figure>
     </div>
-    <p class="gallery-dialog-note" id="gallery-note">Character stories are for atmosphere. Every look belongs to the same assistant; this preview leaves your name, memory and settings as they are.</p>
+    <p class="gallery-dialog-note" id="gallery-note">Character stories are for atmosphere. Every portrait belongs to the same assistant; choosing a look leaves your memory, boundaries, and settings untouched.</p>
     <p class="sr-only" id="gallery-announcement" role="status" aria-live="polite" aria-atomic="true"></p>
   </dialog>
+
   <template id="character-gallery-data">{&quot;themes&quot;:[{&quot;id&quot;:&quot;hearthside&quot;,&quot;name&quot;:&quot;Hearthside&quot;,&quot;style&quot;:&quot;Woodland storybook&quot;,&quot;description&quot;:&quot;Tactile woodland companions, warm knits and a light in the window.&quot;,&quot;cover&quot;:&quot;ember&quot;},{&quot;id&quot;:&quot;kiln&quot;,&quot;name&quot;:&quot;Kiln Club&quot;,&quot;style&quot;:&quot;Handmade ceramics&quot;,&quot;description&quot;:&quot;Little stoneware spirits, pooled glazes and the charm of things made by hand.&quot;,&quot;cover&quot;:&quot;miro&quot;},{&quot;id&quot;:&quot;signal&quot;,&quot;name&quot;:&quot;Signal Station&quot;,&quot;style&quot;:&quot;Retro-future explorers&quot;,&quot;description&quot;:&quot;Brass, enamel and a little cosmic curiosity. Friendly faces from the next frontier.&quot;,&quot;cover&quot;:&quot;beacon&quot;}],&quot;profiles&quot;:[{&quot;id&quot;:&quot;ember&quot;,&quot;name&quot;:&quot;Ember&quot;,&quot;theme&quot;:&quot;hearthside&quot;,&quot;role&quot;:&quot;The host&quot;,&quot;story&quot;:&quot;Once the keeper of a tiny hillside inn. Now keeps the light on while you find your next good idea.&quot;},{&quot;id&quot;:&quot;moss&quot;,&quot;name&quot;:&quot;Moss&quot;,&quot;theme&quot;:&quot;hearthside&quot;,&quot;role&quot;:&quot;The archivist&quot;,&quot;story&quot;:&quot;A collector of overlooked details and well-thumbed notebooks. Believes good ideas grow with a little patience.&quot;},{&quot;id&quot;:&quot;aster&quot;,&quot;name&quot;:&quot;Aster&quot;,&quot;theme&quot;:&quot;hearthside&quot;,&quot;role&quot;:&quot;The navigator&quot;,&quot;story&quot;:&quot;A quiet navigator with a sky full of questions. Turns faraway possibilities into a next step you can take.&quot;},{&quot;id&quot;:&quot;lumi&quot;,&quot;name&quot;:&quot;Lumi&quot;,&quot;theme&quot;:&quot;hearthside&quot;,&quot;role&quot;:&quot;The storyteller&quot;,&quot;story&quot;:&quot;A moonlit storyteller who sees connections others miss. Makes a little room for the unexpected.&quot;},{&quot;id&quot;:&quot;miro&quot;,&quot;name&quot;:&quot;Miro&quot;,&quot;theme&quot;:&quot;kiln&quot;,&quot;role&quot;:&quot;The maker&quot;,&quot;story&quot;:&quot;Born beside a potter\u2019s warm kiln, with a leaf for a lucky charm. Finds a useful shape for ideas that are still a little soft.&quot;},{&quot;id&quot;:&quot;nori&quot;,&quot;name&quot;:&quot;Nori&quot;,&quot;theme&quot;:&quot;kiln&quot;,&quot;role&quot;:&quot;The gardener&quot;,&quot;story&quot;:&quot;A sea-glass spirit who tends a windowsill garden. Notices what needs care before it asks.&quot;},{&quot;id&quot;:&quot;pebble&quot;,&quot;name&quot;:&quot;Pebble&quot;,&quot;theme&quot;:&quot;kiln&quot;,&quot;role&quot;:&quot;The steady hand&quot;,&quot;story&quot;:&quot;Smoothed by a thousand quiet river mornings. Patient with tangled plans and very good at one thing at a time.&quot;},{&quot;id&quot;:&quot;beacon&quot;,&quot;name&quot;:&quot;Beacon&quot;,&quot;theme&quot;:&quot;signal&quot;,&quot;role&quot;:&quot;The keeper&quot;,&quot;story&quot;:&quot;Tends the welcome light on a quiet orbital station. Makes unfamiliar territory feel like somewhere you belong.&quot;},{&quot;id&quot;:&quot;echo&quot;,&quot;name&quot;:&quot;Echo&quot;,&quot;theme&quot;:&quot;signal&quot;,&quot;role&quot;:&quot;The listener&quot;,&quot;story&quot;:&quot;An old radio operator with a talent for hearing the useful bit through the static. Keeps a dry joke on the spare channel.&quot;},{&quot;id&quot;:&quot;orbit&quot;,&quot;name&quot;:&quot;Orbit&quot;,&quot;theme&quot;:&quot;signal&quot;,&quot;role&quot;:&quot;The explorer&quot;,&quot;story&quot;:&quot;Collects star charts and improbable routes home. Turns big possibilities into a course you can actually follow.&quot;}]}</template>
 </body>
 </html>

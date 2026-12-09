@@ -4,8 +4,8 @@
   const icons = window.RadhouseIcons;
   if (icons) {
     for (const host of document.querySelectorAll('[data-site-icon]')) {
-      host.append(icons.create(host.dataset.siteIcon));
-      const target = host.closest('a, button, .workspace-feature-item, .browser-handover li') || host;
+      if (!host.querySelector('.rh-icon')) host.append(icons.create(host.dataset.siteIcon));
+      const target = host.closest('a, button, .workspace-feature-item, .containment-card, .compat-pills li, .governance-pillars li') || host;
       target.addEventListener('pointerenter', event => {
         if (event.pointerType !== 'touch') icons.hover(host);
       });
@@ -161,11 +161,21 @@
     opener?.focus({preventScroll: true});
     opener = null;
   });
-  dialog.addEventListener('click', event => {
-    if (event.target !== dialog) return;
-    const rect = dialog.getBoundingClientRect();
-    if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) dialog.close();
-  });
+
+  // Progressive fallback for browsers without native <dialog closedby="any"> light-dismiss.
+  if (!('closedBy' in HTMLDialogElement.prototype)) {
+    const isOutside = event => {
+      const rect = dialog.getBoundingClientRect();
+      return event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom;
+    };
+    let pressedOutside = false;
+    dialog.addEventListener('pointerdown', event => { pressedOutside = isOutside(event); });
+    dialog.addEventListener('pointerup', event => {
+      if (pressedOutside && isOutside(event)) dialog.close();
+      pressedOutside = false;
+    });
+  }
+
   dialog.addEventListener('keydown', event => {
     if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
     const group = event.target.closest('.gallery-themes, .gallery-characters');
