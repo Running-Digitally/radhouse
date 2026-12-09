@@ -53,7 +53,8 @@ def test_proxy_refuses_remote_ambiguous_and_credential_urls(url):
 def test_fcm_connects_only_to_explicit_proxy_without_leaking_bearer(monkeypatch):
     monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:1")
     with refusing_proxy() as (proxy, requests):
-        sender = FCMSender("synthetic-project", lambda: "synthetic-oauth-secret", proxy_url=proxy)
+        sender = FCMSender("synthetic-project", lambda: "synthetic-oauth-secret",
+                           proxy_url=proxy, app_id="com.example.radhouse")
         try:
             result = sender("synthetic-registration-token-0001", "ios", notification("owner", str(uuid4())))
         finally:
@@ -100,3 +101,11 @@ def test_factory_rejects_remote_proxy_before_creating_outbox(tmp_path):
     with pytest.raises(ValueError, match="invalid_push_proxy"):
         _configure_push(config, None, None, None)
     assert not database.exists()
+
+
+def test_fcm_rejects_invalid_app_id_before_opening_proxy():
+    with refusing_proxy() as (proxy, requests):
+        with pytest.raises(ValueError, match="invalid_push_app_id"):
+            FCMSender("synthetic-project", lambda: "synthetic-oauth-secret",
+                      proxy_url=proxy, app_id="not-a-valid-app-id")
+    assert requests == []

@@ -13,10 +13,19 @@ from .push import PushResult
 from .push_proxy import push_proxy
 
 
-APP_ID = "com.runningdigitally.radhouse"
+DEFAULT_APP_ID = "com.example.radhouse"
+APP_ID = DEFAULT_APP_ID
+_APP_ID_PATTERN = re.compile(r"[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+")
 
 
-def _payload(token, platform, data):
+def _validate_app_id(app_id: str) -> str:
+    if not isinstance(app_id, str) or len(app_id) > 255 or not _APP_ID_PATTERN.fullmatch(app_id):
+        raise ValueError("invalid_push_app_id")
+    return app_id
+
+
+def _payload(token, platform, data, app_id: str = DEFAULT_APP_ID):
+    resolved_app_id = _validate_app_id(app_id)
     if not isinstance(data, dict):
         raise ValueError("invalid_push_message")
     commitment = data.get("version") == "2" and data.get("kind") == "commitment_ready"
@@ -33,11 +42,11 @@ def _payload(token, platform, data):
     message = {"token": token, "data": data,
                "notification": {"title": "Radhouse", "body": "Radhouse has a suggestion for you" if commitment else "Your Radhouse reply is ready"}}
     if platform == "android":
-        message["android"] = {"restricted_package_name": APP_ID, "ttl": "3600s",
+        message["android"] = {"restricted_package_name": resolved_app_id, "ttl": "3600s",
                               "collapse_key": data["kind"], "priority": "normal",
                               "notification": {"tag": data["event_id"]}}
     else:
-        message["apns"] = {"headers": {"apns-topic": APP_ID, "apns-push-type": "alert",
+        message["apns"] = {"headers": {"apns-topic": resolved_app_id, "apns-push-type": "alert",
                                         "apns-priority": "10", "apns-collapse-id": data["event_id"],
                                         "apns-expiration": str(int(time.time()) + 3600)},
                            "payload": {"aps": {"sound": "default"}}}
@@ -72,9 +81,10 @@ def _result(status, data, retry):
 
 class FCMSender:
     def __init__(self, project_id: str, access_token: Callable[[], str], *, transport=None,
-                 proxy_url: str | None = None):
+                 proxy_url: str | None = None, app_id: str | None = None):
         if not re.fullmatch(r"[a-z][a-z0-9-]{4,61}[a-z0-9]", project_id):
             raise ValueError("invalid_firebase_project")
+        self.app_id = _validate_app_id(DEFAULT_APP_ID if app_id is None else app_id)
         self.url = f"https://fcm.googleapis.com/v1/projects/{project_id}/messages:send"
         self.access_token = access_token
         self.client = httpx.Client(timeout=5, follow_redirects=False, trust_env=False,
@@ -84,7 +94,7 @@ class FCMSender:
         self.client.close()
 
     def __call__(self, token, platform, data):
-        payload = _payload(token, platform, data)
+        payload = _payload(token, platform, data, app_id=self.app_id)
         try:
             access = self.access_token()
             if not isinstance(access, str) or not access or len(access) > 16384 or "\n" in access or "\r" in access:
