@@ -344,3 +344,127 @@ def test_web_process_saves_reply_while_browser_is_closed(chat):
             time.sleep(0.05)
         assert service.store.history("alice")["turns"][0]["output"] == "A synthetic reply."
     assert len(hermes.runs) == 1
+
+
+def test_prepare_moves_scaffolding_to_ephemeral_instructions_and_keeps_input_clean(chat):
+    service, hermes = chat
+    context = ["Standing responsibility active."]
+    service.responsibility_context = lambda: context[0]
+    req_id = str(uuid4())
+    hermes.lose_ack = True
+    with pytest.raises(Rejected, match="assistant_unavailable"):
+        service.send("alice", req_id, "What is on my plate?")
+    context[0] = "Changed responsibility."
+    service.retry("alice", req_id)
+    first_body, retry_body = hermes.requests[0][1], hermes.requests[1][1]
+    assert first_body["input"] == "What is on my plate?"
+    assert retry_body["input"] == "What is on my plate?"
+    assert first_body["instructions"] == "Standing responsibility active."
+    assert retry_body["instructions"] == "Standing responsibility active."
+
+
+def test_chat_service_stop_halts_active_run_and_cancels_waiting_followup(tmp_path):
+    stopped_runs = []
+
+    def handler(request):
+        if request.url.path == "/v1/capabilities":
+            return httpx.Response(200, json={
+                "features": {
+                    "runs_idempotency": {"supported": True, "durable": True, "retention_seconds": 3600},
+                    "runs_disable_tools": {"supported": True},
+                    "run_stop": True,
+                }
+            })
+        if request.method == "POST" and request.url.path == "/v1/runs":
+            return httpx.Response(
+                202,
+                headers={"Idempotency-Replayed": "false"},
+                json={"run_id": "run_stop_1", "status": "started", "replayed": False},
+            )
+        if request.method == "POST" and request.url.path == "/v1/runs/run_stop_1/stop":
+            stopped_runs.append("run_stop_1")
+            return httpx.Response(200, json={"run_id": "run_stop_1", "status": "stopping"})
+        return httpx.Response(200, json={"run_id": "run_stop_1", "status": "cancelled"})
+
+    with HermesRunsClient("http://127.0.0.1:8642", "synthetic", transport=httpx.MockTransport(handler)) as client:
+        service = ChatService(ChatStore(tmp_path / "chat.sqlite3"), client, owner_id="alice", clock=lambda: 1000)
+        first = str(uuid4())
+        second = str(uuid4())
+        service.send("alice", first, "First turn")
+        service.send("alice", second, "Queued turn")
+
+        # Stopping the queued follow-up cancels it locally without calling Hermes.
+        waiting_stop = service.stop("alice", second)
+        assert waiting_stop["status"] == "cancelled"
+        assert stopped_runs == []
+
+        # Stopping the active run calls POST /v1/runs/{run_id}/stop.
+        active_stop = service.stop("alice", first)
+        assert active_stop["status"] == "stopping"
+        assert active_stop["stopped_request_id"] == first
+        assert stopped_runs == ["run_stop_1"]
+
+        # Poll observes terminal cancelled state.
+        service.poll("alice")
+        assert service.store.find("alice", first)["status"] == "cancelled"
+        # Repeating stop on a terminal turn is idempotent.
+        again = service.stop("alice", first)
+        assert again["status"] == "cancelled"
+        assert stopped_runs == ["run_stop_1"]
+
+
+def test_chat_service_stream_reply_streams_deltas_persists_output_and_advances_queue(tmp_path):
+    dispatches = []
+
+    def handler(request):
+        if request.url.path == "/v1/capabilities":
+            return httpx.Response(200, json={
+                "features": {
+                    "runs_idempotency": {"supported": True, "durable": True, "retention_seconds": 3600},
+                    "runs_disable_tools": {"supported": True},
+                    "run_events_sse": True,
+                }
+            })
+        if request.method == "POST" and request.url.path == "/v1/runs":
+            idx = len(dispatches) + 1
+            dispatches.append(json.loads(request.content))
+            return httpx.Response(
+                202,
+                headers={"Idempotency-Replayed": "false"},
+                json={"run_id": f"run_stream_{idx}", "status": "started", "replayed": False},
+            )
+        if request.url.path == "/v1/runs/run_stream_1/events":
+            sse = (
+                ": open\n\n"
+                'id: 1\ndata: {"event":"message.delta","run_id":"run_stream_1","seq":1,"delta":"Streamed "}\n\n'
+                'id: 2\ndata: {"event":"message.delta","run_id":"run_stream_1","seq":2,"delta":"reply."}\n\n'
+                'id: 3\ndata: {"event":"run.completed","run_id":"run_stream_1","seq":3,"output":"Streamed reply."}\n\n'
+            )
+            return httpx.Response(200, content=sse.encode("utf-8"), headers={"content-type": "text/event-stream"})
+        return httpx.Response(404)
+
+    with HermesRunsClient("http://127.0.0.1:8642", "synthetic", transport=httpx.MockTransport(handler)) as client:
+        service = ChatService(ChatStore(tmp_path / "chat.sqlite3"), client, owner_id="alice", clock=lambda: 1000)
+        first = str(uuid4())
+        second = str(uuid4())
+        service.send("alice", first, "First")
+        service.send("alice", second, "Second")
+
+        events = list(service.stream_reply("alice", first))
+        assert [e["event"] for e in events] == ["message.delta", "message.delta", "run.completed"]
+        assert events[-1]["output"] == "Streamed reply."
+        assert service.store.find("alice", first)["status"] == "completed"
+        assert service.store.find("alice", first)["output"] == "Streamed reply."
+        # Queued follow-up automatically dispatched after stream completed!
+        assert len(dispatches) == 2
+        assert dispatches[1]["input"] == "Second"
+        # Streaming an already terminal turn returns its saved terminal event immediately.
+        terminal = list(service.stream_reply("alice", first))
+        assert terminal == [{
+            "event": "run.completed",
+            "request_id": first,
+            "run_id": "run_stream_1",
+            "status": "completed",
+            "output": "Streamed reply.",
+            "error": None,
+        }]

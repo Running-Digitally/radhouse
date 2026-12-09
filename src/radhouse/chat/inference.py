@@ -162,6 +162,98 @@ def validate_selection(selection, catalog):
     return result
 
 
+def _normalize_hermes_reasoning_caps(caps):
+    if not isinstance(caps, dict):
+        return {"state": "unknown", "choices": [], "can_disable": False, "can_enable": False}
+    reasoning = caps.get("reasoning") if isinstance(caps.get("reasoning"), dict) else caps
+    if reasoning.get("supported") is False or reasoning.get("supports_reasoning") is False:
+        return {"state": "unsupported", "choices": [], "can_disable": False, "can_enable": False}
+    if reasoning.get("supported") is True or reasoning.get("supports_reasoning") is True:
+        raw_efforts = reasoning.get("efforts") or reasoning.get("supported_efforts") or reasoning.get("choices") or []
+        allowed_efforts = {"minimal", "low", "medium", "high", "xhigh", "max"}
+        choices = list(dict.fromkeys(
+            str(item).strip().lower()
+            for item in raw_efforts
+            if isinstance(item, str) and str(item).strip().lower() in allowed_efforts
+        ))
+        can_disable = bool(reasoning.get("can_disable", "none" in (raw_efforts or []) or "off" in (raw_efforts or [])))
+        can_enable = bool(reasoning.get("can_enable", False))
+        return {"state": "supported", "choices": choices, "can_disable": can_disable, "can_enable": can_enable}
+    return {"state": "unknown", "choices": [], "can_disable": False, "can_enable": False}
+
+
+def normalize_hermes_model_options(payload, *, checked_at=None):
+    """Normalize stock Hermes v1.0.0 GET /api/model/options into radhouse.inference.v1."""
+    if type(payload) is not dict or type(payload.get("providers")) is not list:
+        raise ValueError("inference_response_invalid")
+    current_provider = payload.get("provider") if type(payload.get("provider")) is str and payload.get("provider") else None
+    current_model = payload.get("model") if type(payload.get("model")) is str and payload.get("model") else None
+    engines, models, seen_engines, seen_models = [], [], set(), set()
+    for row in payload["providers"]:
+        if type(row) is not dict:
+            continue
+        slug = str(row.get("slug") or row.get("provider") or row.get("id") or "").strip()
+        if not slug or slug in seen_engines:
+            continue
+        if row.get("configured") is False and slug != current_provider:
+            continue
+        label = str(row.get("label") or row.get("display_name") or row.get("name") or slug).strip() or slug
+        raw_models = row.get("models") if isinstance(row.get("models"), list) else []
+        caps_map = row.get("capabilities") if isinstance(row.get("capabilities"), dict) else {}
+        row_default = str(row.get("default_model") or row.get("current_model") or (current_model if slug == current_provider else "") or "").strip()
+        provider_models = []
+        for entry in raw_models:
+            model_id = entry.get("id") if isinstance(entry, dict) else entry
+            if type(model_id) is not str or not model_id or (slug, model_id) in seen_models:
+                continue
+            seen_models.add((slug, model_id))
+            model_label = entry.get("label") if isinstance(entry, dict) and type(entry.get("label")) is str and entry.get("label") else model_id
+            model_caps = entry.get("capabilities") if isinstance(entry, dict) and isinstance(entry.get("capabilities"), dict) else caps_map.get(model_id)
+            provider_models.append({
+                "provider": slug,
+                "id": model_id,
+                "label": model_label,
+                "available": True,
+                "reason": None,
+                "thinking": _normalize_hermes_reasoning_caps(model_caps),
+            })
+        if not row_default and provider_models:
+            row_default = provider_models[0]["id"]
+        if not row_default:
+            continue
+        seen_engines.add(slug)
+        available = bool(provider_models)
+        engines.append({"id": slug, "label": label, "available": available, "current_model": row_default})
+        if not provider_models:
+            models.append({
+                "provider": slug,
+                "id": row_default,
+                "label": row_default,
+                "available": False,
+                "reason": "not_offered",
+                "thinking": {"state": "unknown", "choices": [], "can_disable": False, "can_enable": False},
+            })
+        else:
+            models.extend(provider_models)
+        if len(engines) >= 4:
+            break
+    if not engines:
+        return {"schema": SCHEMA, "state": "unavailable", "checked_at": checked_at,
+                "engine": None, "current_model": None, "models": []}
+    primary = next((item for item in engines if item["id"] == current_provider), engines[0])
+    default_model = current_model or primary["current_model"]
+    state = "available" if any(row["available"] for row in models) else "unavailable"
+    return normalize_catalog({
+        "schema": SCHEMA,
+        "state": state,
+        "checked_at": checked_at,
+        "engine": {"id": primary["id"], "label": primary["label"]},
+        "current_model": default_model,
+        "engines": engines,
+        "models": models,
+    })
+
+
 class InferenceService:
     def __init__(self, hermes):
         self.hermes = hermes
@@ -169,9 +261,17 @@ class InferenceService:
     def options(self, *, refresh=False):
         try:
             path = "v1/inference/options" + ("?refresh=true" if refresh else "")
-            payload, _ = self.hermes._request("GET", path, expected_status=200)
+            requester = getattr(self.hermes, "sidecar_request", None) or self.hermes._request
+            payload, _ = requester("GET", path, expected_status=200)
             return normalize_catalog(payload)
         except Exception:
+            model_options_fn = getattr(self.hermes, "model_options", None)
+            if callable(model_options_fn):
+                try:
+                    raw = model_options_fn(refresh=refresh)
+                    return normalize_hermes_model_options(raw)
+                except Exception:
+                    pass
             return {"schema": SCHEMA, "state": "unavailable", "checked_at": None,
                 "engine": None, "current_model": None, "models": []}
 

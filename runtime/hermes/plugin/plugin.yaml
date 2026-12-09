@@ -1,11 +1,39 @@
-name: radhouse-documents
-version: 1.1.0
-description: Read granted originals, share UTF-8 outputs and transfer selected Library files to the controlled browser.
+manifest_version: 2
+api_version: 1
+name: radhouse
+version: 2.0.0
+description: Isolated Private-takeover browser, Library document bridge, local login vault, and fail-closed per-turn admission gate via radhouse-sidecard.
+license: Apache-2.0
+kind: standalone
+requires_hermes: ">=1.0.0"
+optional_env:
+  - RADHOUSE_SIDECAR_PLUGIN_SOCKET
+  - RADHOUSE_SIDECAR_PLUGIN_TIMEOUT
 provides_tools:
+  - browser_navigate
+  - browser_snapshot
+  - browser_click
+  - browser_type
+  - browser_scroll
+  - browser_back
+  - browser_press
   - document_search
   - document_read
   - file_share
   - browser_upload
   - browser_login_list
   - browser_login_fill
-kind: standalone
+provides_hooks:
+  - pre_tool_call
+config_schema:
+  sidecar_socket:
+    type: str
+    description: Path to the 0600 radhouse-sidecard Unix domain socket.
+  request_timeout_seconds:
+    type: float
+    default: 60.0
+    description: Per-RPC timeout in seconds when forwarding tool calls to radhouse-sidecard.
+  fail_closed:
+    type: bool
+    default: true
+    description: Block tool execution whenever radhouse-sidecard is unreachable or denies admission.

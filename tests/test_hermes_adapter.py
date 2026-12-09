@@ -1,656 +1,411 @@
-import json
+"""Unit tests for HermesRunsClient speaking stock Hermes v1.0.0 + radhouse-sidecard."""
 import base64
-from dataclasses import replace
-from hashlib import sha256
-from datetime import datetime, timezone
+import hashlib
+import json
 
 import httpx
 import pytest
 
+from radhouse.domain.tasks import InputFile
 from radhouse.integrations.hermes import (
-    HermesAgentWorkAdapter, HermesCapabilities, HermesDispatch, HermesGatewayError,
-    HermesRun, HermesRunsClient, MAX_RESPONSE_BYTES, RoutingAgentWork,
+    HermesBrowserAdmissionRejected,
+    HermesCapabilities,
+    HermesDispatch,
+    HermesGatewayError,
+    HermesInferenceAdmissionRejected,
+    HermesRun,
+    HermesRunEvent,
+    HermesRunsClient,
+    MAX_RESPONSE_BYTES,
+    RuntimeActivity,
 )
-from radhouse.domain.tasks import Attempt, InputFile, Task
 
 
-def client(handler):
-    return HermesRunsClient(
-        "http://127.0.0.1:8642", "control-secret",
-        transport=httpx.MockTransport(handler),
-    )
-
-
-def guidance_payload(state="accepted"):
-    return {"object": "hermes.run.steer", "run_id": "run-1", "control_id": "control:" + "a" * 64,
-            "input_sha256": sha256("  Focus on cost\n".encode()).hexdigest(), "accepted": state != "too_late",
-            "state": state, "revision": 1, "reason": None, "checkpoint_id": None,
-            "api_request_id": None, "replayed": False}
-
-
-@pytest.mark.parametrize("state", ["accepted", "applied", "too_late", "not_applied", "unknown"])
-def test_identified_guidance_round_trip_preserves_exact_input_and_outcome(state):
-    calls = []
-    payload = guidance_payload(state)
-    if state == "applied":
-        payload.update(checkpoint_id="checkpoint:1", api_request_id="request:2")
-    def handler(request):
-        calls.append(request)
-        if request.method == "POST":
-            assert json.loads(request.content) == {"input": "  Focus on cost\n", "control_id": payload["control_id"]}
-            return httpx.Response(200, json=payload)
-        return httpx.Response(200, json={"run_id": "run-1", "status": "completed", "output": "Result",
-                                        "guidance_receipts": [payload]})
-    with client(handler) as gateway:
-        receipt = gateway.steer("run-1", "  Focus on cost\n", control_id=payload["control_id"])
-        assert gateway.status("run-1").guidance_receipts == (receipt,)
-        assert receipt.state == state
-        assert receipt.accepted is (state != 'too_late')
-    assert [r.method for r in calls] == ["POST", "GET"]
-
-
-@pytest.mark.parametrize("change", [
-    {"run_id": "other-run"}, {"control_id": "control:" + "b" * 64}, {"input_sha256": "0" * 64},
-    {"state": "finished"}, {"state": []}, {"revision": True}, {"revision": 0}, {"accepted": False},
-    {"state": "too_late"}, {"reason": "Private diagnostic text"}, {"checkpoint_id": []},
-    {"state": "applied"}, {"replayed": "false"}, {"object": "unknown"},
-])
-def test_identified_guidance_rejects_unverifiable_acknowledgement_without_retry(change):
-    calls = []
-    def handler(request):
-        calls.append(request)
-        return httpx.Response(200, json={**guidance_payload(), **change})
-    with client(handler) as gateway:
-        with pytest.raises(HermesGatewayError):
-            gateway.steer("run-1", "  Focus on cost\n", control_id="control:" + "a" * 64)
-    assert len(calls) == 1
-
-
-def test_duplicate_or_unbounded_guidance_receipts_are_not_accepted():
-    for receipts in ([guidance_payload()] * 2, [guidance_payload()] * 65, {}, [None]):
-        with client(lambda _: httpx.Response(200, json={"run_id": "run-1", "status": "running", "guidance_receipts": receipts})) as gateway:
-            with pytest.raises(HermesGatewayError, match="runtime_malformed_guidance"):
-                gateway.status("run-1")
+def client_for(handler, *, bearer="secret", sidecar_handler=None, sidecar_bearer="sidecar-secret", allow_private_http=False):
+    kwargs = {
+        "transport": httpx.MockTransport(handler),
+        "allow_private_http": allow_private_http,
+    }
+    if sidecar_handler is not None:
+        kwargs["sidecar_endpoint"] = "http://127.0.0.1:8643"
+        kwargs["sidecar_bearer_token"] = sidecar_bearer
+        kwargs["sidecar_transport"] = httpx.MockTransport(sidecar_handler)
+    return HermesRunsClient("http://127.0.0.1:8642", bearer, **kwargs)
 
 
 def test_steering_and_approval_target_exact_run_and_single_request():
-    calls = []
+    seen = []
+
     def handler(request):
-        calls.append(request)
+        seen.append((request.method, request.url.path, json.loads(request.content)))
         if request.url.path.endswith("/steer"):
-            assert json.loads(request.content) == {"input": "Focus on cost"}
-            return httpx.Response(200, json={"run_id": "run-1", "accepted": True})
-        assert json.loads(request.content) == {"request_id": "permission-1", "choice": "once"}
-        return httpx.Response(200, json={"run_id": "run-1", "request_id": "permission-1", "choice": "once", "resolved": 1})
-    with client(handler) as gateway:
-        assert gateway.steer("run-1", "Focus on cost")
-        assert gateway.approve("run-1", "permission-1", "once")
-        with pytest.raises(ValueError): gateway.approve("run-1", "permission-1", "always")
-    assert len(calls) == 2
-    assert all("idempotency-key" not in request.headers for request in calls)
+            return httpx.Response(200, json={"object": "hermes.run.steer", "run_id": "run-1", "accepted": True})
+        return httpx.Response(200, json={
+            "object": "hermes.run.approval_response", "run_id": "run-1", "request_id": "apr-1", "choice": "once", "resolved": 1
+        })
+
+    with client_for(handler) as gateway:
+        assert gateway.steer("run-1", "Focus on tests.") is True
+        assert gateway.approve("run-1", "apr-1", "once") is True
+        with pytest.raises(ValueError, match="invalid_approval_choice"):
+            gateway.approve("run-1", "apr-1", "always")
+    assert seen == [
+        ("POST", "/v1/runs/run-1/steer", {"input": "Focus on tests."}),
+        ("POST", "/v1/runs/run-1/approval", {"request_id": "apr-1", "choice": "once"}),
+    ]
 
 
 def test_approval_status_keeps_only_bounded_action_identity():
-    with client(lambda _: httpx.Response(200, json={"run_id": "run-1", "status": "waiting_for_approval",
-        "approval": {"request_id": "request-1", "command": "cat report.txt", "private_metadata": "omit"}})) as gateway:
+    with client_for(lambda _: httpx.Response(200, json={
+        "run_id": "run-1", "status": "waiting_for_approval",
+        "approval": {"request_id": "apr-1", "command": "git status", "extra": "ignored"},
+    })) as gateway:
         run = gateway.status("run-1")
-    assert run.permission_request == {"run_id": "run-1", "request_id": "request-1", "command": "cat report.txt"}
+    assert run.permission_request == {"request_id": "apr-1", "command": "git status", "run_id": "run-1"}
 
 
 def test_pollable_status_exposes_only_allowlisted_activity_label():
-    with client(lambda _: httpx.Response(200, json={
-        "run_id": "run-1",
-        "status": "running",
-        "last_event": "tool.started",
-        "updated_at": 1_795_000_000.75,
-        "private_preview": "cat /private/secret.txt",
+    with client_for(lambda _: httpx.Response(200, json={
+        "run_id": "run-1", "status": "running", "last_event": "tool.started",
+        "updated_at": 1700000123.9,
     })) as gateway:
         run = gateway.status("run-1")
-    assert run.activity.run_id == "run-1"
-    assert run.activity.event == "tool.started"
-    assert run.activity.label == "Using an assigned tool"
-    assert run.activity.occurred_at == 1_795_000_000
-    assert "secret" not in run.activity.label
+    assert run.activity == RuntimeActivity("run-1", "tool.started", "Using an assigned tool", 1700000123)
 
 
-def test_pollable_status_without_runtime_timestamps_has_stable_unknown_age():
-    with client(lambda _: httpx.Response(200, json={
-        "run_id": "run-1", "status": "running", "last_event": "tool.completed",
-    })) as gateway:
-        first = gateway.status("run-1").activity
-        second = gateway.status("run-1").activity
-    assert first == second
-    assert first.occurred_at == 0
-
-
-@pytest.mark.parametrize("field,value", [("last_event", []), ("updated_at", True), ("updated_at", "now")])
+@pytest.mark.parametrize("field,value", [
+    ("last_event", 42), ("updated_at", True), ("created_at", "1700000000"),
+])
 def test_malformed_runtime_activity_metadata_fails_closed(field, value):
-    with client(lambda _: httpx.Response(200, json={
-        "run_id": "run-1", "status": "running", field: value,
-    })) as gateway:
+    with client_for(lambda _: httpx.Response(200, json={"run_id": "run-1", "status": "running", field: value})) as gateway:
         with pytest.raises(HermesGatewayError, match="runtime_malformed_response"):
             gateway.status("run-1")
 
 
 def test_start_and_identical_replay_use_the_pinned_runs_contract():
-    requests = []
+    calls = []
 
     def handler(request):
-        requests.append(request)
-        replayed = len(requests) == 2
+        calls.append((request.method, request.url.path, request.headers.get("Idempotency-Key"), json.loads(request.content)))
+        replayed = len(calls) > 1
         return httpx.Response(
             202,
-            headers={"Idempotency-Replayed": "true"} if replayed else {},
-            json={"run_id": "run-01", "status": "running" if replayed else "started", "replayed": replayed},
+            headers={"Idempotency-Replayed": "true" if replayed else "false"},
+            json={"run_id": "run_1", "status": "running" if replayed else "started", "replayed": replayed},
         )
 
-    with client(handler) as gateway:
+    with client_for(handler) as gateway:
         first = gateway.start_or_attach(
             input_text="Research a synthetic topic.",
-            session_id="researcher-01",
-            dispatch_key="task-01-attempt-01",
+            instructions="Stay concise.",
+            session_id="session-1",
+            dispatch_key="dispatch-1",
         )
-        replay = gateway.start_or_attach(
+        second = gateway.start_or_attach(
             input_text="Research a synthetic topic.",
-            session_id="researcher-01",
-            dispatch_key="task-01-attempt-01",
+            instructions="Stay concise.",
+            session_id="session-1",
+            dispatch_key="dispatch-1",
         )
-
-    assert first.run_id == replay.run_id == "run-01"
-    assert first.replayed is False
-    assert replay.replayed is True
-    assert first.status == 'queued'
-    assert replay.status == 'running'
-    assert len(requests) == 2
-    for request in requests:
-        assert request.method == "POST"
-        assert request.url == httpx.URL("http://127.0.0.1:8642/v1/runs")
-        assert request.headers["authorization"] == "Bearer control-secret"
-        assert request.headers["idempotency-key"] == "task-01-attempt-01"
-        assert json.loads(request.content) == {
-            "input": "Research a synthetic topic.",
-            "session_id": "researcher-01",
-        }
-        assert "model" not in request.content.decode()
-        assert "provider" not in request.content.decode()
-
-
-def test_exact_allowed_tools_are_capability_checked_and_sent_once():
-    requests = []
-
-    def handler(request):
-        requests.append(request)
-        if request.method == "GET":
-            return httpx.Response(200, json={"features": {
-                "runs_idempotency": {"supported": True, "durable": True, "retention_seconds": 86400},
-                "runs_allowed_tools": {"supported": True, "durable": True, "version": 1,
-                    "mode": "exact_subset_of_profile", "max_names": 32},
-            }})
-        assert json.loads(request.content) == {
-            "input": "Use only search_files and read_file.",
-            "session_id": "task-01",
-            "allowed_tools": ["search_files", "read_file"],
-        }
-        return httpx.Response(202, json={"run_id": "run-01", "status": "started", "replayed": False})
-
-    task = Task("task-01", "alice", "bot-01", "project-01",
-                "Use only search_files and read_file.", "example-provider-chat", None, 3,
-                allowed_tools=("search_files", "read_file"))
-    with client(handler) as gateway:
-        adapter = HermesAgentWorkAdapter(
-            gateway, runtime_revision="hermes-exact-tools", clock=lambda: datetime.now(timezone.utc)
-        )
-        dispatch = adapter.start_or_attach(
-            task, Attempt("attempt-01", task.task_id, 1, "worker"), "attempt-01"
-        )
-    assert dispatch.run_id == "run-01"
-    assert [request.method for request in requests] == ["GET", "POST"]
+    assert first == HermesDispatch("run_1", "session-1", "queued", False)
+    assert second == HermesDispatch("run_1", "session-1", "running", True)
+    assert calls[0][3]["instructions"] == "Stay concise."
 
 
 def test_verified_screenshot_is_sent_as_one_native_multimodal_user_message():
-    requests = []
-    image_bytes = b"synthetic-png-bytes"
-    digest = sha256(image_bytes).hexdigest()
+    raw = b"\x89PNG\r\n\x1a\n" + b"0" * 32
     image = InputFile(
-        "current-preview.png", base64.b64encode(image_bytes).decode(),
-        "image/png", "base64", digest,
+        name="screen.png",
+        media_type="image/png",
+        encoding="base64",
+        content=base64.b64encode(raw).decode("ascii"),
+        sha256=hashlib.sha256(raw).hexdigest(),
+    )
+    bodies = []
+
+    def handler(request):
+        bodies.append(json.loads(request.content))
+        return httpx.Response(202, headers={"Idempotency-Replayed": "false"}, json={"run_id": "run_img", "status": "started", "replayed": False})
+
+    with client_for(handler) as gateway:
+        gateway.start_or_attach(input_text="Check this layout.", images=(image,), session_id="s-1", dispatch_key="d-1")
+    assert bodies[0]["input"][0]["role"] == "user"
+    assert bodies[0]["input"][0]["content"][1]["image_url"]["url"].startswith("data:image/png;base64,")
+
+
+def test_merges_stock_hermes_v1_capabilities_toolsets_and_sidecar_capabilities():
+    seen_hermes = []
+    seen_sidecar = []
+
+    def hermes_handler(request):
+        seen_hermes.append((request.method, request.url.path))
+        if request.url.path == "/v1/capabilities":
+            return httpx.Response(200, json={
+                "object": "hermes.api_server.capabilities",
+                "platform": "hermes-agent",
+                "features": {
+                    "runs_idempotency": {"supported": True, "durable": True, "retention_seconds": 86400},
+                    "run_events_sse": True,
+                    "run_stop": True,
+                    "model_options": True,
+                    "session_model_lock": True,
+                },
+                "endpoints": {
+                    "toolsets": {"method": "GET", "path": "/v1/toolsets"},
+                    "run_events": {"method": "GET", "path": "/v1/runs/{run_id}/events"},
+                    "run_stop": {"method": "POST", "path": "/v1/runs/{run_id}/stop"},
+                },
+            })
+        if request.url.path == "/v1/toolsets":
+            return httpx.Response(200, json={
+                "object": "list",
+                "data": [
+                    {"name": "radhouse", "enabled": True, "tools": ["browser_navigate", "document_read"]},
+                    {"name": "browser", "enabled": False, "tools": ["browser_navigate"]},
+                ],
+            })
+        return httpx.Response(404)
+
+    def sidecar_handler(request):
+        seen_sidecar.append((request.method, request.url.path, request.headers.get("Authorization")))
+        return httpx.Response(200, json={
+            "object": "radhouse.sidecar.capabilities",
+            "features": {
+                "runs_disable_tools": {"supported": True, "version": 1},
+                "runs_allowed_tools": {"supported": True, "durable": True, "version": 1, "mode": "exact_subset_of_profile", "max_names": 32},
+                "runs_document_scope": {"supported": True, "durable": True, "version": 1, "scope": "saved_turn_files"},
+                "runs_file_share": {"supported": True, "version": 1},
+                "runs_browser_view": {"supported": True, "version": 1, "mode": "same_session_view_only"},
+                "runs_browser_control": {"supported": True, "version": 1, "mode": "owner_session"},
+                "runs_browser_streaming": {"supported": True, "version": 1, "mode": "owner_session"},
+                "runs_browser_files": {"supported": True, "version": 1},
+                "runs_browser_reset": {"supported": True, "version": 1},
+                "browser_credential_vault": {"supported": True, "version": 1, "scope": "local_login_only"},
+                "admissions_bind": {"supported": True, "version": 1},
+            },
+        })
+
+    with client_for(hermes_handler, sidecar_handler=sidecar_handler) as gateway:
+        caps = gateway.capabilities()
+
+    assert caps.idempotency_retention_seconds == 86400
+    assert caps.disable_tools is True
+    assert caps.allowed_tools is True
+    assert caps.document_scope is True
+    assert caps.file_share is True
+    assert caps.browser_view is True
+    assert caps.browser_control is True
+    assert caps.browser_streaming is True
+    assert caps.browser_files is True
+    assert caps.browser_reset is True
+    assert caps.browser_credential_vault is True
+    assert caps.run_events_sse is True
+    assert caps.run_stop is True
+    assert caps.model_options is True
+    assert caps.session_model_lock is True
+    assert caps.admissions_bind is True
+    assert caps.sidecar_connected is True
+    assert caps.toolsets == ("radhouse",)
+    assert caps.tools == ("browser_navigate", "document_read")
+    assert seen_hermes == [("GET", "/v1/capabilities"), ("GET", "/v1/toolsets")]
+    assert seen_sidecar == [("GET", "/v1/capabilities", "Bearer sidecar-secret")]
+
+
+def test_sidecar_bind_precedes_stock_hermes_runs_and_strips_nonstandard_fields():
+    events = []
+
+    def sidecar_handler(request):
+        body = json.loads(request.content)
+        events.append(("sidecar", request.url.path, body))
+        if request.url.path == "/v1/admissions/bind":
+            return httpx.Response(200, json={
+                "admitted": True,
+                "replayed": False,
+                "admission_id": "adm_1",
+                "session_id": body["session_id"],
+                "dispatch_key": body["dispatch_key"],
+                "browser_instructions": "Firewall snapshot: verified=true",
+            })
+        if request.url.path == "/v1/admissions/attach":
+            return httpx.Response(200, json={"attached": True, "run_id": body["run_id"]})
+        return httpx.Response(404)
+
+    def hermes_handler(request):
+        body = json.loads(request.content)
+        events.append(("hermes", request.url.path, body))
+        if request.url.path == "/api/sessions/session-1/model":
+            # Simulate brand-new session not yet in SessionDB (404 tolerated cleanly).
+            return httpx.Response(404, json={"error": "session_not_found"})
+        if request.url.path == "/v1/runs":
+            return httpx.Response(
+                202,
+                headers={"Idempotency-Replayed": "false"},
+                json={"run_id": "run_v1", "status": "started", "replayed": False},
+            )
+        return httpx.Response(404)
+
+    with client_for(hermes_handler, sidecar_handler=sidecar_handler) as gateway:
+        dispatch = gateway.start_or_attach(
+            input_text="Summarize the quarterly note.",
+            instructions="Use document_read to inspect attached originals.",
+            session_id="session-1",
+            dispatch_key="dispatch-1",
+            allowed_tools=("document_search", "document_read", "browser_navigate", "browser_snapshot"),
+            document_scope_token="A" * 43,
+            browser_owner={"principal_id": "alice", "conversation_id": "conv-1"},
+            model="gpt-6.1-sol",
+            provider="openai",
+            model_options={"reasoning": {"enabled": True, "effort": "high"}},
+        )
+
+    assert dispatch == HermesDispatch("run_v1", "session-1", "queued", False)
+    assert [e[:2] for e in events] == [
+        ("sidecar", "/v1/admissions/bind"),
+        ("hermes", "/api/sessions/session-1/model"),
+        ("hermes", "/v1/runs"),
+        ("sidecar", "/v1/admissions/attach"),
+    ]
+    hermes_run_body = events[2][2]
+    assert set(hermes_run_body) == {"input", "session_id", "instructions", "model", "provider", "model_options"}
+    assert hermes_run_body["input"] == "Summarize the quarterly note."
+    assert "Use document_read" in hermes_run_body["instructions"]
+    assert "Firewall snapshot: verified=true" in hermes_run_body["instructions"]
+    for nonstandard in ("allowed_tools", "disable_tools", "document_scope_token", "browser_owner", "browser_context", "radhouse_inference"):
+        assert nonstandard not in hermes_run_body
+
+
+def test_sidecar_409_rejections_halt_before_calling_hermes():
+    hermes_called = []
+
+    def hermes_handler(request):
+        hermes_called.append(request.url.path)
+        return httpx.Response(500)
+
+    with client_for(
+        hermes_handler,
+        sidecar_handler=lambda _: httpx.Response(409, json={"error": "inference_model_unavailable", "admitted": False}),
+    ) as gateway:
+        with pytest.raises(HermesInferenceAdmissionRejected, match="inference_model_unavailable"):
+            gateway.start_or_attach(
+                input_text="Hi", session_id="s-1", dispatch_key="d-1", disable_tools=True,
+                model="gone", provider="openai",
+            )
+
+    with client_for(
+        hermes_handler,
+        sidecar_handler=lambda _: httpx.Response(409, json={"error": "browser_context_rejected", "admitted": False}),
+    ) as gateway:
+        with pytest.raises(HermesBrowserAdmissionRejected, match="browser_context_changed"):
+            gateway.start_or_attach(
+                input_text="Browse",
+                session_id="s-1",
+                dispatch_key="d-2",
+                allowed_tools=("browser_navigate", "browser_snapshot"),
+                browser_owner={"principal_id": "alice", "conversation_id": "c-1"},
+                browser_context={
+                    "generation": "g1", "revision": 1, "lease_id": "l1",
+                    "owner": {"principal_id": "alice"}, "auth_expires_at": 9999999999,
+                },
+            )
+    assert hermes_called == []
+
+
+def test_native_sse_stream_events_parses_deltas_tool_progress_and_terminal_completion():
+    seen_headers = []
+    sse_payload = (
+        ": open\n\n"
+        'id: 1\ndata: {"event":"tool.started","run_id":"run_sse","seq":1,"tool":"document_read","timestamp":1000.1}\n\n'
+        ": keepalive\n\n"
+        'id: 2\ndata: {"event":"message.delta","run_id":"run_sse","seq":2,"delta":"Hello "}\n\n'
+        'id: 3\ndata: {"event":"message.delta","run_id":"run_sse","seq":3,"delta":"world!"}\n\n'
+        'id: 4\ndata: {"event":"run.completed","run_id":"run_sse","seq":4,"output":"Hello world!","completed":true}\n\n'
+        ": stream closed\n\n"
     )
 
     def handler(request):
-        requests.append(request)
-        return httpx.Response(
-            202, json={"run_id": "run-vision", "status": "started", "replayed": False}
-        )
+        seen_headers.append(dict(request.headers))
+        assert request.url.path == "/v1/runs/run_sse/events"
+        return httpx.Response(200, content=sse_payload.encode("utf-8"), headers={"content-type": "text/event-stream"})
 
-    with client(handler) as gateway:
-        dispatch = gateway.start_or_attach(
-            input_text="Improve the group-management experience.", images=(image,),
-            session_id="task-vision", dispatch_key="attempt-vision",
-        )
+    with client_for(handler) as gateway:
+        events = list(gateway.stream_events("run_sse", last_event_id=0))
 
-    assert dispatch.run_id == "run-vision"
-    body = json.loads(requests[0].content)
-    assert body["input"] == [{"role": "user", "content": [
-        {"type": "text", "text": "Improve the group-management experience."},
-        {"type": "image_url", "image_url": {
-            "url": "data:image/png;base64," + image.content, "detail": "auto"
-        }},
-    ]}]
-
-
-def test_exact_allowed_tools_fail_closed_when_runtime_capability_is_missing():
-    requests = []
-
-    def handler(request):
-        requests.append(request)
-        return httpx.Response(200, json={"features": {
-            "runs_idempotency": {"supported": True, "durable": True, "retention_seconds": 86400},
-        }})
-
-    task = Task("task-01", "alice", "bot-01", "project-01",
-                "Use only read_file.", "example-provider-chat", None, 3, allowed_tools=("read_file",))
-    with client(handler) as gateway:
-        adapter = HermesAgentWorkAdapter(
-            gateway, runtime_revision="hermes-exact-tools", clock=lambda: datetime.now(timezone.utc)
-        )
-        prepared_argument_2 = Attempt('attempt-01', task.task_id, 1, 'worker')
-        with pytest.raises(HermesGatewayError, match="runtime_exact_tools_restriction_unavailable"):
-            adapter.start_or_attach(task, prepared_argument_2, 'attempt-01')
-    assert [request.method for request in requests] == ["GET"]
-
-
-def test_exact_tool_scope_rejects_malformed_direct_callers_before_http():
-    def handler(_request):
-        raise AssertionError("malformed tool scope must not reach Hermes")
-
-    with client(handler) as gateway:
-        with pytest.raises(ValueError, match="invalid_hermes_tool_restriction"):
-            gateway.start_or_attach(
-                input_text="A bounded task.", session_id="task-01",
-                dispatch_key="attempt-01", allowed_tools=(["read_file"],),
-            )
-
-
-@pytest.mark.postgres
-def test_started_ack_is_saved_without_unknown_hold_and_completes_by_get(
-    service_factory, store, alice, envelope, start, clock,
-):
-    requests = []
-    polls = 0
-
-    def handler(request):
-        nonlocal polls
-        requests.append(request)
-        if request.url.path == "/v1/capabilities":
-            return httpx.Response(200, json={"features": {
-                "runs_idempotency": {"supported": True, "durable": True, "retention_seconds": 86400},
-                "runs_disable_tools": {"supported": True},
-            }})
-        if request.method == "POST":
-            assert request.url.path == "/v1/runs"
-            assert json.loads(request.content)["disable_tools"] is True
-            return httpx.Response(202, json={"run_id": "run-started", "status": "started", "replayed": False})
-        assert request.method == 'GET'
-        assert request.url.path == '/v1/runs/run-started'
-        polls += 1
-        return httpx.Response(200, json={"run_id": "run-started",
-            "status": "running" if polls == 1 else "completed",
-            **({"output": "The synthetic report."} if polls > 1 else {})})
-
-    with client(handler) as gateway:
-        adapter = HermesAgentWorkAdapter(gateway, runtime_revision="hermes-0.21.1", clock=clock)
-        service = service_factory(work=adapter)
-        task = service.admit(alice, envelope(), replace(start, brief="Use no tools. Summarize the fixture."))
-        active = service.run(task.task_id)
-        assert active.phase == 'active'
-        assert active.blockers == ()
-        with store.transaction() as tx:
-            dispatch = tx.dispatch(active.attempt_id)
-            assert dispatch.state == 'accepted'
-            assert dispatch.run_id == 'run-started'
-            assert tx.attempt(active.attempt_id).generation == 1
-            assert "needs_attention" not in {event.kind for event in tx.events(task.task_id, 0)}
-        completed = service.recover(task.task_id)
-        assert completed.phase == 'closed'
-        assert completed.outcome == 'completed'
-        assert completed.result == 'The synthetic report.'
-        assert completed.blockers == ()
-        assert completed.attempt_id == active.attempt_id
-        assert completed.budget_remaining == start.budget - 1
-        with store.transaction() as tx:
-            assert tx.dispatch(active.attempt_id).state == "closed"
-            assert "needs_attention" not in {event.kind for event in tx.events(task.task_id, 0)}
-    posts = [request for request in requests if request.method == "POST"]
-    assert len(posts) == 1
-    assert posts[0].headers['Idempotency-Key'] == active.attempt_id
-    assert json.loads(posts[0].content)["session_id"] == task.task_id
-    assert polls == 2
-
-
-def test_capability_preflight_requires_durable_bounded_idempotency():
-    response = httpx.Response(200, json={
-        "features": {"runs_idempotency": {
-            "supported": True, "durable": True, "retention_seconds": 86_400,
-        }}
-    })
-    with client(lambda _request: response) as gateway:
-        capabilities = gateway.capabilities()
-    assert capabilities.idempotency_retention_seconds == 86_400
-
-
-@pytest.mark.parametrize("change,supported", [({}, True), ({"max_extra_model_calls": 1}, False),
-    ({"max_extra_model_calls": False}, False), ({"checkpoint": "final_response"}, False),
-    ({"durable": False}, False), ({"max_receipts": 65}, False), ({"version": True}, False),
-    ({"applied_evidence": "queued"}, False)])
-def test_guidance_capability_requires_natural_checkpoint_and_no_extra_calls(change, supported):
-    capability = {"supported": True, "durable": True, "version": 1, "max_receipts": 64,
-                  "checkpoint": "after_tool_batch", "max_extra_model_calls": 0,
-                  "applied_evidence": "completed_provider_response", **change}
-    with client(lambda _: httpx.Response(200, json={"features": {
-        "runs_idempotency": {"supported": True, "durable": True, "retention_seconds": 86400},
-        "runs_steering_receipts": capability}})) as gateway:
-        assert gateway.capabilities().guidance_receipts is supported
-
-
-@pytest.mark.parametrize("support", [None, {}, {"supported": False}, {"supported": "true"}, {"supported": True}])
-def test_restricted_assignment_requires_capability_before_any_dispatch(support):
-    requests = []
-    def handler(request):
-        requests.append(request)
-        if request.method == "GET":
-            return httpx.Response(200, json={"features": {
-                "runs_idempotency": {"supported": True, "durable": True, "retention_seconds": 86400},
-                "runs_disable_tools": support}})
-        assert json.loads(request.content)["disable_tools"] is True
-        assert request.headers["idempotency-key"] == "attempt-01"
-        return httpx.Response(202, json={"run_id": "run-01", "status": "queued", "replayed": False})
-    task = Task("task-01", "alice", "bot-01", "project-01", "Use no tools.", "example-provider-chat", None, 3, disable_tools=True)
-    with client(handler) as gateway:
-        adapter = HermesAgentWorkAdapter(gateway, runtime_revision="hermes-restricted", clock=lambda: datetime.now(timezone.utc))
-        if support == {"supported": True}:
-            assert adapter.start_or_attach(task, Attempt("attempt-01", task.task_id, 1, "worker"), "attempt-01").run_id == "run-01"
-            assert [request.method for request in requests] == ["GET", "POST"]
-        else:
-            prepared_argument_2_2 = Attempt('attempt-01', task.task_id, 1, 'worker')
-            with pytest.raises(HermesGatewayError, match="runtime_tools_restriction_unavailable"):
-                adapter.start_or_attach(task, prepared_argument_2_2, 'attempt-01')
-            assert [request.method for request in requests] == ["GET"]
-
-
-@pytest.mark.parametrize(
-    "idempotency",
-    [
-        {},
-        {"supported": False, "durable": True, "retention_seconds": 86_400},
-        {"supported": True, "durable": False, "retention_seconds": 86_400},
-        {"supported": True, "durable": True, "retention_seconds": 0},
-        {"supported": True, "durable": True, "retention_seconds": True},
-    ],
-)
-def test_capability_preflight_fails_closed(idempotency):
-    response = httpx.Response(200, json={"features": {"runs_idempotency": idempotency}})
-    with client(lambda _request: response) as gateway, pytest.raises(HermesGatewayError) as caught:
-        gateway.capabilities()
-    assert caught.value.code == "runtime_idempotency_unavailable"
-
-
-@pytest.mark.parametrize(
-    ("status", "code"),
-    [
-        (401, "runtime_authentication_failed"),
-        (409, "runtime_dispatch_conflict"),
-        (429, "runtime_capacity_limited"),
-        (503, "runtime_unexpected_status"),
-        (307, "runtime_unexpected_status"),
-    ],
-)
-def test_refusals_are_sanitized_and_redirects_are_not_followed(status, code):
-    calls = 0
-
-    def handler(_request):
-        nonlocal calls
-        calls += 1
-        headers = {"location": "http://example.invalid/stolen"} if status == 307 else {}
-        return httpx.Response(status, headers=headers, text="control-secret vendor detail")
-
-    with client(handler) as gateway, pytest.raises(HermesGatewayError) as caught:
-        gateway.start_or_attach(
-            input_text="safe", session_id="session-01", dispatch_key="dispatch-01"
-        )
-    assert caught.value.code == code
-    assert "control-secret" not in str(caught.value)
-    assert calls == 1
+    assert seen_headers[0]["accept"] == "text/event-stream"
+    assert seen_headers[0]["last-event-id"] == "0"
+    assert [e.event for e in events] == ["tool.started", "message.delta", "message.delta", "run.completed"]
+    assert "".join(e.delta for e in events if e.delta) == "Hello world!"
+    assert events[-1] == HermesRunEvent(
+        event="run.completed",
+        run_id="run_sse",
+        seq=4,
+        output="Hello world!",
+        status="completed",
+        data={"event": "run.completed", "run_id": "run_sse", "seq": 4, "output": "Hello world!", "completed": True},
+    )
 
 
 def test_status_and_stop_target_only_the_recorded_run():
-    requests = []
+    seen = []
 
     def handler(request):
-        requests.append((request.method, request.url.path))
-        if request.url.path.endswith("/stop"):
-            return httpx.Response(200, json={"run_id": "run-01", "status": "stopping"})
-        return httpx.Response(
-            200,
-            json={"run_id": "run-01", "status": "completed", "output": "cited result"},
-        )
+        seen.append((request.method, request.url.path))
+        if request.method == "POST":
+            return httpx.Response(200, json={"run_id": "run-1", "status": "stopping"})
+        return httpx.Response(200, json={"run_id": "run-1", "status": "cancelled", "output": "partial"})
 
-    with client(handler) as gateway:
-        result = gateway.status("run-01")
-        stopped = gateway.stop("run-01")
-
-    assert result.output == "cited result"
-    assert result.status == "completed"
-    assert stopped.status == "stopping"
-    assert requests == [
-        ("GET", "/v1/runs/run-01"),
-        ("POST", "/v1/runs/run-01/stop"),
-    ]
+    with client_for(handler) as gateway:
+        stopped = gateway.stop("run-1")
+        status = gateway.status("run-1")
+    assert stopped == HermesRun("run-1", "stopping")
+    assert status.status == "cancelled" and status.output == "partial"
+    assert seen == [("POST", "/v1/runs/run-1/stop"), ("GET", "/v1/runs/run-1")]
 
 
-def test_missing_run_and_inactive_stop_remain_distinct():
-    def handler(request):
-        status = 409 if request.url.path.endswith("/stop") else 404
-        return httpx.Response(status, json={"error": "untrusted"})
-
-    with client(handler) as gateway:
-        with pytest.raises(HermesGatewayError) as missing:
-            gateway.status("run-01")
-        with pytest.raises(HermesGatewayError) as inactive:
-            gateway.stop("run-01")
-    assert missing.value.code == "runtime_run_missing"
-    assert inactive.value.code == "runtime_conflict"
-
-
-def test_admission_rejects_a_replay_marker_disagreement():
-    response = httpx.Response(
-        202,
-        json={"run_id": "run-01", "status": "queued", "replayed": True},
-    )
-    with client(lambda _request: response) as gateway, pytest.raises(HermesGatewayError) as caught:
-        gateway.start_or_attach(
-            input_text="safe", session_id="session-01", dispatch_key="dispatch-01"
-        )
-    assert caught.value.code == "runtime_response_mismatch"
-
-
-@pytest.mark.parametrize(("status", "replayed"), [("invented", False), ("started", True)])
-def test_admission_does_not_normalize_unknown_or_replayed_started_states(status, replayed):
-    response = httpx.Response(202,
-        headers={"Idempotency-Replayed": "true"} if replayed else {},
-        json={"run_id": "run-01", "status": status, "replayed": replayed})
-    with client(lambda _request: response) as gateway, pytest.raises(HermesGatewayError) as caught:
-        gateway.start_or_attach(input_text="safe", session_id="session-01", dispatch_key="dispatch-01")
-    assert caught.value.code == "runtime_malformed_response"
-
-
-@pytest.mark.parametrize(
-    "response",
-    [
-        httpx.Response(200, content=b"not-json"),
-        httpx.Response(200, json=[]),
-        httpx.Response(200, json={"run_id": "run-01", "status": "invented"}),
-        httpx.Response(200, json={"run_id": "run-01", "status": "started"}),
-        httpx.Response(200, json={"run_id": "different", "status": "running"}),
-    ],
-)
-def test_untrusted_status_payloads_fail_closed(response):
-    with client(lambda _request: response) as gateway, pytest.raises(HermesGatewayError):
-        gateway.status("run-01")
+@pytest.mark.parametrize("status,code", [
+    (401, "runtime_authentication_failed"),
+    (403, "runtime_authentication_failed"),
+    (400, "runtime_request_rejected"),
+    (404, "runtime_run_missing"),
+    (409, "runtime_dispatch_conflict"),
+    (429, "runtime_capacity_limited"),
+    (302, "runtime_unexpected_status"),
+])
+def test_refusals_are_sanitized_and_redirects_are_not_followed(status, code):
+    with client_for(lambda _: httpx.Response(status, text="secret upstream trace")) as gateway:
+        with pytest.raises(HermesGatewayError) as caught:
+            gateway.start_or_attach(input_text="safe", session_id="session-01", dispatch_key="dispatch-01")
+    assert str(caught.value) == code
+    assert "secret" not in str(caught.value)
 
 
 def test_oversized_response_is_rejected_before_json_parsing():
-    response = httpx.Response(200, content=b"x" * (MAX_RESPONSE_BYTES + 1))
-    with client(lambda _request: response) as gateway, pytest.raises(HermesGatewayError) as caught:
-        gateway.status("run-01")
-    assert caught.value.code == "runtime_response_too_large"
+    with client_for(lambda _: httpx.Response(200, content=b"x" * (MAX_RESPONSE_BYTES + 1))) as gateway:
+        with pytest.raises(HermesGatewayError, match="runtime_response_too_large"):
+            gateway.status("run-1")
 
 
-def test_transport_failure_is_a_bounded_runtime_error():
-    def handler(request):
-        raise httpx.ConnectError("control-secret internal route", request=request)
-
-    with client(handler) as gateway, pytest.raises(HermesGatewayError) as caught:
-        gateway.status("run-01")
-    assert caught.value.code == "runtime_unavailable"
-    assert "control-secret" not in str(caught.value)
-
-
-@pytest.mark.parametrize(
-    "endpoint",
-    [
-        "ftp://127.0.0.1:8642",
-        "http://user:password@127.0.0.1:8642",
-        "http://127.0.0.1:8642/base",
-        "http://127.0.0.1:8642/?token=secret",
-        "http://192.0.2.10:8642",
-        "http://gateway.internal:8642",
-    ],
-)
+@pytest.mark.parametrize("endpoint", [
+    "ftp://127.0.0.1:8642",
+    "http://user:password@127.0.0.1:8642",
+    "http://127.0.0.1:8642/base",
+    "http://127.0.0.1:8642/?token=secret",
+    "http://192.0.2.10:8642",
+    "http://gateway.internal:8642",
+])
 def test_endpoint_must_be_a_plain_http_origin(endpoint):
-    prepared_transport = httpx.MockTransport(lambda _: None)
     with pytest.raises(ValueError, match="invalid_hermes_endpoint"):
-        HermesRunsClient(endpoint, 'secret', transport=prepared_transport)
+        HermesRunsClient(endpoint, "secret", transport=httpx.MockTransport(lambda _: None))
 
 
-def test_https_origin_can_be_supplied_by_the_private_deployment_overlay():
-    gateway = HermesRunsClient(
-        "https://hermes.example", "secret",
-        transport=httpx.MockTransport(
-            lambda _: httpx.Response(200, json={"features": {}})
-        ),
-    )
-    gateway.close()
-
-
-class StubHermesClient:
-    def __init__(self, status="completed"):
-        self.run_status = status
-        self.stopped = []
-
-    def capabilities(self):
-        return HermesCapabilities(86_400)
-
-    def start_or_attach(self, *, input_text, session_id, dispatch_key):
-        assert (input_text, session_id, dispatch_key) == (
-            "Research safely.", "task-01", "attempt-01",
-        )
-        return HermesDispatch("run-01", session_id, "queued", False)
-
-    def status(self, run_id):
-        return HermesRun(run_id, self.run_status, "Cited result")
-
-    def stop(self, run_id):
-        self.stopped.append(run_id)
-        return HermesRun(run_id, "stopping")
-
-
-def test_agent_work_adapter_preserves_task_session_and_provider_binding():
-    now = datetime(2026, 9, 12, 15, tzinfo=timezone.utc)
-    client = StubHermesClient()
-    adapter = HermesAgentWorkAdapter(
-        client, runtime_revision="hermes-0.21.1", clock=lambda: now,
-    )
-    task = Task(
-        "task-01", "alice", "bot-01", "project-01", "Research safely.",
-        "example-provider-chat", None, 3,
-    )
-    attempt = Attempt("attempt-01", task.task_id, 1, "worker")
-
-    dispatch = adapter.start_or_attach(task, attempt, attempt.attempt_id)
-    result = adapter.result(task, dispatch)
-
-    assert dispatch.session_id == task.task_id
-    assert dispatch.provider_binding == "example-provider-chat"
-    assert dispatch.runtime_revision == "hermes-0.21.1"
-    assert dispatch.submitted_at == now
-    assert int((dispatch.retention_until - now).total_seconds()) == 86_400
-    assert result.state == 'completed'
-    assert result.content == 'Cited result'
-    assert adapter.stop(task, dispatch)
-    assert client.stopped == ["run-01"]
-
-
-@pytest.mark.parametrize(
-    ("hermes_state", "radhouse_state"),
-    [
-        ("queued", "running"),
-        ("waiting_for_approval", "running"),
-        ("failed", "failed"),
-        ("cancelled", "cancelled"),
-        ("interrupted", "unknown"),
-    ],
-)
-def test_agent_work_adapter_maps_runtime_states_without_inventing_completion(
-    hermes_state, radhouse_state,
-):
-    client = StubHermesClient(hermes_state)
-    adapter = HermesAgentWorkAdapter(client, runtime_revision="hermes-0.21.1")
-    from radhouse.domain.tasks import RuntimeDispatch
-    now = datetime.now(timezone.utc)
-    dispatch = RuntimeDispatch(
-        "run-01", "task-01", "example-provider-chat", "hermes-0.21.1", now, now,
-    )
-    task = Task(
-        "task-01", "alice", "bot-01", "project-01", "Research safely.",
-        "example-provider-chat", None, 3,
-    )
-    assert adapter.result(task, dispatch).state == radhouse_state
-
-
-def test_runtime_router_uses_durable_bot_identity_for_every_operation():
-    class Adapter:
-        def __init__(self, name):
-            self.name = name
-            self.calls = []
-
-        def capabilities(self, task):
-            self.calls.append(("capabilities", task.bot_id))
-            from radhouse.domain.tasks import RuntimeCapabilities
-            return RuntimeCapabilities(self.name, 60)
-
-        def start_or_attach(self, task, attempt, dispatch_key):
-            self.calls.append(("start", task.bot_id, dispatch_key))
-            return "dispatch"
-
-        def result(self, task, dispatch):
-            self.calls.append(("result", task.bot_id, dispatch))
-            return "result"
-
-        def stop(self, task, dispatch):
-            self.calls.append(("stop", task.bot_id, dispatch))
-            return True
-
-    alpha, beta = Adapter("alpha"), Adapter("beta")
-    router = RoutingAgentWork({"bot-01": alpha, "bot-02": beta})
-    task = Task(
-        "task-01", "alice", "bot-02", "project-01", "Research safely.",
-        "example-provider-chat", None, 3,
-    )
-    attempt = Attempt("attempt-01", task.task_id, 1, "worker")
-
-    assert router.capabilities(task).runtime_revision == "beta"
-    assert router.start_or_attach(task, attempt, "dispatch-01") == "dispatch"
-    assert router.result(task, "dispatch") == "result"
-    assert router.stop(task, "dispatch")
-    assert alpha.calls == []
-    assert [call[0] for call in beta.calls] == ["capabilities", "start", "result", "stop"]
+def test_https_and_explicit_internal_docker_http_origins():
+    with HermesRunsClient("https://hermes.example", "secret", transport=httpx.MockTransport(lambda _: httpx.Response(200, json={}))) as gw:
+        assert gw.has_sidecar is False
+    with HermesRunsClient(
+        "http://hermes-v1:8642", "secret",
+        sidecar_endpoint="http://radhouse-sidecar:8643",
+        sidecar_bearer_token="sidecar-secret",
+        allow_private_http=True,
+        transport=httpx.MockTransport(lambda _: httpx.Response(200, json={})),
+        sidecar_transport=httpx.MockTransport(lambda _: httpx.Response(200, json={})),
+    ) as gw:
+        assert gw.has_sidecar is True

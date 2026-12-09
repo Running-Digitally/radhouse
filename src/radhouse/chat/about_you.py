@@ -58,7 +58,8 @@ class AboutYouService:
     def snapshot(self, session):
         self.authorize(session)
         try:
-            payload, _ = self.client._request("GET", "v1/radhouse/memory", expected_status=200)
+            requester = getattr(self.client, "sidecar_request", None) or self.client._request
+            payload, _ = requester("GET", "v1/radhouse/memory", expected_status=200)
             return _snapshot(payload)
         except (HermesGatewayError, ValueError, TypeError, KeyError):
             raise Rejected("memory_unavailable", 503) from None

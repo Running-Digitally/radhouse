@@ -26,7 +26,7 @@ def remember(bridge, owned, remote):
 
 def file_module(bridge):
     platform = bridge._streaming
-    if platform is None or platform.configuration["network"].get("kind") != "space-browser-v1":
+    if platform is None or platform.configuration["network"].get("kind") not in {"space-browser-v1", "container-browser-v1"}:
         raise ValueError("browser_files_unavailable")
     return platform.load("radhouse_browser_files", Path(platform.__file__).with_name("browser_files.py"))
 

@@ -82,19 +82,83 @@ def _context(body, scrub):
 
 
 def _scrub(text):
-    from agent.redact import REDACTION_UNAVAILABLE, redact_for_egress, redact_sensitive_text
-    value = redact_for_egress(redact_sensitive_text(text, force=True))
-    if value == REDACTION_UNAVAILABLE:
-        raise TerminalRejected("terminal_context_unavailable")
-    return value
+    try:
+        from agent.redact import REDACTION_UNAVAILABLE, redact_for_egress, redact_sensitive_text
+        value = redact_for_egress(redact_sensitive_text(text, force=True))
+        if value == REDACTION_UNAVAILABLE:
+            raise TerminalRejected("terminal_context_unavailable")
+        return value
+    except ImportError:
+        import importlib.util
+        bridge = sys.modules.get("radhouse_hermes_bridge")
+        if bridge is None:
+            spec = importlib.util.spec_from_file_location("radhouse_hermes_bridge", Path(__file__).with_name("bridge.py"))
+            bridge = importlib.util.module_from_spec(spec)
+            sys.modules[spec.name] = bridge
+            spec.loader.exec_module(bridge)
+        return bridge._redacted(text)
 
 
 def _maintenance_held():
     try:
         from radhouse_hermes_bridge import maintenance_held
         return maintenance_held()
+    except ImportError:
+        try:
+            import importlib.util
+            spec = importlib.util.spec_from_file_location("radhouse_hermes_bridge", Path(__file__).with_name("bridge.py"))
+            bridge = importlib.util.module_from_spec(spec)
+            sys.modules[spec.name] = bridge
+            spec.loader.exec_module(bridge)
+            return bridge.maintenance_held()
+        except Exception:
+            return True
     except Exception:
         return True
+
+
+class _StandalonePtyBridge:
+    """Self-contained PTY bridge using ptyprocess when running inside radhouse-sidecard."""
+
+    def __init__(self, proc):
+        self._proc = proc
+        self.pid = proc.pid
+
+    @classmethod
+    def is_available(cls):
+        try:
+            import ptyprocess  # noqa: F401
+            return True
+        except ImportError:
+            return False
+
+    @classmethod
+    def spawn(cls, argv, *, cwd, env, cols, rows):
+        import ptyprocess
+        proc = ptyprocess.PtyProcess.spawn(argv, cwd=cwd, env=env, dimensions=(rows, cols))
+        return cls(proc)
+
+    def read(self, timeout=0.2):
+        import select
+        fd = self._proc.fd
+        ready, _, _ = select.select([fd], [], [], timeout)
+        if not ready:
+            return b"" if self._proc.isalive() else None
+        try:
+            data = os.read(fd, CHUNK_BYTES)
+            return data if data else None
+        except OSError:
+            return None
+
+    async def write(self, data, *, timeout=10):
+        await asyncio.wait_for(asyncio.to_thread(self._proc.write, data), timeout=timeout)
+        return True
+
+    def resize(self, cols, rows):
+        self._proc.setwinsize(rows, cols)
+
+    def close(self):
+        self._proc.close(force=True)
 
 
 def _children(pid, birth):
@@ -274,7 +338,10 @@ class OwnerTerminals:
                         return item.status()
                 if self.active_count() >= 8:
                     raise TerminalRejected("terminal_capacity_reached")
-                from hermes_cli.pty_bridge import PtyBridge
+                try:
+                    from hermes_cli.pty_bridge import PtyBridge
+                except ImportError:
+                    PtyBridge = _StandalonePtyBridge
                 import psutil
                 factory = self.bridge_factory or PtyBridge.spawn
                 # Never inherit provider tokens, preload hooks, shell profiles,
@@ -418,7 +485,7 @@ def owner_terminal_features():
         from hermes_cli.pty_bridge import PtyBridge
         supported = PtyBridge.is_available() and os.path.isfile("/bin/bash")
     except ImportError:
-        supported = False
+        supported = _StandalonePtyBridge.is_available() and os.path.isfile("/bin/bash")
     return {"owner_terminal": {"supported": supported, "version": 1, "mode": "owner_vm_shell"}}
 
 

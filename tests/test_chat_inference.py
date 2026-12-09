@@ -126,3 +126,36 @@ def test_enrolled_catalog_sanitizes_all_providers():
     assert 'synthetic-secret' not in str(cleaned)
     assert validate_selection({'provider': 'secondary', 'model': 'alpha', 'thinking': 'default'}, cleaned) == {
         'provider': 'secondary', 'model': 'alpha'}
+
+
+def test_inference_service_falls_back_to_hermes_v1_model_options():
+    class HermesV1Only:
+        def _request(self, method, path, **kwargs):
+            raise RuntimeError("sidecar inference unavailable")
+
+        def model_options(self, *, refresh=False):
+            return {
+                "provider": "openai",
+                "model": "gpt-6.1-sol",
+                "providers": [
+                    {
+                        "slug": "openai",
+                        "label": "OpenAI",
+                        "configured": True,
+                        "models": ["gpt-6.1-sol"],
+                        "capabilities": {
+                            "gpt-6.1-sol": {"reasoning": {"supported": True, "efforts": ["low", "high"], "can_disable": False}}
+                        },
+                    }
+                ],
+            }
+
+    service = InferenceService(HermesV1Only())
+    opts = service.options()
+    assert opts["state"] == "available"
+    assert opts["engine"] == {"id": "openai", "label": "OpenAI"}
+    assert service.resolve({"model": "gpt-6.1-sol", "thinking": "high"}) == {
+        "provider": "openai",
+        "model": "gpt-6.1-sol",
+        "model_options": {"reasoning": {"enabled": True, "effort": "high"}},
+    }
