@@ -1,5 +1,6 @@
 """Managed sandboxed Chrome launch. No automatic sandbox-disabling fallback."""
 import asyncio
+import errno
 import json
 import os
 from pathlib import Path
@@ -20,20 +21,26 @@ DISPLAY_GEOMETRY = f'{DISPLAY_WIDTH}x{DISPLAY_HEIGHT}x24'
 FRAME_TREE = 'Page.getFrameTree'
 MANAGED_POLICY_PATHS = (
     Path('/etc/chromium/policies/managed/radhouse.json'),
-    Path('/etc/opt/chrome/policies/managed/radhouse.json'),
+    Path('/etc/opt/chrome_for_testing/policies/managed/radhouse.json'),
 )
 MANAGED_POLICY = {
     'PasswordManagerEnabled': False,
-    'CredentialsEnableService': False,
+    'PasswordManagerPasskeysEnabled': False,
+    'PasswordSharingEnabled': False,
     'PasswordLeakDetectionEnabled': False,
     'AutofillAddressEnabled': False,
     'AutofillCreditCardEnabled': False,
+    'BrowserSignin': 0,
     'SyncDisabled': True,
+    'URLBlocklist': [
+        'chrome://password-manager*',
+        'chrome://settings/passwords*',
+        'chrome://flags*',
+        'file://*',
+    ],
 }
-DISABLED_FEATURES = (
-    'PasswordManager,PasswordManagerOnboarding,PasswordImport,'
-    'AutofillServerCommunication'
-)
+DISABLED_FEATURES = 'AutofillServerCommunication'
+MAX_PREFERENCES_BYTES = 4 * 1024 * 1024
 ALLOWED_PAGE_SCHEMES = frozenset({'http', 'https'})
 
 
@@ -70,6 +77,36 @@ def _require_private_dir(path):
         raise RuntimeError('private_profile_required')
 
 
+def _fsync_dir(path):
+    descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def purge_login_data(profile):
+    """Remove any Chromium Login Data* SQLite artifacts so passwords never persist."""
+    profile = Path(profile)
+    _require_private_dir(profile)
+    default_dir = profile / 'Default'
+    if not (default_dir.exists() or default_dir.is_symlink()):
+        return []
+    _require_private_dir(default_dir)
+    removed = []
+    for entry in sorted(default_dir.iterdir()):
+        if not entry.name.startswith('Login Data'):
+            continue
+        info = entry.lstat()
+        if entry.is_symlink() or not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+            raise RuntimeError('private_profile_required')
+        entry.unlink(missing_ok=True)
+        removed.append(entry.name)
+    if removed:
+        _fsync_dir(default_dir)
+    return removed
+
+
 def seed_profile_preferences(profile):
     """Disable Chromium password saving and autofill in Default/Preferences."""
     profile = Path(profile)
@@ -79,15 +116,34 @@ def seed_profile_preferences(profile):
     _require_private_dir(default_dir)
     prefs_path = default_dir / 'Preferences'
     prefs = {}
-    if prefs_path.exists() or prefs_path.is_symlink():
-        info = prefs_path.lstat()
-        if prefs_path.is_symlink() or not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
-            raise RuntimeError('private_profile_required')
+    try:
+        read_fd = os.open(prefs_path, os.O_RDONLY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        read_fd = None
+    except OSError as error:
+        if error.errno in {errno.ELOOP, errno.EISDIR}:
+            raise RuntimeError('private_profile_required') from None
+        raise
+    if read_fd is not None:
         try:
-            loaded = json.loads(prefs_path.read_text(encoding='utf-8'))
+            with os.fdopen(read_fd, 'rb') as stream:
+                info = os.fstat(stream.fileno())
+                if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+                    raise RuntimeError('private_profile_required')
+                if info.st_size > MAX_PREFERENCES_BYTES:
+                    raise RuntimeError('profile_preferences_too_large')
+                raw = stream.read(MAX_PREFERENCES_BYTES + 1)
+                if len(raw) > MAX_PREFERENCES_BYTES:
+                    raise RuntimeError('profile_preferences_too_large')
+        except RuntimeError:
+            raise
+        except OSError:
+            raw = b''
+        try:
+            loaded = json.loads(raw.decode('utf-8'))
             if isinstance(loaded, dict):
                 prefs = loaded
-        except (OSError, ValueError, UnicodeError):
+        except (ValueError, UnicodeError):
             prefs = {}
     prefs['credentials_enable_service'] = False
     prefs['credentials_enable_autosignin'] = False
@@ -107,10 +163,12 @@ def seed_profile_preferences(profile):
     descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     try:
         with os.fdopen(descriptor, 'w', encoding='utf-8') as stream:
+            os.fchmod(stream.fileno(), 0o600)
             json.dump(prefs, stream, separators=(',', ':'), sort_keys=True)
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(temporary, prefs_path)
+        _fsync_dir(default_dir)
     except BaseException:
         temporary.unlink(missing_ok=True)
         raise
@@ -121,7 +179,7 @@ def chrome_arguments(profile, proxy=None, *, start_url=None, public_only=False):
     args = [chromium_binary(), '--disable-extensions', '--no-first-run', '--no-default-browser-check',
         '--disable-background-networking', '--disable-component-update', '--disable-sync',
         '--disable-breakpad', '--disable-infobars', '--password-store=basic', '--use-mock-keychain',
-        '--disable-save-password-bubble', f'--disable-features={DISABLED_FEATURES}',
+        f'--disable-features={DISABLED_FEATURES}',
         '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0',
         '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
         f'--window-size={DISPLAY_WIDTH//DEVICE_SCALE},{DISPLAY_HEIGHT//DEVICE_SCALE}',
@@ -147,6 +205,8 @@ def launch(profile, env, proxy=None, *, start_url="http://127.0.0.1:18081/"):
     profile = Path(profile)
     profile.mkdir(mode=0o700, exist_ok=True)
     seed_profile_preferences(profile)
+    purge_login_data(profile)
+    (profile / 'DevToolsActivePort').unlink(missing_ok=True)
     child = subprocess.Popen(chrome_arguments(profile, proxy, start_url=start_url), env=env,
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
@@ -315,12 +375,12 @@ async def visible_target(endpoint):
         if len(visible) != 1:
             raise RuntimeError('visible_page_unconfirmed')
         page = visible[0]
-        if (url := page.get('url')) is not None and not is_allowed_page_url(url):
+        if not is_allowed_page_url(page.get('url')):
             raise RuntimeError('forbidden_page_scheme')
         return page.get('id')
 
 
-async def enforce_single_visible_tab(endpoint, *, close_unshared=True):
+async def enforce_single_visible_tab(endpoint, *, close_unshared=True, close_attempts=20, close_interval=0.05):
     """Verify the visible tab uses an allowed scheme and close unshared tabs."""
     from aiohttp import ClientSession, ClientTimeout
     async with asyncio.timeout(8), ClientSession(timeout=ClientTimeout(total=8)) as client:
@@ -336,7 +396,7 @@ async def enforce_single_visible_tab(endpoint, *, close_unshared=True):
         if len(visible) != 1:
             raise RuntimeError('visible_page_unconfirmed')
         chosen = visible[0]
-        if (url := chosen.get('url')) is not None and not is_allowed_page_url(url):
+        if not is_allowed_page_url(chosen.get('url')):
             raise RuntimeError('forbidden_page_scheme')
         chosen_id = chosen.get('id')
         others = [p.get('id') for p in pages if p.get('id') != chosen_id]
@@ -349,6 +409,15 @@ async def enforce_single_visible_tab(endpoint, *, close_unshared=True):
                     result = await _rpc(ws, 'Target.closeTarget', {'targetId': target_id})
                     if result.get('success') is not True:
                         raise RuntimeError('tab_close_unconfirmed')
+            for attempt in range(max(1, close_attempts)):
+                remaining, _ = await _targets(client, endpoint)
+                if [p.get('id') for p in remaining] == [chosen_id]:
+                    if not is_allowed_page_url(remaining[0].get('url')):
+                        raise RuntimeError('forbidden_page_scheme')
+                    return chosen_id
+                if attempt + 1 < max(1, close_attempts):
+                    await asyncio.sleep(close_interval)
+            raise RuntimeError('tab_close_unconfirmed')
         return chosen_id
 
 

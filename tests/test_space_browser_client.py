@@ -229,3 +229,74 @@ def test_container_browser_v1_rejects_public_http_and_supports_private_docker_ne
             await server.close()
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("host,allowed", [
+    ("127.0.0.1", True),
+    ("::1", True),
+    ("10.0.0.5", True),
+    ("172.18.0.3", True),
+    ("192.168.1.10", True),
+    ("fd00::1", True),
+    ("localhost", True),
+    ("radhouse-browser", True),
+    ("browser.internal", True),
+    ("169.254.169.254", False),
+    ("169.254.1.1", False),
+    ("fe80::1", False),
+    ("0.0.0.0", False),
+    ("::", False),
+    ("224.0.0.1", False),
+    ("ff02::1", False),
+    ("240.0.0.1", False),
+    ("255.255.255.255", False),
+    ("::ffff:169.254.169.254", False),
+    ("::ffff:0.0.0.0", False),
+    ("93.184.216.34", False),
+])
+def test_is_private_container_host_rejects_link_local_unspecified_multicast_and_reserved(host, allowed):
+    assert client_module._is_private_container_host(host) is allowed
+
+
+def test_client_classifies_http_409_as_rejected_and_supports_non_mutating_launch_id(tmp_path):
+    from aiohttp import web
+    from aiohttp.test_utils import TestServer
+
+    credential = tmp_path / "cred"
+    credential.write_text("s" * 43)
+    credential.chmod(0o600)
+
+    async def scenario():
+        seen = []
+        async def handle(request):
+            body = await request.json()
+            seen.append((body["op"], body["launch_id"]))
+            if body["op"] == "checkpoint":
+                return web.json_response({"error": "browser_request_rejected"}, status=409)
+            return web.json_response({
+                **{k: body[k] for k in ("schema", "launch_id", "request_id", "sequence")},
+                "data": {"ok": True},
+            })
+
+        app = web.Application()
+        app.router.add_post("/v1/request", handle)
+        server = TestServer(app, scheme="http")
+        await server.start_server()
+        try:
+            client = client_module.Client(
+                {"kind": "container-browser-v1", "origin": str(server.make_url("/")), "credential_path": str(credential)},
+                lambda path, size: path.read_bytes(),
+            )
+            original_launch = client.launch_id
+            other_launch = "b" * 32
+            assert other_launch != original_launch
+            res = await client.call("status", launch_id=other_launch)
+            assert res == {"ok": True}
+            assert client.launch_id == original_launch
+            assert seen[-1] == ("status", other_launch)
+            with pytest.raises(p.Rejected, match="browser_request_rejected"):
+                await client.call("checkpoint")
+        finally:
+            await server.close()
+
+    asyncio.run(scenario())

@@ -1,6 +1,7 @@
 """Library authority and bounded browser transfers; no raw host paths in APIs."""
 import base64
 import hashlib
+import inspect
 import os
 import re
 import time
@@ -33,6 +34,7 @@ class BrowserFiles:
         self.store = browser.store
         self.owner = browser.owner_id
         self.guest_client = guest_client if guest_client is not None else getattr(browser, "guest_client", None)
+        self._guest_lock = Lock()
         self.collect_lock = Lock()
         self.pending_count = 0
         self.unavailable = False
@@ -42,10 +44,82 @@ class BrowserFiles:
             raise ValueError("invalid_browser_download_limits")
         self.download_idle = download_idle_seconds()
 
+    def _use_direct_guest(self):
+        return self.guest_client is not None and getattr(self.browser, "hermes", None) is None
+
+    def _guest_request(self, operation, *, timeout, launch_id=None, conflict_code="browser_control_changed", **body):
+        if launch_id is not None and (type(launch_id) is not str or not re.fullmatch(r"[a-f0-9]{32}", launch_id)):
+            raise Rejected(conflict_code, 409)
+        with self._guest_lock:
+            request_fn = self.guest_client.request
+            try:
+                params = inspect.signature(request_fn).parameters
+                supports_launch_id = "launch_id" in params or any(
+                    param.kind == inspect.Parameter.VAR_KEYWORD for param in params.values()
+                )
+            except (TypeError, ValueError):
+                supports_launch_id = False
+            kwargs = {"timeout": timeout, **body}
+            if launch_id is not None:
+                if supports_launch_id:
+                    kwargs["launch_id"] = launch_id
+                elif launch_id != getattr(self.guest_client, "launch_id", None):
+                    raise Rejected(conflict_code, 409)
+            try:
+                result = request_fn(operation, **kwargs)
+            except Rejected:
+                raise
+            except Exception as exc:
+                if type(exc).__name__ == "Rejected":
+                    raise Rejected(conflict_code, 409) from None
+                raise Rejected("browser_unavailable", 503) from None
+        if type(result) is not dict:
+            raise Rejected("browser_unavailable", 503)
+        return dict(result)
+
+    def _authorize_direct_human(self, session, tab, binding):
+        if hasattr(self.browser, "binding"):
+            self.browser.binding(session, tab)
+        elif getattr(session, "principal_id", None) != self.owner:
+            raise Rejected("owner_access_required", 403)
+        if (type(binding) is not dict
+                or type(binding.get("generation")) is not str or not 1 <= len(binding["generation"]) <= 200
+                or type(binding.get("revision")) is not int or binding["revision"] < 1
+                or type(binding.get("lease_id")) is not str or not 1 <= len(binding["lease_id"]) <= 200):
+            raise Rejected("browser_control_changed", 409)
+        authorize_lease = getattr(self.browser, "authorize_lease", None)
+        if callable(authorize_lease):
+            authorize_lease(session, tab, binding)
+        status = self._guest_request("status", timeout=15)
+        if status.get("state") != "running" or status.get("faulted") is not False:
+            raise Rejected("browser_control_changed", 409)
+
     def human(self, session, tab, binding, value):
-        if self.guest_client is not None:
-            result = self.guest_client.request("files", timeout=120 if value.get("action") == "commit" else 15, **value)
-            if value.get("action") == "list":
+        if self._use_direct_guest():
+            if type(value) is not dict or value.get("action") not in {"list", "begin", "write", "commit", "cancel"}:
+                raise Rejected("invalid_request", 422)
+            self._authorize_direct_human(session, tab, binding)
+            if value["action"] == "commit":
+                frozen = self._guest_request("freeze", timeout=15)
+                freeze_id = frozen.get("freeze_id")
+                if (type(freeze_id) is not str or not re.fullmatch(r"[a-f0-9]{32}", freeze_id)
+                        or frozen.get("drained") is not True):
+                    raise Rejected("browser_control_changed", 409)
+                thaw_failed = False
+                try:
+                    result = self._guest_request("files", timeout=120, **value)
+                finally:
+                    try:
+                        thawed = self._guest_request("thaw", timeout=15, freeze_id=freeze_id)
+                        if thawed.get("released") is not True:
+                            thaw_failed = True
+                    except Rejected:
+                        thaw_failed = True
+                if thaw_failed:
+                    raise Rejected("browser_unavailable", 503)
+                return result
+            result = self._guest_request("files", timeout=15, **value)
+            if value["action"] == "list":
                 result = {k: v for k, v in result.items() if k != "downloads"}
             return result
         return self.browser._call(session, tab, "files", {**binding, "file": value})
@@ -76,18 +150,31 @@ class BrowserFiles:
         return {"applied": True, "file_id": file_id}
 
     def remote(self, session_id, launch_id, value):
-        if self.guest_client is not None:
+        if self._use_direct_guest():
             if launch_id is None:
                 if value != {"action": "list"}:
                     raise Rejected("browser_download_unconfirmed", 503)
-                return {"launches": [{"launch_id": self.guest_client.launch_id, "generation": self.guest_client.launch_id}]}
-            previous = self.guest_client.launch_id
-            self.guest_client.launch_id = launch_id
-            try:
-                result = self.guest_client.request("files", timeout=self.download_idle, **value)
-            finally:
-                self.guest_client.launch_id = previous
+                with self._guest_lock:
+                    current_launch = getattr(self.guest_client, "launch_id", None)
+                if type(current_launch) is not str or not re.fullmatch(r"[a-f0-9]{32}", current_launch):
+                    raise Rejected("browser_download_unconfirmed", 503)
+                return {"launches": [{"launch_id": current_launch, "generation": current_launch}]}
+            result = self._guest_request(
+                "files",
+                timeout=self.download_idle,
+                launch_id=launch_id,
+                conflict_code="browser_download_unconfirmed",
+                **value,
+            )
             result.pop("chooser", None)
+            if value.get("action") == "list" and isinstance(result.get("downloads"), list):
+                # Direct guest records have no sidecar provenance DB; fail closed so the
+                # guest can never downgrade private or forge producer="assistant".
+                result["downloads"] = [
+                    {**item, "private": 1, "producer": "user", "run_id": None}
+                    if isinstance(item, dict) else item
+                    for item in result["downloads"]
+                ]
             return result
         return self.browser.hermes.browser_session(session_id, "files",
             {"collector": self.owner, "launch_id": launch_id, "file": value})
@@ -159,11 +246,17 @@ class BrowserFiles:
             confirmed = next((item for item in latest["downloads"] if item["id"] == identity), None)
             if confirmed is None or any(confirmed.get(key) != download[key] for key in ("sha256", "size", "name")):
                 raise Rejected("browser_download_unconfirmed", 503)
-            private = bool(download["private"]) or bool(confirmed.get("private", True))
-            run_id = download.get("run_id") if download.get("run_id") == confirmed.get("run_id") else None
+            if self._use_direct_guest():
+                private = True
+                producer = "user"
+                run_id = None
+            else:
+                private = bool(download["private"]) or bool(confirmed.get("private", True))
+                producer = download["producer"]
+                run_id = download.get("run_id") if download.get("run_id") == confirmed.get("run_id") else None
             media, kind = classify(name, bytes(prefix))
             self.store.commit_upload(self.owner, file_id, name, path, media, kind, sha, size,
-                browser={"private": private, "producer": download["producer"], "run_id": run_id,
+                browser={"private": private, "producer": producer, "run_id": run_id,
                     "origin": "browser", "created_at": self.browser.clock()})
             committed = True
             if self.remote(session, launch, {"action": "ack", "id": identity, "sha256": sha}).get("saved") is not True:

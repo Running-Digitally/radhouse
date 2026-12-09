@@ -91,13 +91,13 @@ def reconcile(state):
                     if not stat.S_ISDIR(info.st_mode) or info.st_uid != UID:
                         raise RuntimeError('private_browser_generation_required')
                     shutil.rmtree(directory)
-            connection.execute("UPDATE launches SET state='retired' WHERE state!='retired'")
+            connection.execute("UPDATE launches SET state='retired' WHERE state NOT IN ('retired', 'failed')")
             has_leases = connection.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='profile_leases'"
             ).fetchone()
             if has_leases is not None:
                 connection.execute("UPDATE profile_leases SET state='idle', launch_id=NULL WHERE state!='idle'")
-            retired_launches = sum(value != 'retired' for _, value in rows)
+            retired_launches = sum(value not in {'retired', 'failed'} for _, value in rows)
     cleaned_locks = clean_retained_profiles(state)
     # Counts only: no URLs, credentials, input or profile content in the journal.
     if database.exists() or cleaned_locks:

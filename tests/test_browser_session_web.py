@@ -103,7 +103,20 @@ def test_explicit_open_before_chat_uses_durable_same_session_and_hashed_auth(app
     assert native_session==store.browser_session("alice")
     assert body["owner"]["auth_session_digest"]==hashlib.sha256(b"synthetic-cookie").hexdigest()
     assert body["auth_expires_at"]==2000
-    assert payload["url"]=="https://example.org/login"
+    # Human mode without explicit observation_mode="observe" fails closed (suppresses URL/title).
+    assert payload["url"] is None
+    assert payload["title"] is None
+    assert payload["page_context"] == {"current": None, "previous": None}
+    # Explicit Observe mode exposes sanitized URL without query tokens or fragments.
+    original = native.browser_session
+    def observe_status(*args):
+        res = original(*args)
+        if res.get("control"):
+            res["control"].update(observation_mode="observe", observation_epoch=1)
+        return res
+    native.browser_session = observe_status
+    observed = client.get("/chat/browser", headers=HEADERS).json()
+    assert observed["url"] == "https://example.org/login"
     assert store.history("alice")["turns"]==[]
 
 
@@ -278,6 +291,13 @@ def test_new_owned_browser_task_can_reuse_saved_logins_without_live_handoff(tmp_
 
 def test_real_run_handoff_freezes_current_page_not_secrets_and_retries_exact_payload(app):
     client,auth,native,store,browser=app
+    original = native.browser_session
+    def observe_session(*args):
+        res = original(*args)
+        if res.get("control") and res["control"].get("lease_id"):
+            res["control"].update(observation_mode="observe", observation_epoch=1)
+        return res
+    native.browser_session = observe_session
     client.post("/chat/browser/open",headers=HEADERS,json={})
     runtime,calls,_=dispatch_client(lose_ack=True)
     service=ChatService(store,runtime,owner_id="alice",clock=lambda:1000,browser_enabled=True,browser_control=True)
@@ -632,3 +652,97 @@ def test_browser_reset_clears_history_and_relays_explicit_reset(app):
     assert store.browser_preferences("alice")["history"] == []
     with pytest.raises(Rejected, match="invalid_request"):
         browser.reset(session, TAB, {"unexpected": True})
+
+
+@pytest.mark.parametrize("control,suppressed", [
+    ({"mode": "paused", "revision": 3, "can_take": True}, True),
+    ({"mode": "recovering", "revision": 3, "can_take": False}, True),
+    ({"mode": "takeover_pending", "revision": 3, "can_take": False}, True),
+    ({"mode": "human", "revision": 3, "can_take": False}, True),
+    ({"mode": "human", "revision": 3, "can_take": False, "lease_id": "lease-1", "lease_expires_at": 1800, "next_sequence": 1}, True),
+    ({"mode": "human", "revision": 3, "can_take": False, "lease_id": "lease-1", "lease_expires_at": 1800, "next_sequence": 1, "observation_mode": "private", "observation_epoch": 0}, True),
+    ({"mode": "human", "revision": 3, "can_take": False, "lease_id": "lease-1", "lease_expires_at": 1800, "next_sequence": 1, "observation_mode": "observe", "observation_epoch": 1}, False),
+    ({"mode": "agent", "revision": 3, "can_take": True}, False),
+])
+def test_is_private_control_fails_closed_for_unsettled_and_non_observe_human_states(app, control, suppressed):
+    _, _, _, _, browser = app
+    assert browser._is_private_control(control) is suppressed
+    public = browser._public({
+        "state": "live",
+        "generation": "generation-1",
+        "url": "https://private.example.org/secret?tok=1",
+        "title": "Secret Page",
+        "viewport": {"width": 960, "height": 540},
+        "control": control,
+        "page_context": {
+            "current": {"url": "https://private.example.org/secret", "title": "Secret Page"},
+            "previous": {"url": "https://private.example.org/prev", "title": "Prev Page"},
+        },
+    })
+    if suppressed:
+        assert public["url"] is None and public["title"] is None
+        assert public["page_context"] == {"current": None, "previous": None}
+    else:
+        assert public["url"] == "https://private.example.org/secret"
+        assert public["title"] == "Secret Page"
+        assert public["page_context"]["current"]["title"] == "Secret Page"
+
+
+def test_streaming_reset_without_native_session_fails_closed_instead_of_fabricating_success(tmp_path):
+    auth = Auth()
+    store = ChatStore(tmp_path / "chat.sqlite3")
+    store.record_browser_visit("alice", "https://example.org/private", 1000)
+    session = replace(auth.login("alice", "synthetic-password", "123456", "local", remember_browser=False),
+        expires_at=datetime.fromtimestamp(2000, timezone.utc))
+
+    class FailingHermes:
+        def __init__(self, mode):
+            self.mode = mode
+            self.calls = []
+        def browser_session(self, session_id, operation, body):
+            self.calls.append((session_id, operation, body))
+            if self.mode == "error":
+                raise HermesGatewayError("gateway_unavailable")
+            if self.mode == "conflict":
+                raise HermesGatewayError("runtime_conflict")
+            if self.mode == "unconfirmed":
+                return {"session_id": session_id, "state": "idle", "profile_reset": False}
+            return {"session_id": session_id, "state": "idle", "generation": None, "url": None,
+                    "title": None, "control": None, "viewport": None,
+                    "page_context": {"current": None, "previous": None}, "profile_reset": True}
+
+    # Failing streaming backend must raise 503 and NOT claim profile_reset or clear history.
+    failing = FailingHermes("error")
+    browser = BrowserSessionService(store, failing, owner_id="alice", chat_service=None, streaming=True, clock=lambda: 1000)
+    with pytest.raises(Rejected) as err:
+        browser.reset(session, TAB)
+    assert err.value.status == 503
+    assert len(failing.calls) == 1 and failing.calls[0][1] == "reset"
+    assert len(store.browser_preferences("alice")["history"]) == 1
+    assert store.browser_session("alice") is None
+
+    # Conflict raises 409; unconfirmed profile_reset raises 503.
+    browser_conflict = BrowserSessionService(store, FailingHermes("conflict"), owner_id="alice", chat_service=None, streaming=True, clock=lambda: 1000)
+    with pytest.raises(Rejected) as conflict_err:
+        browser_conflict.reset(session, TAB)
+    assert conflict_err.value.status == 409
+
+    browser_unconfirmed = BrowserSessionService(store, FailingHermes("unconfirmed"), owner_id="alice", chat_service=None, streaming=True, clock=lambda: 1000)
+    with pytest.raises(Rejected) as unconfirmed_err:
+        browser_unconfirmed.reset(session, TAB)
+    assert unconfirmed_err.value.status == 503
+
+    # Streaming capability probe raising HermesGatewayError must also fail closed.
+    browser_probe_fail = BrowserSessionService(store, FailingHermes("ok"), owner_id="alice", chat_service=None,
+        streaming=lambda: (_ for _ in ()).throw(HermesGatewayError("probe_down")), clock=lambda: 1000)
+    with pytest.raises(Rejected) as probe_err:
+        browser_probe_fail.reset(session, TAB)
+    assert probe_err.value.status == 503
+
+    # Confirmed remote reset succeeds and clears local history without fabricating when offline.
+    ok_hermes = FailingHermes("ok")
+    browser_ok = BrowserSessionService(store, ok_hermes, owner_id="alice", chat_service=None, streaming=True, clock=lambda: 1000)
+    result = browser_ok.reset(session, TAB)
+    assert result["state"] == "idle" and result["profile_reset"] is True
+    assert len(ok_hermes.calls) == 1 and ok_hermes.calls[0][1] == "reset"
+    assert store.browser_preferences("alice")["history"] == []

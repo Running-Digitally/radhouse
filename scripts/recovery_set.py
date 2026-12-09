@@ -15,8 +15,16 @@ import shutil
 import stat
 import tarfile
 
-ROLES = {"hermes", "chat", "originals", "authentication", "configuration", "workspace", "runtime", "browser_profile"}
-SCHEMA = "radhouse.recovery-set.v1"
+ROLES_V1 = frozenset({"hermes", "chat", "originals", "authentication", "configuration", "workspace", "runtime"})
+ROLES_V2 = ROLES_V1 | frozenset({"browser_profile"})
+SCHEMA_V1 = "radhouse.recovery-set.v1"
+SCHEMA_V2 = "radhouse.recovery-set.v2"
+SCHEMA_ROLES = {
+    SCHEMA_V1: ROLES_V1,
+    SCHEMA_V2: ROLES_V2,
+}
+ROLES = ROLES_V2
+SCHEMA = SCHEMA_V2
 
 
 def digest(path):
@@ -50,8 +58,9 @@ def write_json(path, value):
 
 
 def seal(plan, output):
-    if (plan.get("schema") != SCHEMA or plan.get("writers_stopped") is not True
-            or set(plan.get("sources", {})) != ROLES
+    expected_roles = SCHEMA_ROLES.get(plan.get("schema"))
+    if (expected_roles is None or plan.get("writers_stopped") is not True
+            or set(plan.get("sources", {})) != expected_roles
             or not plan.get("exclusions") or not plan.get("native_export_complete") is True
             or any(not re.fullmatch(r"[a-f0-9]{40}", plan.get(k, "")) for k in ("hermes_commit", "web_commit"))):
         raise ValueError("incomplete_recovery_plan")
@@ -104,7 +113,8 @@ def verify(directory, *, expected_manifest=None, expected_hermes=None, expected_
     if expected_manifest is not None and digest(directory / "manifest.json") != expected_manifest:
         raise ValueError("recovery_manifest_identity_mismatch")
     manifest = json.loads((directory / "manifest.json").read_text())
-    if (manifest.get("schema") != SCHEMA or set(manifest.get("components", {})) != ROLES
+    expected_roles = SCHEMA_ROLES.get(manifest.get("schema"))
+    if (expected_roles is None or set(manifest.get("components", {})) != expected_roles
             or manifest.get("writers_stopped") is not True or manifest.get("native_export_complete") is not True
             or not manifest.get("exclusions")
             or any(not re.fullmatch(r"[a-f0-9]{40}", manifest.get(k, "")) for k in ("hermes_commit", "web_commit"))):

@@ -235,3 +235,47 @@ def test_known_child_exit_requires_cleanup_before_retirement(monkeypatch):
         assert (await worker.dispatch({'op':'status','launch_id':'b'*32}))['state']=='unknown'
         assert calls==[]
     asyncio.run(scenario())
+
+
+def test_worker_private_dir_and_fstat_checks_reject_symlinks_and_loose_modes(tmp_path, monkeypatch):
+    import os
+    private = tmp_path / 'private'
+    private.mkdir(mode=0o700)
+    w._require_private_dir(private)
+    loose = tmp_path / 'loose'
+    loose.mkdir(mode=0o755)
+    with pytest.raises(ValueError, match='private_state_required'):
+        w._require_private_dir(loose)
+    link = tmp_path / 'link'
+    link.symlink_to(private)
+    with pytest.raises(ValueError, match='private_state_required'):
+        w._require_private_dir(link)
+    # File fstat check refuses world/group readable files.
+    f = tmp_path / 'secret.lock'
+    f.write_text('lock')
+    f.chmod(0o644)
+    fd = os.open(f, os.O_RDONLY)
+    try:
+        with pytest.raises(ValueError, match='private_state_required'):
+            w._require_private_file_fd(fd)
+    finally:
+        os.close(fd)
+    f.chmod(0o600)
+    fd = os.open(f, os.O_RDONLY)
+    try:
+        w._require_private_file_fd(fd)
+    finally:
+        os.close(fd)
+
+    # Worker start refuses loose RADHOUSE_BROWSER_STATE directory cleanly.
+    async def scenario():
+        worker = w.Worker('/native', 1002)
+        run_dir = tmp_path / 'run'
+        run_dir.mkdir(mode=0o700)
+        monkeypatch.setattr(w, 'RUN', run_dir)
+        monkeypatch.setattr(w, 'selected_chrome', lambda: 'synthetic-chrome')
+        monkeypatch.setenv('RADHOUSE_BROWSER_STATE', str(loose))
+        monkeypatch.setattr(worker, 'stop', lambda identity: asyncio.sleep(0))
+        body = {'op': 'start', 'launch_id': IDENTITY, 'display': ':123', 'xauthority': base64.b64encode(b'fixture').decode()}
+        assert await worker.dispatch(body) == {'state': 'rejected'}
+    asyncio.run(scenario())

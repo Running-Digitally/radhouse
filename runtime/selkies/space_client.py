@@ -25,7 +25,13 @@ def _is_private_container_host(host):
     lowered = host.lower().rstrip(".")
     try:
         addr = ipaddress.ip_address(lowered)
-        return addr.is_loopback or addr.is_private
+        if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+            addr = addr.ipv4_mapped
+        if addr.is_loopback:
+            return True
+        if addr.is_link_local or addr.is_unspecified or addr.is_multicast or addr.is_reserved:
+            return False
+        return addr.is_private
     except ValueError:
         pass
     if lowered == "localhost":
@@ -96,16 +102,17 @@ class Client:
         self.sequence = 0
         self.launch_id = uuid4().hex
 
-    def request(self, operation, *, timeout=15, **body):
+    def request(self, operation, *, timeout=15, launch_id=None, **body):
         # One ordered controller connection, including renewals. No implicit replay.
         with self.file_lock if operation == "files" else self.lock:
+            target_launch = self.launch_id if launch_id is None else protocol.identifier(launch_id)
             if operation == "files":
                 self.file_sequence += 1
                 sequence = self.file_sequence
             else:
                 self.sequence += 1
                 sequence = self.sequence
-            envelope = protocol.request({"schema": protocol.SCHEMA, "launch_id": self.launch_id,
+            envelope = protocol.request({"schema": protocol.SCHEMA, "launch_id": target_launch,
                 "request_id": uuid4().hex, "sequence": sequence, "op": operation, "body": body})
             raw = json.dumps(envelope, separators=(",", ":")).encode()
             if len(raw) > protocol.MAX_BODY:
@@ -126,16 +133,16 @@ class Client:
                     raise protocol.Uncertain("browser_response_unconfirmed")
                 return value["data"]
             except HTTPError as error:
-                if error.code in {400, 401, 403}:
+                if error.code in {400, 401, 403, 409}:
                     raise protocol.Rejected("browser_request_rejected") from None
                 raise protocol.Uncertain("browser_response_unconfirmed") from None
             except (OSError, URLError, ValueError, TimeoutError):
                 raise protocol.Uncertain("browser_response_unconfirmed") from None
 
-    async def call(self, operation, *, timeout=15, **body):
+    async def call(self, operation, *, timeout=15, launch_id=None, **body):
         # File verification cannot delay the independently expiring input lease.
         async with self.file_async_lock if operation == "files" else self.async_lock:
-            return await asyncio.to_thread(self.request, operation, timeout=timeout, **body)
+            return await asyncio.to_thread(self.request, operation, timeout=timeout, launch_id=launch_id, **body)
 
     def checkpoint(self, *, profile_id=None, timeout=60):
         body = {"profile_id": profile_id} if profile_id is not None else {}

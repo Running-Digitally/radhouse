@@ -13,6 +13,22 @@
     "linux/amd64",
     "linux/arm64"
   ],
+  "browser_runtimes": {
+    "linux/amd64": {
+      "distribution": "chrome_for_testing",
+      "binary_path": "/opt/browser/chrome-linux64/chrome",
+      "managed_policy_path": "/etc/opt/chrome_for_testing/policies/managed/radhouse.json",
+      "chromium_version": "155.0.8059.79",
+      "chromium_binary_sha256": "58957d0e74a9073626131018aabf17d97318227cca9b5dbdf5dee16345f2d211"
+    },
+    "linux/arm64": {
+      "distribution": "debian_chromium",
+      "binary_path": "/usr/bin/chromium",
+      "managed_policy_path": "/etc/chromium/policies/managed/radhouse.json",
+      "chromium_binary_sha256": null,
+      "note": "Chrome for Testing is published for linux/amd64 only; linux/arm64 uses Debian chromium via RADHOUSE_CHROMIUM_BIN=/usr/bin/chromium."
+    }
+  },
   "capture_backend": "X11",
   "transport": "WebSockets",
   "deployed_qualification": false,

@@ -1,5 +1,5 @@
 FROM python@sha256:9bed8554e926c07c6f908841d5ee88c33e8df9236b191526bbce81a9062ab43a
-ARG TARGETARCH=amd64
+ARG TARGETARCH
 ARG RADHOUSE_INSTALL_NVIDIA=false
 RUN apt-get update && apt-get install --no-install-recommends -y \
     xvfb xauth xclip xdotool libgbm1 libegl1 libxkbcommon0 libxkbcommon-x11-0 \
@@ -11,24 +11,26 @@ RUN apt-get update && apt-get install --no-install-recommends -y \
 COPY selkies-src /build/src
 COPY pyproject.toml README.md LICENSE /build/
 COPY requirements.txt /build/requirements.txt
-RUN if [ "${TARGETARCH}" = "arm64" ] || [ "${RADHOUSE_INSTALL_NVIDIA}" != "true" ]; then \
+RUN ARCH="${TARGETARCH:-$(dpkg --print-architecture)}" && \
+    if [ "${ARCH}" = "arm64" ] || [ "${RADHOUSE_INSTALL_NVIDIA}" != "true" ]; then \
         grep -v -E '^nvidia-ml-py([=<>!~; ]|$)' /build/requirements.txt > /build/requirements-resolved.txt; \
     else \
         cp /build/requirements.txt /build/requirements-resolved.txt; \
     fi && \
     python -m pip install --no-cache-dir -r /build/requirements-resolved.txt && \
     python -m pip install --no-cache-dir --no-deps /build && \
-    python -c "import subprocess, sys; r = subprocess.run([sys.executable, '-m', 'pip', 'check'], capture_output=True, text=True); bad = [l for l in r.stdout.splitlines() if l.strip() and 'nvidia-ml-py' not in l]; assert not bad, r.stdout" && \
+    python -c "import subprocess, sys; r = subprocess.run([sys.executable, '-m', 'pip', 'check'], capture_output=True, text=True); bad = [] if r.returncode == 0 else [l for l in (r.stdout + '\n' + r.stderr).splitlines() if l.strip() and 'nvidia-ml-py' not in l]; assert not bad, r.stdout + r.stderr" && \
     python -m pip freeze > /opt/python-dependencies.txt
 COPY selkies-web /opt/selkies-web
+COPY candidate/runtime/selkies/SELKIES-LICENSE.txt /opt/selkies-web/SELKIES-LICENSE.txt
 COPY browser /opt/browser
 COPY candidate /opt/candidate
 COPY build-inputs.json /opt/build-inputs.json
 COPY client-source /opt/selkies-client-source
-RUN mkdir -p /etc/chromium/policies/managed /etc/opt/chrome/policies/managed
+RUN mkdir -p /etc/chromium/policies/managed /etc/opt/chrome_for_testing/policies/managed
 COPY candidate/runtime/selkies/radhouse-chromium-policy.json /etc/chromium/policies/managed/radhouse.json
-COPY candidate/runtime/selkies/radhouse-chromium-policy.json /etc/opt/chrome/policies/managed/radhouse.json
-RUN chmod 0444 /etc/chromium/policies/managed/radhouse.json /etc/opt/chrome/policies/managed/radhouse.json
+COPY candidate/runtime/selkies/radhouse-chromium-policy.json /etc/opt/chrome_for_testing/policies/managed/radhouse.json
+RUN chmod 0444 /etc/chromium/policies/managed/radhouse.json /etc/opt/chrome_for_testing/policies/managed/radhouse.json
 RUN useradd --uid 1000 --create-home radhouse && mkdir -p /state && chown radhouse:radhouse /state && chmod 0700 /state
 USER radhouse
 ENV RADHOUSE_BROWSER_MODE=fixture \

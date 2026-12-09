@@ -113,11 +113,16 @@ try {
   await resetTrigger.click();
   const dialog = page.getByRole("dialog", {name: "Reset browser data?"});
   await expect(dialog).toBeVisible();
+  // Reset confirmation dialog must use <h2> (not <h1>) to keep single-h1 page semantics.
+  await expect(dialog.locator("h2")).toHaveText("Reset browser data?");
+  assert.equal(await dialog.locator("h1").count(), 0);
   await expect(dialog).toContainText("Saved logins in your encrypted Vault remain intact.");
   const cancelBtn = dialog.getByRole("button", {name: "Cancel", exact: true});
   await expect(cancelBtn).toBeFocused();
   await cancelBtn.click();
   await expect(dialog).toBeHidden();
+  // Focus restores cleanly to the trigger button after Cancel.
+  await expect(resetTrigger).toBeFocused();
   assert.equal(await page.evaluate(() => window.calls.length), 0);
 
   // Confirm reset from idle state.
@@ -126,19 +131,38 @@ try {
   await dialog.getByRole("button", {name: "Reset browser data", exact: true}).click();
   await expect(dialog).toBeHidden();
   await expect(page.locator(".browser-control-status")).toContainText("Vault logins remain intact");
+  await expect(resetTrigger).toBeFocused();
   assert.deepEqual(
     await page.evaluate(() => window.calls.map(c => [c.path, c.body])),
     [["/chat/browser/reset", {}]],
   );
 
-  // Dismissing via Escape after a previous reset must NOT leak stale returnValue="reset".
+  // Dismissing via Escape after a previous reset must NOT leak stale returnValue="reset" and restores focus.
   await resetTrigger.click();
   await expect(dialog).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(dialog).toBeHidden();
+  await expect(resetTrigger).toBeFocused();
   assert.equal(await page.evaluate(() => window.calls.length), 1);
 
-  // 2. Active/live browser exposes one Reset browser data button and forwards active binding.
+  // 2. Active/live browser disables Reset during agent and recovering states, enables during human.
+  for (const blockedMode of ["agent", "recovering"]) {
+    await page.evaluate((mode) => {
+      window.viewer.update({
+        state: "live",
+        generation: "generation-1",
+        url: "https://example.org",
+        title: "Example",
+        viewport: {width: 960, height: 540},
+        control: {mode, revision: 2, can_take: mode === "agent"},
+        page_context: {current: {url: "https://example.org", title: "Example"}, previous: null},
+        can_return: true,
+        vault_enabled: true,
+      });
+    }, blockedMode);
+    await expect(page.getByRole("button", {name: "Reset browser data", exact: true})).toBeDisabled();
+  }
+
   await page.evaluate(() => {
     window.viewer.update({
       state: "live",
@@ -146,11 +170,18 @@ try {
       url: "https://example.org",
       title: "Example",
       viewport: {width: 960, height: 540},
-      control: {mode: "human", revision: 2, can_take: false, lease_id: "lease-1", lease_expires_at: Date.now() / 1000 + 60, next_sequence: 1},
+      control: {mode: "human", revision: 3, can_take: false, lease_id: "lease-1", lease_expires_at: Date.now() / 1000 + 60, next_sequence: 1},
       page_context: {current: {url: "https://example.org", title: "Example"}, previous: null},
       can_return: true,
       vault_enabled: true,
     });
+    // Populate cached preferences, suggestions datalist, and edited address value before reset.
+    window.viewer.preferences = {search_engine: "google", history: [{url: "https://private.example.org"}]};
+    const opt = document.createElement("option");
+    opt.value = "https://private.example.org";
+    window.viewer.suggestions.replaceChildren(opt);
+    window.viewer.address.value = "https://private.example.org";
+    window.viewer.addressEdited = true;
   });
   await expect(page.locator("#browser img")).toBeVisible();
   for (const width of [320, 390, 1280]) {
@@ -161,16 +192,29 @@ try {
       `Overflow at width ${width}`,
     );
   }
-  await page.getByRole("button", {name: "Reset browser data", exact: true}).click();
+  const liveResetButton = page.getByRole("button", {name: "Reset browser data", exact: true});
+  await expect(liveResetButton).toBeEnabled();
+  await liveResetButton.click();
   await expect(dialog).toBeVisible();
   await dialog.getByRole("button", {name: "Reset browser data", exact: true}).click();
   await expect(dialog).toBeHidden();
   await expect(page.getByRole("button", {name: "Open browser", exact: true})).toBeVisible();
+  // Confirming reset clears preferences, suggestions, and address.value, and restores focus to a visible button.
+  const postReset = await page.evaluate(() => ({
+    preferences: window.viewer.preferences,
+    suggestionsCount: window.viewer.suggestions.children.length,
+    addressValue: window.viewer.address.value,
+    activeTag: document.activeElement?.tagName,
+  }));
+  assert.equal(postReset.preferences, null);
+  assert.equal(postReset.suggestionsCount, 0);
+  assert.equal(postReset.addressValue, "");
+  assert.equal(postReset.activeTag, "BUTTON");
   const second = await page.evaluate(() => window.calls[1]);
   assert.equal(second.path, "/chat/browser/reset");
-  assert.deepEqual(second.body, {generation: "generation-1", revision: 2, lease_id: "lease-1"});
+  assert.deepEqual(second.body, {generation: "generation-1", revision: 3, lease_id: "lease-1"});
   assert.deepEqual(errors, []);
-  console.log(JSON.stringify({result: "passed", resetModal: true, escapeNoLeak: true, liveResetBinding: true, mobileNoOverflow: true}));
+  console.log(JSON.stringify({result: "passed", resetModal: true, h2Heading: true, focusRestored: true, blockedInAgentAndRecovering: true, clearedAddressAndPrefs: true, escapeNoLeak: true, liveResetBinding: true, mobileNoOverflow: true}));
 } finally {
   await browser.close();
 }

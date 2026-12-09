@@ -189,8 +189,50 @@ def test_browser_profile_role_seals_and_restores_quiesced_checkpoint(tmp_path):
     proposal["sources"]["browser_profile"] = str(checkpoints_dir)
     output, restored = tmp_path / "sealed", tmp_path / "restored"
     manifest = recovery.seal(proposal, output)
+    assert manifest["schema"] == recovery.SCHEMA_V2
     assert "browser_profile" in manifest["components"]
     extract(output, restored)
     restored_manifest = json.loads((restored / "browser_profile" / "manifest.json").read_text())
     assert restored_manifest["current"]["sha256"] == receipt["sha256"]
     assert (restored / "browser_profile" / receipt["file"]).is_file()
+
+
+def test_v1_seven_role_archive_verifies_and_restores_cleanly_while_mismatched_schema_fails(tmp_path):
+    sources = {}
+    for role in recovery.ROLES_V1:
+        source = tmp_path / ("v1-" + role)
+        source.mkdir()
+        (source / "synthetic.txt").write_text("v1-" + role)
+        sources[role] = str(source)
+    v1_plan = {
+        "schema": recovery.SCHEMA_V1,
+        "sources": sources,
+        "writers_stopped": True,
+        "native_export_complete": True,
+        "hermes_commit": "a" * 40,
+        "web_commit": "b" * 40,
+        "exclusions": ["temporary browser profiles", "runtime caches"],
+    }
+    output_v1, restored_v1 = tmp_path / "sealed-v1", tmp_path / "restored-v1"
+    manifest_v1 = recovery.seal(v1_plan, output_v1)
+    assert manifest_v1["schema"] == recovery.SCHEMA_V1
+    assert set(manifest_v1["components"]) == recovery.ROLES_V1
+    assert "browser_profile" not in manifest_v1["components"]
+    extract(output_v1, restored_v1)
+    for role in recovery.ROLES_V1:
+        assert (restored_v1 / role / "synthetic.txt").read_text() == "v1-" + role
+    # v2 plan missing browser_profile must fail closed.
+    bad_v2 = {**v1_plan, "schema": recovery.SCHEMA_V2}
+    with pytest.raises(ValueError, match="incomplete_recovery_plan"):
+        recovery.seal(bad_v2, tmp_path / "bad-v2")
+    # v1 plan with unexpected 8th browser_profile role must fail closed.
+    bad_v1 = plan(tmp_path)
+    bad_v1["schema"] = recovery.SCHEMA_V1
+    with pytest.raises(ValueError, match="incomplete_recovery_plan"):
+        recovery.seal(bad_v1, tmp_path / "bad-v1")
+    # Tampered v1 manifest claiming v2 schema without browser_profile fails verify/extract.
+    tampered = {**manifest_v1, "schema": recovery.SCHEMA_V2}
+    (output_v1 / "manifest.json").write_text(json.dumps(tampered))
+    with pytest.raises(ValueError, match="invalid_recovery_manifest"):
+        extract(output_v1, tmp_path / "restored-bad")
+    assert not (tmp_path / "restored-bad").exists()

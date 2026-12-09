@@ -44,6 +44,26 @@ resources = load('radhouse_isolated_browser_resources', HERE / 'resources.py')
 file_bridge = load('radhouse_isolated_browser_files', HERE / 'browser_files.py')
 
 
+def _require_private_dir(path, *, error='private_state_required', allow_group_rx=False):
+    info = path.lstat()
+    mask = 0o027 if allow_group_rx else 0o077
+    if path.is_symlink() or not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & mask:
+        raise ValueError(error)
+
+
+def _require_private_file_fd(fd, *, error='private_state_required'):
+    info = os.fstat(fd)
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise ValueError(error)
+    return info
+
+
+def _require_socket_path(path, *, error='browser_worker_socket_unverified'):
+    info = path.lstat()
+    if path.is_symlink() or not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o007:
+        raise ValueError(error)
+
+
 def root_bytes(path, maximum):
     descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
     with os.fdopen(descriptor, 'rb') as source:
@@ -61,8 +81,9 @@ def selected_chrome():
         raise ValueError('worker_browser_unverified')
     value = json.loads(root_bytes(directory / 'manifest.json', 65536))
     chrome = directory / 'chrome-linux64/chrome'
-    info = chrome.lstat()
-    with chrome.open('rb') as source:
+    descriptor = os.open(chrome, os.O_RDONLY | os.O_NOFOLLOW)
+    with os.fdopen(descriptor, 'rb') as source:
+        info = os.fstat(source.fileno())
         digest = hashlib.file_digest(source, 'sha256').hexdigest()
     if (value.get('chromium_path') != str(chrome) or not stat.S_ISREG(info.st_mode)
             or info.st_uid != 0 or info.st_mode & 0o022 or digest != value.get('chromium_sha256')):
@@ -191,35 +212,59 @@ class Worker:
         self.profile = RUN / identity
         try:
             self.profile.mkdir(mode=0o700)
+            _require_private_dir(self.profile)
             auth = self.profile / 'Xauthority'
-            auth.write_bytes(authority)
-            auth.chmod(0o600)
+            auth_fd = os.open(auth, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            try:
+                _require_private_file_fd(auth_fd)
+            except BaseException:
+                os.close(auth_fd)
+                raise
+            with os.fdopen(auth_fd, 'wb') as auth_stream:
+                os.fchmod(auth_stream.fileno(), 0o600)
+                auth_stream.write(authority)
+                auth_stream.flush()
             home = self.profile / 'home'
             home.mkdir(mode=0o700)
+            _require_private_dir(home)
             sandbox.CHROME = selected_chrome()
             env = {'PATH': '/usr/bin:/bin', 'LANG': 'C.UTF-8', 'HOME': str(home),
                    'DISPLAY': body['display'], 'XAUTHORITY': str(auth)}
             state_root = os.environ.get('RADHOUSE_BROWSER_STATE')
             if state_root:
-                persistent_root = Path(state_root) / 'profiles' / 'default'
-                persistent_root.mkdir(mode=0o700, parents=True, exist_ok=True)
+                state_path = Path(state_root)
+                state_path.mkdir(mode=0o700, parents=True, exist_ok=True)
+                _require_private_dir(state_path)
+                profiles_dir = state_path / 'profiles'
+                profiles_dir.mkdir(mode=0o700, exist_ok=True)
+                _require_private_dir(profiles_dir)
+                persistent_root = profiles_dir / 'default'
+                persistent_root.mkdir(mode=0o700, exist_ok=True)
+                _require_private_dir(persistent_root)
                 lock_path = persistent_root / 'profile.lock'
                 fd = os.open(lock_path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
                 try:
+                    _require_private_file_fd(fd)
                     fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 except BlockingIOError:
                     os.close(fd)
                     raise ValueError('browser_profile_locked') from None
+                except BaseException:
+                    os.close(fd)
+                    raise
                 self._profile_lock_fd = fd
                 browser_profile = persistent_root / 'chrome-profile'
                 browser_profile.mkdir(mode=0o700, exist_ok=True)
+                _require_private_dir(browser_profile)
                 for lock_name in ('SingletonLock', 'SingletonSocket', 'SingletonCookie', 'DevToolsActivePort'):
                     (browser_profile / lock_name).unlink(missing_ok=True)
             else:
                 browser_profile = self.profile / 'chrome-profile'
                 browser_profile.mkdir(mode=0o700)
+                _require_private_dir(browser_profile)
             self.chrome_profile = browser_profile
             sandbox.seed_profile_preferences(browser_profile)
+            sandbox.purge_login_data(browser_profile)
             # Assign the child before awaiting readiness; even a lost/failed
             # observer must retain the real child for affirmative cleanup.
             self.chrome = subprocess.Popen(sandbox.chrome_arguments(browser_profile, 'http://127.0.0.1:18082',
@@ -253,8 +298,13 @@ class Worker:
             await self.files.start(endpoint, intercept_chooser=False)
             self.file_observer = asyncio.create_task(self.watch_files(self.chrome, self.files))
             cdp_path = RUN / ('cdp-' + identity + '.sock')
-            self.cdp = await asyncio.start_unix_server(lambda r, w: self.cdp_connection(r, w, port), str(cdp_path))
-            cdp_path.chmod(0o660)
+            previous_umask = os.umask(0o117)
+            try:
+                self.cdp = await asyncio.start_unix_server(lambda r, w: self.cdp_connection(r, w, port), str(cdp_path))
+                cdp_path.chmod(0o660)
+            finally:
+                os.umask(previous_umask)
+            _require_socket_path(cdp_path)
             if self.files.faulted or self.chrome.poll() is not None:
                 raise ValueError('browser_file_observer_unavailable')
             self.reply = {'state': 'running', 'launch_id': identity, 'pid': self.chrome.pid,
@@ -327,7 +377,8 @@ class Worker:
             finally:
                 os.close(self._profile_lock_fd)
                 self._profile_lock_fd = None
-        if self.profile is not None:
+        if self.profile is not None and (self.profile.exists() or self.profile.is_symlink()):
+            _require_private_dir(self.profile)
             shutil.rmtree(self.profile)
         self.retired.add(identity)
         self.retired_order.append(identity)
@@ -415,14 +466,20 @@ class Worker:
 
 
 async def main(args):
+    os.umask(0o077)
     client_uid = pwd.getpwnam(args.client_user).pw_uid
     isolated_process(client_uid)
-    if RUN.stat().st_uid != os.getuid() or RUN.stat().st_mode & 0o022:
-        raise ValueError('browser_worker_directory_unverified')
+    _require_private_dir(RUN, error='browser_worker_directory_unverified', allow_group_rx=True)
     worker = Worker(args.client_cgroup, client_uid)
     local_proxy = await asyncio.start_server(worker.proxy_connection, '127.0.0.1', 18082)
-    server = await asyncio.start_unix_server(worker.handle, str(RUN / 'control.sock'), limit=protocol.MAX_MESSAGE)
-    (RUN / 'control.sock').chmod(0o660)
+    control_sock = RUN / 'control.sock'
+    previous_umask = os.umask(0o117)
+    try:
+        server = await asyncio.start_unix_server(worker.handle, str(control_sock), limit=protocol.MAX_MESSAGE)
+        control_sock.chmod(0o660)
+    finally:
+        os.umask(previous_umask)
+    _require_socket_path(control_sock)
     protocol.notify_ready()
     try:
         async with server, local_proxy:

@@ -30,6 +30,13 @@ def verify_native_provenance(lock):
     if (receipt['native_binary_sha256'] != lock['native_binary_sha256']
             or receipt['variant_source_lock_sha256'] != lock['native_variant_lock_sha256']):
         raise ValueError('native_provenance_mismatch')
+    runtimes = lock.get('browser_runtimes')
+    if isinstance(runtimes, dict):
+        amd64 = runtimes.get('linux/amd64')
+        if (not isinstance(amd64, dict)
+                or amd64.get('distribution') != 'chrome_for_testing'
+                or amd64.get('chromium_binary_sha256') != lock.get('chromium_binary_sha256')):
+            raise ValueError('browser_runtime_provenance_mismatch')
 
 
 def patch_viewer_recovery(source):
@@ -134,6 +141,7 @@ def prepare(archive, native, chrome_archive, output):
     # outside this candidate, so build only the locked rendering/input core.
     subprocess.run(["npm", "--ignore-scripts", "run", "build"], cwd=core, check=True)
     shutil.copytree(core / "dist", output / "selkies-web")
+    shutil.copyfile(HERE / "SELKIES-LICENSE.txt", output / "selkies-web/SELKIES-LICENSE.txt")
     shutil.copytree(core, output / "client-source", ignore=shutil.ignore_patterns("node_modules", "dist"))
     shutil.copyfile(source / "LICENSE", output / "client-source/LICENSE")
     shutil.copyfile(HERE / "web/stream-bridge.js", output / "selkies-web/bridge.js")

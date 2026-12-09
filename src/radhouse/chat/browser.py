@@ -8,6 +8,7 @@ import math
 import re
 import time
 from urllib.parse import urlsplit, urlunsplit
+from uuid import uuid4
 
 from .types import Rejected
 from radhouse.integrations.hermes import HermesGatewayError, HermesRunsClient
@@ -353,8 +354,14 @@ class BrowserSessionService:
 
     @staticmethod
     def _is_private_control(control):
-        return (isinstance(control, dict) and control.get("mode") == "human"
-                and control.get("observation_mode") == "private")
+        if not isinstance(control, dict):
+            return False
+        mode = control.get("mode")
+        if mode in {"paused", "recovering", "takeover_pending"}:
+            return True
+        if mode == "human":
+            return control.get("observation_mode") != "observe"
+        return False
 
     def _public(self, payload):
         state = payload.get("state")
@@ -417,6 +424,14 @@ class BrowserSessionService:
     def open(self, session, tab_id):
         return self._public(self._call(session, tab_id, "open", create=True))
 
+    def _streaming_configured(self):
+        if callable(self._streaming):
+            try:
+                return self._streaming() is True
+            except HermesGatewayError:
+                raise Rejected("browser_unavailable", 503) from None
+        return self._streaming is True
+
     def reset(self, session, tab_id, values=None):
         """Explicitly wipe retained browser cookies/storage/history; Vault stays intact."""
         binding = self.binding(session, tab_id)
@@ -438,18 +453,22 @@ class BrowserSessionService:
                 raise Rejected("invalid_request", 422) from None
         clean = {k: v for k, v in values.items() if v is not None}
         native_session = self.store.browser_session(self.owner_id, create=False)
-        if native_session is None:
+        streaming_configured = self._streaming_configured()
+        if native_session is None and not streaming_configured:
             if hasattr(self.store, "clear_browser_history"):
                 self.store.clear_browser_history(self.owner_id)
             return self._public({"state": "idle", "generation": None, "url": None, "title": None,
                 "control": None, "viewport": None,
                 "page_context": {"current": None, "previous": None}, "profile_reset": True})
+        if self.hermes is None:
+            raise Rejected("browser_unavailable", 503)
+        reset_session = native_session or f"chat:{uuid4()}"
         try:
-            payload = self.hermes.browser_session(native_session, "reset", {**binding, **clean})
+            payload = self.hermes.browser_session(reset_session, "reset", {**binding, **clean})
         except HermesGatewayError as exc:
             status = 409 if exc.code == "runtime_conflict" else 503
             raise Rejected("browser_control_changed" if status == 409 else "browser_unavailable", status) from None
-        if payload.get("session_id") not in (None, native_session):
+        if payload.get("session_id") not in (None, reset_session) or payload.get("profile_reset") is not True:
             raise Rejected("browser_unavailable", 503)
         if hasattr(self.store, "clear_browser_history"):
             self.store.clear_browser_history(self.owner_id)
@@ -508,9 +527,9 @@ class BrowserSessionService:
         if run and run.get("run_id"):
             context["previous_run_id"] = run["run_id"]
         result["browser_context"] = context
-        # Never forward pre-handback Private-mode URL/title into prompt context;
+        # Never forward Private/paused/unsettled URL/title into prompt context;
         # the agent receives only the fresh post-handback snapshot after return.
-        if not (return_to_agent and self._is_private_control(status.get("control"))):
+        if not self._is_private_control(status.get("control")):
             result["page"] = {"url": status["url"], "title": status["title"]}
         return result
 
