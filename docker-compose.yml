@@ -6,6 +6,45 @@
 #   docker compose up -d --build
 
 services:
+  radhouse-init:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: radhouse-app
+    restart: "no"
+    network_mode: none
+    environment:
+      RADHOUSE_BROWSER_SERVICE_TOKEN: ${RADHOUSE_BROWSER_SERVICE_TOKEN:-}
+    command:
+      - python
+      - -c
+      - |
+        import os, pathlib, secrets
+        os.umask(0o077)
+        target = pathlib.Path("/run/radhouse-secrets/browser_service_token")
+        target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        os.chmod(target.parent, 0o700)
+        token = os.environ.get("RADHOUSE_BROWSER_SERVICE_TOKEN", "").strip()
+        if not token or token == "REPLACE_WITH_RANDOM_TOKEN":
+            if target.is_file() and target.read_text(encoding="utf-8").strip():
+                os.chmod(target, 0o600)
+                raise SystemExit(0)
+            token = secrets.token_urlsafe(36)
+        tmp = target.with_name(f".{target.name}.{secrets.token_hex(8)}.tmp")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(token + "\n")
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(tmp, target)
+        finally:
+            tmp.unlink(missing_ok=True)
+    volumes:
+      - radhouse_secrets:/run/radhouse-secrets
+    security_opt:
+      - no-new-privileges:true
+
   radhouse-web:
     build:
       context: .
@@ -20,7 +59,7 @@ services:
       RADHOUSE_WEB_PORT: "8090"
       RADHOUSE_ALLOW_INTERNAL_HTTP: "1"
     volumes:
-      - ./state:/state
+      - radhouse_web_state:/state
     networks:
       - radhouse-edge
       - radhouse-internal
@@ -96,15 +135,22 @@ services:
       RADHOUSE_HERMES_ENDPOINT: http://hermes-v1:8642
       RADHOUSE_HERMES_TOKEN: ${RADHOUSE_HERMES_BEARER:-replace-before-start}
       HERMES_HOME: /home/radhouse/.hermes
+      RADHOUSE_WEB_CALLBACK_ORIGIN: http://radhouse-web:8090
+      RADHOUSE_ALLOW_INTERNAL_HTTP: "1"
+      RADHOUSE_BROWSER_NETWORK_KIND: container-browser-v1
+      RADHOUSE_BROWSER_ENDPOINT: http://radhouse-browser:8080
+      RADHOUSE_BROWSER_SERVICE_TOKEN_FILE: /run/radhouse-secrets/browser_service_token
     volumes:
       - radhouse_sidecar_state:/state/sidecar
       - radhouse_plugin_sock:/run/radhouse-sidecar
       - hermes_home:/home/radhouse/.hermes:ro
-      - ./state/secrets/browser_service_token:/run/radhouse-secrets/browser_service_token:ro
+      - radhouse_secrets:/run/radhouse-secrets:ro
     networks:
       - radhouse-internal
-      - radhouse-browser-net
+      - radhouse-browser-control
     depends_on:
+      radhouse-init:
+        condition: service_completed_successfully
       radhouse-browser:
         condition: service_started
     healthcheck:
@@ -137,19 +183,24 @@ services:
       RADHOUSE_PUBLIC_PROXY: http://radhouse-browser-egress:18082
       RADHOUSE_BROWSER_CREDENTIAL_FILE: /run/radhouse-secrets/browser_service_token
       RADHOUSE_CHROMIUM_BIN: /usr/bin/chromium
+      RADHOUSE_SELKIES_WEB_ROOT: /opt/selkies-web
       HTTP_PROXY: http://radhouse-browser-egress:18082
       HTTPS_PROXY: http://radhouse-browser-egress:18082
       NO_PROXY: localhost,127.0.0.1
     volumes:
       - radhouse_browser_state:/state/browser
-      - ./state/secrets/browser_service_token:/run/radhouse-secrets/browser_service_token:ro
+      - radhouse_secrets:/run/radhouse-secrets:ro
     networks:
-      - radhouse-browser-net
+      - radhouse-browser-control
+      - radhouse-browser-egress-net
     depends_on:
+      radhouse-init:
+        condition: service_completed_successfully
       radhouse-browser-egress:
         condition: service_started
     security_opt:
       - no-new-privileges:true
+      - seccomp:./runtime/selkies/seccomp-chromium.json
 
   radhouse-browser-egress:
     build:
@@ -171,7 +222,7 @@ services:
     expose:
       - "18082"
     networks:
-      - radhouse-browser-net
+      - radhouse-browser-egress-net
       - radhouse-egress
     security_opt:
       - no-new-privileges:true
@@ -181,7 +232,9 @@ networks:
     driver: bridge
   radhouse-internal:
     internal: true
-  radhouse-browser-net:
+  radhouse-browser-control:
+    internal: true
+  radhouse-browser-egress-net:
     internal: true
     ipam:
       config:
@@ -190,6 +243,8 @@ networks:
     driver: bridge
 
 volumes:
+  radhouse_web_state:
+  radhouse_secrets:
   hermes_home:
   radhouse_sidecar_state:
   radhouse_browser_state:

@@ -1,4 +1,4 @@
-"""CLI entry point for Radhouse chat bootstrap (`init-owner`) and serving."""
+"""CLI entry point for Radhouse chat bootstrap (`init-owner`), migration (`import-owner-login`), and serving."""
 from __future__ import annotations
 
 import argparse
@@ -13,7 +13,14 @@ import sys
 from cryptography.fernet import Fernet
 import pyotp
 
-from radhouse.auth.local import LocalAuthError, LocalAuthService, provision_local_user
+from radhouse.auth.local import (
+    LocalAuthError,
+    LocalAuthService,
+    import_owner_login,
+    provision_local_user,
+)
+
+_MAX_IMPORT_JSON_BYTES = 1_048_576
 
 
 def _write_private_json(path: Path, payload: dict, *, force: bool = False) -> None:
@@ -37,15 +44,22 @@ def _write_private_json(path: Path, payload: dict, *, force: bool = False) -> No
         tmp.unlink(missing_ok=True)
 
 
-def _read_existing_key(config_path: Path) -> str | None:
+def _read_existing_config(config_path: Path) -> dict | None:
     if not config_path.is_file() or config_path.is_symlink():
         return None
     try:
         data = json.loads(config_path.read_text(encoding="utf-8"))
-        key = data.get("auth_encryption_key")
-        return key if isinstance(key, str) and key else None
+        return data if isinstance(data, dict) else None
     except (OSError, ValueError):
         return None
+
+
+def _read_existing_key(config_path: Path) -> str | None:
+    data = _read_existing_config(config_path)
+    if not data:
+        return None
+    key = data.get("auth_encryption_key")
+    return key if isinstance(key, str) and key else None
 
 
 def _resolve_password(args: argparse.Namespace) -> str:
@@ -109,13 +123,15 @@ def cmd_init_owner(args: argparse.Namespace) -> int:
     if totp_required and not totp_secret:
         totp_secret = pyotp.random_base32()
 
-    # Validate origin & key before mutating files on disk.
+    secure_cookie = origin.lower().startswith("https://") or bool(additional_origins)
+
+    # Validate origin, cookie policy & key before mutating files on disk.
     LocalAuthService(
         auth_db,
         encryption_key=encryption_key,
         expected_origin=origin,
         additional_origins=additional_origins,
-        secure_cookie=origin.startswith("https://"),
+        secure_cookie=secure_cookie,
     )
 
     provision_local_user(
@@ -147,7 +163,7 @@ def cmd_init_owner(args: argparse.Namespace) -> int:
     if sidecar_endpoint:
         config["sidecar_endpoint"] = sidecar_endpoint
         config["sidecar_bearer"] = sidecar_bearer
-    if not origin.startswith("https://"):
+    if not secure_cookie:
         config["secure_cookie"] = False
 
     _write_private_json(config_path, config, force=args.force)
@@ -186,6 +202,79 @@ def cmd_init_owner(args: argparse.Namespace) -> int:
     return 0
 
 
+def _read_import_json(source: str) -> dict:
+    if source == "-":
+        raw = sys.stdin.read(_MAX_IMPORT_JSON_BYTES + 1)
+    else:
+        path = Path(source)
+        try:
+            info = path.lstat()
+        except OSError:
+            raise LocalAuthError("import_source_missing") from None
+        if not stat.S_ISREG(info.st_mode) or info.st_size > _MAX_IMPORT_JSON_BYTES:
+            raise LocalAuthError("invalid_import_source")
+        try:
+            raw = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            raise LocalAuthError("invalid_import_source") from None
+    if len(raw.encode("utf-8")) > _MAX_IMPORT_JSON_BYTES:
+        raise LocalAuthError("invalid_import_source")
+    try:
+        parsed = json.loads(raw)
+    except ValueError:
+        raise LocalAuthError("invalid_owner_export") from None
+    if not isinstance(parsed, dict):
+        raise LocalAuthError("invalid_owner_export")
+    return parsed
+
+
+def cmd_import_owner_login(args: argparse.Namespace) -> int:
+    if args.source and args.json_file:
+        raise LocalAuthError("ambiguous_import_source")
+    source = args.json_file or args.source
+    if not source:
+        raise LocalAuthError("import_source_required")
+
+    state_dir = Path(args.state_dir or os.environ.get("RADHOUSE_STATE_DIR", "./state")).absolute()
+    config_candidate = args.config or os.environ.get("RADHOUSE_CHAT_CONFIG")
+    config_path = Path(config_candidate).absolute() if config_candidate else (state_dir / "chat.json")
+    existing_cfg = _read_existing_config(config_path)
+
+    if args.auth_db:
+        auth_db = Path(args.auth_db).absolute()
+    elif existing_cfg and isinstance(existing_cfg.get("auth_db_path"), str) and existing_cfg["auth_db_path"]:
+        auth_db = Path(existing_cfg["auth_db_path"]).absolute()
+    else:
+        auth_db = (state_dir / "auth.sqlite3").absolute()
+
+    auth_db.parent.mkdir(parents=True, exist_ok=True)
+    if auth_db.parent.lstat().st_uid == os.getuid():
+        os.chmod(auth_db.parent, 0o700)
+
+    encryption_key = (
+        args.encryption_key
+        or os.environ.get("RADHOUSE_AUTH_ENCRYPTION_KEY")
+        or _read_existing_key(config_path)
+    )
+
+    payload = _read_import_json(source)
+    summary = import_owner_login(
+        auth_db,
+        payload,
+        encryption_key=encryption_key,
+        skip_key_check=args.skip_key_check,
+        replace=args.replace,
+    )
+    if args.json:
+        print(json.dumps(summary, indent=2, sort_keys=True))
+    else:
+        print(f"Radhouse owner login imported: {summary['username']} (principal: {summary['principal_id']})")
+        print(f"  Auth DB (0600): {summary['auth_db_path']}")
+        print(f"  TOTP required:  {summary['totp_required']}")
+        print(f"  Key verified:   {summary['key_verified']}")
+    return 0
+
+
 def cmd_serve(args: argparse.Namespace) -> int:
     import uvicorn
 
@@ -204,7 +293,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="radhouse-chat",
-        description="Radhouse self-hosted workspace bootstrap and server CLI.",
+        description="Radhouse self-hosted workspace bootstrap, migration, and server CLI.",
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
 
@@ -237,6 +326,35 @@ def build_parser() -> argparse.ArgumentParser:
     init.add_argument("--force", action="store_true", help="Overwrite existing chat.json and rotate owner credentials")
     init.add_argument("--json", action="store_true", help="Emit JSON enrollment output")
 
+    migrate = subparsers.add_parser(
+        "import-owner-login",
+        help="Import a legacy PostgreSQL owner login export into 0600 auth.sqlite3 without re-enrollment.",
+    )
+    migrate.add_argument(
+        "source",
+        nargs="?",
+        help="Path to legacy owner JSON export, or '-' for stdin (alternative to --json-file)",
+    )
+    migrate.add_argument(
+        "--json-file",
+        help="Path to legacy owner JSON export, or '-' for stdin",
+    )
+    migrate.add_argument("--state-dir", help="Private state directory (default: $RADHOUSE_STATE_DIR or ./state)")
+    migrate.add_argument("--auth-db", help="Explicit path to auth.sqlite3")
+    migrate.add_argument("--config", help="Optional path to chat.json for reading auth_encryption_key/auth_db_path")
+    migrate.add_argument("--encryption-key", help="Fernet key for validating TOTP ciphertext (prefer RADHOUSE_AUTH_ENCRYPTION_KEY)")
+    migrate.add_argument(
+        "--skip-key-check",
+        action="store_true",
+        help="Skip Fernet decryption check of totp_secret_ciphertext before committing",
+    )
+    migrate.add_argument(
+        "--replace",
+        action="store_true",
+        help="Replace an existing account in auth.sqlite3",
+    )
+    migrate.add_argument("--json", action="store_true", help="Emit JSON summary (never echoes credentials)")
+
     serve = subparsers.add_parser("serve", help="Run the Radhouse web workspace server.")
     serve.add_argument("--config", help="Path to mode-0600 chat.json (sets RADHOUSE_CHAT_CONFIG)")
     serve.add_argument("--host", default=os.environ.get("RADHOUSE_WEB_HOST", "127.0.0.1"))
@@ -252,6 +370,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command == "init-owner":
             return cmd_init_owner(args)
+        if args.command == "import-owner-login":
+            return cmd_import_owner_login(args)
         if args.command == "serve":
             return cmd_serve(args)
     except LocalAuthError as exc:

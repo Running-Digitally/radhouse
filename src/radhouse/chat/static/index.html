@@ -5,6 +5,7 @@
   <meta name="theme-color" content="#315d4b">
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="icon" href="/workspace-assets/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" sizes="180x180" href="/workspace-assets/apple-touch-icon.png">
   <title>Radhouse</title>
   <link rel="stylesheet" href="/chat.css"><link rel="stylesheet" href="/browser-view.css"><link rel="stylesheet" href="/workspace-assets/conversation-workspace.css"><link rel="stylesheet" href="/navigation.css"><link rel="stylesheet" href="/workspace-assets/about-you.css"><link rel="stylesheet" href="/workspace-assets/owner-terminal.css"><link rel="stylesheet" href="/workspace-assets/inference-controls.css"><link rel="stylesheet" href="/workspace-assets/agent-profile.css"><link rel="stylesheet" href="/workspace-assets/responsibilities.css">
   <link rel="stylesheet" href="/workspace-vendor/xterm/xterm.css">
@@ -23,7 +24,7 @@
       <form id="login-form">
         <label>Username<input id="username" name="username" autocomplete="username" required minlength="3" maxlength="64"></label>
         <label>Password<input id="password" name="password" type="password" autocomplete="current-password" required maxlength="1024"></label>
-        <label>Authenticator code<input id="totp" name="totp" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required></label>
+        <label>Authenticator code<input id="totp" name="totp" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6"></label>
         <label class="remember"><input id="remember" type="checkbox">Remember this browser</label>
         <p id="login-notice" role="alert" hidden></p><button class="primary" type="submit">Sign in</button>
       </form>

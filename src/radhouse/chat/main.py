@@ -24,12 +24,20 @@ def app_factory():
     config = _load_chat_config()
     document_access = config.get("document_access_enabled", False)
     browser_enabled = config.get("browser_enabled", False)
+    additional_origins = config.get("additional_origins", ())
+    origin = config["origin"]
+    requires_secure_cookie = (
+        isinstance(origin, str) and origin.strip().lower().startswith("https://")
+    ) or bool(additional_origins)
+    secure_cookie = config.get("secure_cookie", requires_secure_cookie)
+    if requires_secure_cookie and not secure_cookie:
+        raise ValueError("secure_cookie_required")
     auth = LocalAuthService(
         config["auth_db_path"],
         encryption_key=config["auth_encryption_key"],
-        expected_origin=config["origin"],
-        additional_origins=config.get("additional_origins", ()),
-        secure_cookie=config.get("secure_cookie", config["origin"].startswith("https://")),
+        expected_origin=origin,
+        additional_origins=additional_origins,
+        secure_cookie=secure_cookie,
     )
     auth.health()  # Exact existing 0600 SQLite auth store and schema version; no migration.
     configured_sidecar_endpoint = config.get("sidecar_endpoint")
@@ -122,7 +130,7 @@ def _configure_push(config, app, auth, service):
     values = config["push"]
     required = {"project_id", "credentials_path", "database_path", "encryption_key"}
     if (type(values) is not dict or not required <= set(values)
-            or set(values) - required - {"proxy_url"}
+            or set(values) - required - {"proxy_url", "app_id"}
             or any(not isinstance(value, str) or not value for value in values.values())):
         raise ValueError("invalid_push_config")
     from .push_proxy import push_proxy
@@ -132,7 +140,7 @@ def _configure_push(config, app, auth, service):
     outbox = PushOutbox(Path(values["database_path"]), values["encryption_key"])
     credentials = GooglePushToken(Path(values["credentials_path"]), values["project_id"], proxy_url=proxy)
     try:
-        sender = FCMSender(values["project_id"], credentials, proxy_url=proxy)
+        sender = FCMSender(values["project_id"], credentials, proxy_url=proxy, app_id=values.get("app_id"))
         install_push(app, auth, service, outbox, sender)
     except Exception:
         credentials.close()
