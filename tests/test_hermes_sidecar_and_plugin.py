@@ -70,7 +70,7 @@ def test_plugin_manifest_v2_and_zero_private_hermes_imports():
     assert manifest["api_version"] == 1
     assert manifest["requires_hermes"] == ">=1.0.0"
     assert manifest["kind"] == "standalone"
-    assert manifest["capabilities"] == ["tool_override"]
+    assert manifest["capabilities"] == ["tools.override"]
     assert manifest["provides_hooks"] == ["pre_tool_call"]
     assert set(manifest["provides_tools"]) == set(sidecar.PLUGIN_TOOLS)
     assert len(manifest["provides_tools"]) == 13
@@ -406,8 +406,8 @@ def test_hermes_v1_strict_global_tool_override_enforcement():
             if name in global_builtins:
                 if not override:
                     raise ValueError(f"Plugin 'radhouse' tried to shadow global tool '{name}'")
-                if "tool_override" not in self.capabilities:
-                    raise ValueError(f"Plugin 'radhouse' lacks 'tool_override' capability for '{name}'")
+                if "tools.override" not in self.capabilities:
+                    raise ValueError(f"Plugin 'radhouse' lacks 'tools.override' capability for '{name}'")
             self.registered[name] = {"override": override, "toolset": toolset}
 
     ctx = StockHermesV1Context(manifest.get("capabilities") or [])

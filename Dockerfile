@@ -1,3 +1,4 @@
+# syntax=docker/dockerfile:1
 # Multi-arch (linux/amd64, linux/arm64) Dockerfile for Radhouse web, sidecar, egress proxy, and container-browser-v1.
 ARG PYTHON_IMAGE=python:3.14-slim
 ARG SELKIES_REPO=https://github.com/selkies-project/selkies
@@ -27,8 +28,10 @@ COPY runtime/selkies/prepare.py /build/runtime/selkies/prepare.py
 COPY runtime/selkies/web /build/runtime/selkies/web
 COPY runtime/selkies/SELKIES-LICENSE.txt /build/runtime/selkies/SELKIES-LICENSE.txt
 
-RUN curl -fsSL "${SELKIES_REPO}/archive/${SELKIES_COMMIT}.tar.gz" -o /tmp/selkies.tar.gz \
-    && python -c '
+RUN <<'EOF'
+set -euo pipefail
+curl -fsSL "${SELKIES_REPO}/archive/${SELKIES_COMMIT}.tar.gz" -o /tmp/selkies.tar.gz
+python - "${SELKIES_ARCHIVE_SHA256}" <<'PY'
 import hashlib, pathlib, shutil, subprocess, sys, tarfile
 sys.path.insert(0, "/build/runtime/selkies")
 import prepare
@@ -57,15 +60,15 @@ changes = (
     ("const awaitsPasteEvent = !isChromium && chord", "const awaitsPasteEvent = chord"),
     ("if (isChromium) ev.preventDefault();", "if (isChromium && !awaitsPasteEvent) ev.preventDefault();"),
     ("""        if (!isChromium) {
-            window.addEventListener(\x27keydown\x27, onCopyKeydown, true);
-            window.addEventListener(\x27paste\x27, onPaste, true);
-        }""", """        window.addEventListener(\x27keydown\x27, onCopyKeydown, true);
-        window.addEventListener(\x27paste\x27, onPaste, true);"""),
+            window.addEventListener('keydown', onCopyKeydown, true);
+            window.addEventListener('paste', onPaste, true);
+        }""", """        window.addEventListener('keydown', onCopyKeydown, true);
+        window.addEventListener('paste', onPaste, true);"""),
     ("""        if (!isChromium) {
-            window.removeEventListener(\x27keydown\x27, onCopyKeydown, true);
-            window.removeEventListener(\x27paste\x27, onPaste, true);
-        }""", """        window.removeEventListener(\x27keydown\x27, onCopyKeydown, true);
-        window.removeEventListener(\x27paste\x27, onPaste, true);"""),
+            window.removeEventListener('keydown', onCopyKeydown, true);
+            window.removeEventListener('paste', onPaste, true);
+        }""", """        window.removeEventListener('keydown', onCopyKeydown, true);
+        window.removeEventListener('paste', onPaste, true);"""),
 )
 for anchor, replacement in changes:
     if text.count(anchor) != 1:
@@ -109,8 +112,9 @@ bundle.mkdir(exist_ok=True)
 shutil.copytree(source / "src", pkg_out / "src")
 for name in ("pyproject.toml", "README.md", "LICENSE"):
     shutil.copyfile(source / name, pkg_out / name)
-' "${SELKIES_ARCHIVE_SHA256}" \
-    && rm -rf /tmp/selkies.tar.gz /tmp/selkies-upstream
+PY
+rm -rf /tmp/selkies.tar.gz /tmp/selkies-upstream
+EOF
 
 
 FROM ${PYTHON_IMAGE} AS radhouse-app

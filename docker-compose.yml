@@ -90,6 +90,7 @@ services:
       args:
         HERMES_REF: ${HERMES_VERSION:-v1.0.0}
     restart: unless-stopped
+    init: true
     expose:
       - "8642"
     environment:

@@ -17,6 +17,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     API_SERVER_ENABLED=true \
     API_SERVER_HOST=0.0.0.0 \
     API_SERVER_PORT=8642 \
+    UV_PYTHON_DOWNLOADS=never \
+    PATH="/opt/hermes-agent/.venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
     LANG=C.UTF-8
 
 RUN apt-get update && apt-get install --no-install-recommends -y \
@@ -30,8 +32,8 @@ RUN apt-get update && apt-get install --no-install-recommends -y \
 WORKDIR /opt/hermes-agent
 
 RUN git clone --depth 1 --branch "${HERMES_REF}" "${HERMES_REPO}" /opt/hermes-agent \
-    && python -m pip install --no-cache-dir --upgrade pip \
-    && python -m pip install --no-cache-dir . \
+    && python -m pip install --no-cache-dir uv \
+    && uv sync --locked --no-dev --python /usr/local/bin/python3 \
     && mkdir -p /home/radhouse/.hermes /home/radhouse/.hermes/plugins /run/radhouse-sidecar \
     && chown -R radhouse:radhouse /opt/hermes-agent /home/radhouse /run/radhouse-sidecar \
     && chmod 0700 /home/radhouse/.hermes /run/radhouse-sidecar
@@ -43,13 +45,28 @@ RUN git clone --depth 1 --branch "${HERMES_REF}" "${HERMES_REPO}" /opt/hermes-ag
 # - plugins.enabled includes "radhouse"
 # - plugins.entries.radhouse.allow_tool_override: true (required by Hermes v1.0.0)
 RUN printf '%s\n' \
-    '#!/usr/bin/env python3' \
-    'import os, pathlib, secrets, sys, yaml' \
+    '#!/opt/hermes-agent/.venv/bin/python' \
+    'import io, os, pathlib, secrets, sys' \
+    'try:' \
+    '    import yaml as _pyyaml' \
+    'except ModuleNotFoundError:' \
+    '    _pyyaml = None' \
+    '    from ruamel.yaml import YAML as _RuamelYAML' \
+    'def _load_yaml(text):' \
+    '    if _pyyaml is not None:' \
+    '        return _pyyaml.safe_load(text)' \
+    '    return _RuamelYAML(typ="safe").load(text)' \
+    'def _dump_yaml(data):' \
+    '    if _pyyaml is not None:' \
+    '        return _pyyaml.safe_dump(data, sort_keys=True)' \
+    '    buf = io.StringIO()' \
+    '    _RuamelYAML(typ="safe").dump(data, buf)' \
+    '    return buf.getvalue()' \
     'os.umask(0o077)' \
     'home = pathlib.Path(os.environ.get("HERMES_HOME", "/home/radhouse/.hermes"))' \
     'home.mkdir(mode=0o700, parents=True, exist_ok=True)' \
     'cfg_path = home / "config.yaml"' \
-    'cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8")) if cfg_path.is_file() else {}' \
+    'cfg = _load_yaml(cfg_path.read_text(encoding="utf-8")) if cfg_path.is_file() else {}' \
     'if not isinstance(cfg, dict):' \
     '    cfg = {}' \
     'agent = cfg.get("agent")' \
@@ -89,7 +106,7 @@ RUN printf '%s\n' \
     'fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)' \
     'try:' \
     '    with os.fdopen(fd, "w", encoding="utf-8") as handle:' \
-    '        handle.write(yaml.safe_dump(cfg, sort_keys=True))' \
+    '        handle.write(_dump_yaml(cfg))' \
     '        handle.flush()' \
     '        os.fsync(handle.fileno())' \
     '    os.replace(tmp, cfg_path)' \
