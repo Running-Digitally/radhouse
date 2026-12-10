@@ -3,46 +3,166 @@
   "worker": "radhouserunningdigitallycom",
   "public_url": "https://radhouse.runningdigitally.com/",
   "files": {
-    "404.html": "7e1906a96a95ed4f6dddfe28b42169bf84ac581b7820532e03aba09279cdad5e",
-    "_headers": "a8bba2970e86827897023223ea4b5f14548b1ab557f1c9e046e153931c7e970e",
-    "analytics-policy.js": "d5b738af73f6c5c2e693d374b0ca1bf61af5b5eb6da4d48ad61a3c1abaecbd8d",
-    "analytics.js": "5db225369580561c099a22c5c488b0b8003634f935ab28fbbcc612b4b337818f",
-    "browser-demo.js": "6710eec9585f70b96bd1c44d3b1e906f40a07168442a03043eb00fcd6081e99f",
-    "characters/aster.webp": "bf01657189bec7695180d2dffdca10be8357e67f12cc4a5f0dfa7542c545663b",
-    "characters/beacon.webp": "13c879a1cb539a9f5ab1d6c6a4f930267926a7d73e0357aca1074a283c6cc426",
-    "characters/echo-a.mp4": "28b4601b0db87300508290effd351393b7581c2a051fa879987e8b834ed83fc0",
-    "characters/echo-a.webm": "a94c36c0808f1c822ae952b5991c4e84636ba407f48ec44799f1a1116ff09eeb",
-    "characters/echo-b.mp4": "1b5c99cca07ba52336e1a165ae106c1fa9a50a4bf69f45b0ff0bc3fc228ce7f6",
-    "characters/echo-b.webm": "4463daf7bff6780662c2245a7ed363cfa496999826373ab433e06c48d93e69c1",
-    "characters/echo-c.mp4": "3ef0483c3240d571eae286380d08187a9815c51ec24e87604c46f2b10f02ad47",
-    "characters/echo-c.webm": "952a20f8c6a5aaaf732b514d37756ddf436900a3b45f61bb6cf209f350dc66aa",
-    "characters/echo-neutral.png": "5a74abe151622207ee2887c56a39b77c5ca6bd18ed4ba9ba0420bfe8eb29d886",
-    "characters/echo.webp": "71f7d15f53b8c68de176aaf41ac14f2866084b1baed40567cf6c5e85112018fc",
-    "characters/ember.webp": "1584cdb7940d8127f12fa7d88af19de37d6ca1d7906c7dd80032a611eb8e0039",
-    "characters/kit.webp": "9efd7f7f070ce224760ff3df07dff4b58488766f941313662a81671939005447",
-    "characters/lumi.webp": "1a9a95189992aa061b68041e6c7ff5513080d6e52270e98558f1e615f4721d24",
-    "characters/miro.webp": "b97e2e54e3802d68ae5d3a6f780064804ceff67c45c63430c490d2c5876352f7",
-    "characters/moss.webp": "60381369acda8b15270b147e8a1a3d38f44815cb891fd76d43988b507acd2474",
-    "characters/nori.webp": "58e4a207cf90df22e08aeae74f6ae764124a270dfc7a20898cf0145246eddbe3",
-    "characters/orbit.webp": "75232837e448898f913ef57a6afea99beb7257e9eb7d3fdf36442f40ec9c46bc",
-    "characters/pebble.webp": "0c57cef9d12dbfabca1476f9447f58647dcc7828fa8d2b137032c4810f2ab784",
-    "characters/rue.webp": "69c5d4b436b3de7682e085862fe84e022d6578f3b6f41aa9e0b41397a879644a",
-    "characters/sol.webp": "36dbe866020eda6888ec222902d1cf34037f7c1647d8e8db1c7e83df35b1f3f7",
-    "demos.css": "3c0ff55d0d9b0fc83d8742b2711042e7a5ccf12058062d99971d8e1b519dc7fd",
-    "echo.js": "0cbd74208e601127a078cafd045274a1822b9729565101acfb7c0b22411ca1b4",
-    "favicon.svg": "177b88ce1a3f24b3a9fd38043aa34f7a17906d6c7c14cfab813545df07204439",
-    "gallery.css": "97b1799be089b67a66dd2a0ba8089a9ef531a6b759cae379988f1fa3f7321c78",
-    "gallery.js": "e7cc31df016eb6fa25d9e9c2030edb08a4c75c9d36023319fff4b39f56481f8a",
-    "index.html": "3d4bf0e31bfe940d1d409ea8e85c1b339578b25fe4db4cc624ccc1c0c5fcf1ff",
-    "journey.js": "f5bb2de83a96f10be19ae324869c9ee53c12f114420cffef513b01318aa6c8f9",
-    "og-card.png": "6b2340458deedc837f378362fa0ec7f44d8b8383ca06acbc1afd9e333845fba0",
-    "platform-icons.css": "790909cb6f10daae02f851aa98b2ddf64ca60886bed4b5a5f84341e641e62ade",
-    "platform-icons.js": "17228bf0122855716bd0ddf63efabf0e7dca374e4f48976be6e113b5080539eb",
-    "radhouse-logo.svg": "beed231d18d2f86008e6fce8fc83efa2ea270f7ce1dec26e5c5169824d5cd121",
-    "radhouse-mark.svg": "1047da30a00e6d2383133a2dd8dea305d8387fc8cfa44372323b31c5aff969f5",
-    "styles.css": "1e40dc2ae8a0bc9f01db7fbe93458744f5955df15d37a3a5ca8d3e9cdd3bd8fa",
-    "vendor/POSTHOG-LICENSE.txt": "a360188f33c72af7aef768e1e65825d91c8a9bd8a0db6d30a7a3c551937a3aef",
-    "vendor/posthog-1.436.1.js": "2c14307d97092d9587b5fdde4858437a8c970682d2c35a6158a3fb0afa6ccb96"
+    "404.html": {
+      "bytes": 1593,
+      "sha256": "7e1906a96a95ed4f6dddfe28b42169bf84ac581b7820532e03aba09279cdad5e"
+    },
+    "_headers": {
+      "bytes": 352,
+      "sha256": "a8bba2970e86827897023223ea4b5f14548b1ab557f1c9e046e153931c7e970e"
+    },
+    "analytics-policy.js": {
+      "bytes": 1972,
+      "sha256": "d5b738af73f6c5c2e693d374b0ca1bf61af5b5eb6da4d48ad61a3c1abaecbd8d"
+    },
+    "analytics.js": {
+      "bytes": 7806,
+      "sha256": "5db225369580561c099a22c5c488b0b8003634f935ab28fbbcc612b4b337818f"
+    },
+    "browser-demo.js": {
+      "bytes": 21084,
+      "sha256": "6710eec9585f70b96bd1c44d3b1e906f40a07168442a03043eb00fcd6081e99f"
+    },
+    "characters/aster.webp": {
+      "bytes": 72714,
+      "sha256": "bf01657189bec7695180d2dffdca10be8357e67f12cc4a5f0dfa7542c545663b"
+    },
+    "characters/beacon.webp": {
+      "bytes": 49970,
+      "sha256": "13c879a1cb539a9f5ab1d6c6a4f930267926a7d73e0357aca1074a283c6cc426"
+    },
+    "characters/echo-a.mp4": {
+      "bytes": 55443,
+      "sha256": "28b4601b0db87300508290effd351393b7581c2a051fa879987e8b834ed83fc0"
+    },
+    "characters/echo-a.webm": {
+      "bytes": 47883,
+      "sha256": "a94c36c0808f1c822ae952b5991c4e84636ba407f48ec44799f1a1116ff09eeb"
+    },
+    "characters/echo-b.mp4": {
+      "bytes": 52174,
+      "sha256": "1b5c99cca07ba52336e1a165ae106c1fa9a50a4bf69f45b0ff0bc3fc228ce7f6"
+    },
+    "characters/echo-b.webm": {
+      "bytes": 43341,
+      "sha256": "4463daf7bff6780662c2245a7ed363cfa496999826373ab433e06c48d93e69c1"
+    },
+    "characters/echo-c.mp4": {
+      "bytes": 64939,
+      "sha256": "3ef0483c3240d571eae286380d08187a9815c51ec24e87604c46f2b10f02ad47"
+    },
+    "characters/echo-c.webm": {
+      "bytes": 49904,
+      "sha256": "952a20f8c6a5aaaf732b514d37756ddf436900a3b45f61bb6cf209f350dc66aa"
+    },
+    "characters/echo-neutral.png": {
+      "bytes": 74318,
+      "sha256": "5a74abe151622207ee2887c56a39b77c5ca6bd18ed4ba9ba0420bfe8eb29d886"
+    },
+    "characters/echo.webp": {
+      "bytes": 43170,
+      "sha256": "71f7d15f53b8c68de176aaf41ac14f2866084b1baed40567cf6c5e85112018fc"
+    },
+    "characters/ember.webp": {
+      "bytes": 55548,
+      "sha256": "1584cdb7940d8127f12fa7d88af19de37d6ca1d7906c7dd80032a611eb8e0039"
+    },
+    "characters/kit.webp": {
+      "bytes": 60988,
+      "sha256": "9efd7f7f070ce224760ff3df07dff4b58488766f941313662a81671939005447"
+    },
+    "characters/lumi.webp": {
+      "bytes": 51326,
+      "sha256": "1a9a95189992aa061b68041e6c7ff5513080d6e52270e98558f1e615f4721d24"
+    },
+    "characters/miro.webp": {
+      "bytes": 39088,
+      "sha256": "b97e2e54e3802d68ae5d3a6f780064804ceff67c45c63430c490d2c5876352f7"
+    },
+    "characters/moss.webp": {
+      "bytes": 59986,
+      "sha256": "60381369acda8b15270b147e8a1a3d38f44815cb891fd76d43988b507acd2474"
+    },
+    "characters/nori.webp": {
+      "bytes": 56676,
+      "sha256": "58e4a207cf90df22e08aeae74f6ae764124a270dfc7a20898cf0145246eddbe3"
+    },
+    "characters/orbit.webp": {
+      "bytes": 34504,
+      "sha256": "75232837e448898f913ef57a6afea99beb7257e9eb7d3fdf36442f40ec9c46bc"
+    },
+    "characters/pebble.webp": {
+      "bytes": 62110,
+      "sha256": "0c57cef9d12dbfabca1476f9447f58647dcc7828fa8d2b137032c4810f2ab784"
+    },
+    "characters/rue.webp": {
+      "bytes": 52968,
+      "sha256": "69c5d4b436b3de7682e085862fe84e022d6578f3b6f41aa9e0b41397a879644a"
+    },
+    "characters/sol.webp": {
+      "bytes": 56450,
+      "sha256": "36dbe866020eda6888ec222902d1cf34037f7c1647d8e8db1c7e83df35b1f3f7"
+    },
+    "demos.css": {
+      "bytes": 31580,
+      "sha256": "7e6dde1446f2e34310a90521500d44a54e48cac8b65f343bab12fb5bb9b57743"
+    },
+    "echo.js": {
+      "bytes": 5659,
+      "sha256": "0cbd74208e601127a078cafd045274a1822b9729565101acfb7c0b22411ca1b4"
+    },
+    "favicon.svg": {
+      "bytes": 433,
+      "sha256": "177b88ce1a3f24b3a9fd38043aa34f7a17906d6c7c14cfab813545df07204439"
+    },
+    "gallery.css": {
+      "bytes": 9442,
+      "sha256": "97b1799be089b67a66dd2a0ba8089a9ef531a6b759cae379988f1fa3f7321c78"
+    },
+    "gallery.js": {
+      "bytes": 8719,
+      "sha256": "e7cc31df016eb6fa25d9e9c2030edb08a4c75c9d36023319fff4b39f56481f8a"
+    },
+    "index.html": {
+      "bytes": 66543,
+      "sha256": "834959a7f03c3a50f62eb9a0100918670a8befc043e653db3a2fce8df882e069"
+    },
+    "journey.js": {
+      "bytes": 4688,
+      "sha256": "7106554ed3d061d175e4d9a92f5941cd5b412719324b722381947796c0205264"
+    },
+    "og-card.png": {
+      "bytes": 75835,
+      "sha256": "41d36d86d603f5f04943b9734bc034735720198d544a893927ff305c3afc7f40"
+    },
+    "platform-icons.css": {
+      "bytes": 5781,
+      "sha256": "790909cb6f10daae02f851aa98b2ddf64ca60886bed4b5a5f84341e641e62ade"
+    },
+    "platform-icons.js": {
+      "bytes": 19772,
+      "sha256": "17228bf0122855716bd0ddf63efabf0e7dca374e4f48976be6e113b5080539eb"
+    },
+    "radhouse-logo.svg": {
+      "bytes": 670,
+      "sha256": "beed231d18d2f86008e6fce8fc83efa2ea270f7ce1dec26e5c5169824d5cd121"
+    },
+    "radhouse-mark.svg": {
+      "bytes": 517,
+      "sha256": "1047da30a00e6d2383133a2dd8dea305d8387fc8cfa44372323b31c5aff969f5"
+    },
+    "styles.css": {
+      "bytes": 21882,
+      "sha256": "99ac163ed0e670157c7f411ce7d5c8f494ccf41232a4b143171a018184a32e62"
+    },
+    "vendor/POSTHOG-LICENSE.txt": {
+      "bytes": 21548,
+      "sha256": "a360188f33c72af7aef768e1e65825d91c8a9bd8a0db6d30a7a3c551937a3aef"
+    },
+    "vendor/posthog-1.436.1.js": {
+      "bytes": 725447,
+      "sha256": "2c14307d97092d9587b5fdde4858437a8c970682d2c35a6158a3fb0afa6ccb96"
+    }
   },
   "release": "2026-12-09-wave3-design-principles"
 }

@@ -1,45 +1,51 @@
 # Radhouse public site
 
-The source for https://radhouse.runningdigitally.com/, positioning Radhouse as
-the open-source, `<5-minute` self-hosted security boundary, isolated
-Private-takeover browser, and calm governance layer for stock Hermes Agent v1.0.
-Its frozen deployable file list and SHA-256 checksums live in
-`release-manifest.json`. Local preview verification runs before any Cloudflare
-rollout is authorized.
+The source for https://radhouse.runningdigitally.com/, built around a
+**Truth + Meaning** narrative arc: leading with why a persistent personal
+assistant deserves a private home of its own (*"A home for your assistant.
+Always there. Still yours."*) and backing that promise with verifiable
+engineering boundaries around stock, unpatched Hermes Agent v1.0. Its frozen
+deployable file list and SHA-256 checksums live in `release-manifest.json`.
+Local preview verification runs before any Cloudflare rollout is authorized.
 
 ## Structure
 
-- **Header & Hero (`#top`):** Brand wordmark (`radhouse-logo.svg`), compact
-  primary navigation targeting on-page sections and `main` repository docs,
-  primary CTAs, and an interactive 4-tab **Containment Boundary Diagram**
-  (`journey.js`: `Boundary`, `Private Takeover`, `Public-Only Egress`,
-  `Calm Governance`) with keyboard navigation, polite ARIA live announcements,
-  and a `<noscript>` fallback.
-- **`<5-Minute` Self-Hosted Quickstart (`#quickstart`):** High-contrast Evening
-  (`#202d28`) terminal card on Warm Paper (`#f3efe5`) with two tabs
-  (`Docker Compose Quickstart` vs. `Existing Hermes v1.0 Host`) and an
-  acknowledged `RadhouseIcons` copy control (`clipboard` → hand-drawn `check` +
-  live status).
-- **Interactive Private-Takeover Browser Simulator (`#browser`):** Pure
-  client-side, zero-network, CSP-safe inline-SVG state machine
-  (`browser-demo.js`) walking through `Agent browsing` → `Take control privately`
-  (terracotta Private shield hiding frames, page structure, and downloads) →
-  `Fill from Vault` (`0` secret bytes in model context) → `Let agent observe` →
-  `Return to agent` (session rotation and cleared private history), paired with
-  a `<noscript>` `<details>` walkthrough when JavaScript is disabled.
-- **Defense-in-Depth Containment (`#containment`):** Four architectural cards
-  contrasting container/microVM browser isolation, public-only browser egress,
-  bounded 50 MB+ Library reads, and secret-scrubbed human Terminal against
-  tool-level prompt fences.
-- **Calm Governance (`#governance`):** Interactive Standing Responsibility card
-  specimen (`Confirm`, `Snooze`, `Pause responsibility`, `Reset`) demonstrating
-  explicit read scope, coverage caveats, and quiet-hours discipline.
-- **Personal Workspace & Characters (`#workspace`, `#characters`):** Live
-  interactive **Warm Paper ↔ Evening + 4-accent (`Fern`, `Clay`, `Tide`, `Plum`)**
-  workspace theme studio with screen-reader status announcements, native Hermes
-  v1.0 feature highlights, the 3D Blender **Echo** continuous shuffled video
-  centerpiece (`echo.js`), and the native `<dialog id="character-gallery">`
-  modal (`gallery.js`).
+- **Act 1 — Header & Hero (`#top`):** Brand wordmark (`radhouse-logo.svg`),
+  plain primary navigation, human-first headline and actions, and the warm
+  interactive **One conversation, over time** sun/moon/notebook stage
+  (`#conversation-example` in `journey.js`: `Talk`, `Reply`, `Away`, `Return`)
+  with keyboard navigation, polite ARIA live announcements, and a `<noscript>`
+  fallback.
+- **Act 2 — The Why (`#why`):** Names the 2026 shift toward always-on personal
+  agents (Grok Bot, Meta's Muse, OpenAI's Dots) and frames the ownership seam—
+  whose house the assistant lives in—paired with three human promises (*A place
+  of your own*, *The right to close the door*, *Calm by default*).
+- **Act 3 — Proof You Can Touch (`#browser`, `#workspace`, `#characters`,
+  `#governance`):**
+  - **Private Takeover Browser Simulator (`#browser`):** Zero-network, CSP-safe
+    inline-SVG state machine (`browser-demo.js`) walking through `Agent
+    browsing` → `Take control privately` → `Fill from Vault` (`0` secret bytes
+    in model context) → `Let agent observe` → `Return to agent`, paired with a
+    `<noscript>` `<details>` walkthrough.
+  - **Calm Workspace & Familiar Face (`#workspace`, `#characters`):** Live
+    interactive **Warm Paper ↔ Evening + 4-accent (`Fern`, `Clay`, `Tide`,
+    `Plum`)** workspace studio, transparent *About You* / live streaming &
+    trustworthy Stop / installable web app highlights, the 3D Blender **Echo**
+    continuous shuffled video centerpiece (`echo.js`), and the native
+    `<dialog id="character-gallery">` modal (`gallery.js`).
+  - **Calm Governance (`#governance`):** Interactive Standing Responsibility
+    specimen (`Confirm`, `Snooze`, `Pause responsibility`, `Reset`) showing
+    explicit read scope, honest coverage caveats, and quiet-hours discipline.
+- **Act 4 — The Engineering Truth (`#boundaries`):** Interactive 4-tab
+  **Containment Boundary Diagram** (`#boundary-diagram` in `journey.js`:
+  `Boundary`, `Private Takeover`, `Public-Only Egress`, `Calm Governance`),
+  paired with the Hermes v1.0 external-boundary note and four architectural
+  proof cards (container/microVM isolation, public-only browser egress, bounded
+  50 MB+ Library reads, secret-scrubbed human terminal).
+- **Act 5 — Bring It Home (`#quickstart`, `#contribute`):** High-contrast
+  Evening (`#202d28`) two-tab quickstart terminal (`Docker Compose Quickstart`
+  vs. `Existing Hermes v1.0 Host`) with acknowledged `RadhouseIcons` copy
+  control, model-provider independence footnote, and Apache-2.0 open invitation.
 - **SEO, Open Graph & Privacy:** Metadata-stripped `1200×630` `og-card.png`
   (`summary_large_image`), `SoftwareApplication` JSON-LD, repository links on
   `main`, and a 1-click footer `Analytics: On/Off` opt-out button wired to

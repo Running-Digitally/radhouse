@@ -78,11 +78,12 @@ try {
     const visibleFallback = [...document.querySelectorAll('.sim-fallback')].some(el => el.getBoundingClientRect().height > 0);
     const noJsBanner = visibleText.includes('no JavaScript required');
 
-    // Internal engineering jargon check in visible page text
+    // Internal engineering jargon & retired phrasing check in visible page text
     const bannedJargon = [
       'Topology A2+', 'DW-3', 'DW-2', 'ADR-0005', 'pre_tool_call', '409 Fenced',
       'VaultBridge', 'space_guest.py', 'radhouse-sidecard', 'container-browser-v1',
-      'space-browser-v1', 'public_proxy.py', 'fcntl.flock', 'previous_page'
+      'space-browser-v1', 'public_proxy.py', 'fcntl.flock', 'previous_page',
+      'Guardian Angel'
     ];
     const leakedJargon = bannedJargon.filter(term => visibleText.includes(term));
 
@@ -140,7 +141,21 @@ try {
   });
   assert.deepEqual(ogDim, { w: 1200, h: 630 }, 'og-card.png must decode at 1200x630');
 
-  // 2. Hero Containment Boundary 4-tab diagram
+  // 2a. Hero Conversation Over Time 4-tab stage
+  assert.equal(await page.locator('#conversation-example').getAttribute('data-step'), '0');
+  await page.locator('#journey-talk').focus();
+  await page.keyboard.press('ArrowRight');
+  assert.equal(await page.locator('#conversation-example').getAttribute('data-step'), '1');
+  assert.equal(await page.locator('#journey-reply').getAttribute('aria-selected'), 'true');
+  assert.equal(await page.locator('#journey-panel-reply').isVisible(), true);
+  assert.ok((await page.locator('#journey-status').textContent()).includes('Stage 2 of 4'));
+  await page.keyboard.press('End');
+  assert.equal(await page.locator('#conversation-example').getAttribute('data-step'), '3');
+  await page.locator('#conversation-example .journey-next').click();
+  assert.equal(await page.locator('#conversation-example').getAttribute('data-step'), '0');
+
+  // 2b. Act 4 Containment Boundary 4-tab diagram
+  await page.locator('#boundary-diagram').scrollIntoViewIfNeeded();
   assert.equal(await page.locator('#boundary-diagram').getAttribute('data-step'), '0');
   await page.locator('#boundary-tab-0').focus();
   await page.keyboard.press('ArrowRight');
@@ -294,6 +309,8 @@ try {
       ['Hero H1', '#page-title', 3.0],
       ['Hero lede', '.lede', 4.5],
       ['Primary CTA', '.opening-actions .primary', 4.5],
+      ['Why narrative lede', '.why-lede', 4.5],
+      ['Promise card body', '.promise-card > p:not(.promise-foot)', 4.5],
       ['Quickstart code', '#qs-code-docker', 4.5],
       ['Quickstart note', '.terminal-note', 4.5],
       ['Private badge', '#sim-owner-badge', 4.5],
@@ -357,7 +374,8 @@ try {
   const noJsPage = await noJsContext.newPage();
   const noJsResp = await noJsPage.goto(`${origin}/__qa/no-js`, { waitUntil: 'load' });
   assert.equal(noJsResp.status(), 200);
-  assert.ok((await noJsPage.locator('.no-script-note').textContent()).includes('Four containment layers'));
+  assert.ok((await noJsPage.locator('#conversation-example .no-script-note').textContent()).includes('private web conversation'));
+  assert.ok((await noJsPage.locator('#boundary-diagram .no-script-note').textContent()).includes('Four containment layers'));
   assert.equal(await noJsPage.locator('#browser-takeover-fallback').isVisible(), true);
   await noJsPage.locator('#browser-takeover-fallback summary').click();
   assert.equal(await noJsPage.locator('#browser-takeover-fallback').getAttribute('open'), '');
