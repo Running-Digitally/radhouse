@@ -1,6 +1,18 @@
 "use strict";
 /* Interactive hero conversation scene & containment boundary diagram. Runs locally with zero network requests. */
 (() => {
+  const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+
+  function scrollTabIntoStrip(strip, tab) {
+    if (!strip || !tab || strip.scrollWidth <= strip.clientWidth) return;
+    const stripRect = strip.getBoundingClientRect();
+    const tabRect = tab.getBoundingClientRect();
+    const pad = 12;
+    if (tabRect.left >= stripRect.left + pad && tabRect.right <= stripRect.right - pad) return;
+    const targetLeft = Math.max(0, strip.scrollLeft + (tabRect.left - stripRect.left) - (strip.clientWidth - tabRect.width) / 2);
+    strip.scrollTo({ left: targetLeft, behavior: reducedMotion.matches ? 'auto' : 'smooth' });
+  }
+
   function bindStage({
     rootId,
     statusId,
@@ -12,6 +24,7 @@
   }) {
     const stage = document.getElementById(rootId);
     if (!stage) return;
+    const tabStrip = stage.querySelector('[role="tablist"]');
     const tabs = [...stage.querySelectorAll('[role="tab"]')];
     const panels = tabs.map(tab => document.getElementById(tab.getAttribute('aria-controls')));
     const next = stage.querySelector('.journey-next');
@@ -45,6 +58,7 @@
           }
         }));
       }
+      if (changed || focus) scrollTabIntoStrip(tabStrip, tabs[index]);
       if (focus) tabs[index]?.focus({ preventScroll: true });
     }
 

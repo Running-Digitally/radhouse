@@ -314,6 +314,12 @@ try {
       ['Quickstart code', '#qs-code-docker', 4.5],
       ['Quickstart note', '.terminal-note', 4.5],
       ['Private badge', '#sim-owner-badge', 4.5],
+      ['Private shield title', '.sim-fence-title', 4.5],
+      ['Private shield item', '.sim-fence-list li', 4.5],
+      ['Private shield pill', '.sim-fence-pill', 4.5],
+      ['Boundary node title', '.arch-node-title', 4.5],
+      ['Boundary node meta', '.arch-node-meta', 4.5],
+      ['Boundary wall pill', '.arch-wall-pill', 4.5],
       ['Containment card body', '.containment-card p', 4.5],
       ['Hermes contrast callout', '.hermes-contrast p', 4.5],
       ['Governance card quote', '.resp-specimen-quote p', 4.5],
@@ -333,8 +339,9 @@ try {
     assert.ok(item.pass, `WCAG AA contrast failure on ${item.name} (${item.selector}): ${item.val} < ${item.minRatio}`);
   }
 
-  // 9. Responsive zero horizontal overflow across [320, 390, 700, 900, 1280]
-  for (const width of [320, 390, 700, 900, 1280]) {
+  // 9. Responsive zero horizontal overflow across [320, 360, 390, 412, 700, 900, 1280]
+  const overflowWidths = [320, 360, 390, 412, 700, 900, 1280];
+  for (const width of overflowWidths) {
     await page.setViewportSize({ width, height: 900 });
     const overflow = await page.evaluate(() => ({
       scrollWidth: document.documentElement.scrollWidth,
@@ -343,6 +350,156 @@ try {
     assert.ok(overflow.scrollWidth <= overflow.innerWidth,
       `Horizontal overflow at ${width}px: scrollWidth=${overflow.scrollWidth} > innerWidth=${overflow.innerWidth}`);
   }
+
+  // 9b. Dedicated Mobile Touch Context QA Suite (390x844 @2x touch)
+  const mobileContext = await browser.newContext({
+    viewport: { width: 390, height: 844 },
+    hasTouch: true,
+    isMobile: true,
+    deviceScaleFactor: 2
+  });
+  const mobilePage = await mobileContext.newPage();
+  const mobileCsp = [];
+  mobilePage.on('pageerror', err => pageErrors.push(`mobile: ${err.message}`));
+  mobilePage.on('console', msg => {
+    if (msg.type() === 'error') consoleErrors.push(`mobile: ${msg.text()}`);
+  });
+  await mobilePage.addInitScript(() => {
+    window.__mobileCspViolations = [];
+    document.addEventListener('securitypolicyviolation', e => {
+      window.__mobileCspViolations.push({
+        directive: e.effectiveDirective,
+        blockedURI: e.blockedURI
+      });
+    });
+  });
+
+  const mobileResp = await mobilePage.goto(origin, { waitUntil: 'networkidle' });
+  assert.equal(mobileResp.status(), 200);
+
+  const mobileInitial = await mobilePage.evaluate(() => {
+    const headerRect = document.getElementById('top').getBoundingClientRect();
+    const menuBtn = document.getElementById('nav-menu-btn');
+    const menuBtnRect = menuBtn.getBoundingClientRect();
+    const inlineStyles = document.querySelectorAll('[style], style').length;
+    const simSvgCount = document.querySelectorAll('.sim-svg').length;
+    const boundarySvgCount = document.querySelectorAll('.boundary-svg').length;
+    const convTabs = [...document.querySelectorAll('#conversation-example .journey-tabs button')]
+      .map(el => el.getBoundingClientRect().top);
+    const boundaryTabs = [...document.querySelectorAll('#boundary-diagram .journey-tabs button')]
+      .map(el => el.getBoundingClientRect().top);
+    const simStepTops = [...document.querySelectorAll('#browser-simulator .sim-steps button')]
+      .map(el => el.getBoundingClientRect().top);
+    const telemetryTops = [...document.querySelectorAll('#browser-simulator .sim-telemetry > div')]
+      .map(el => el.getBoundingClientRect().top);
+    const studioRailTops = [...document.querySelectorAll('#studio-preview .studio-rail .studio-nav-item')]
+      .map(el => el.getBoundingClientRect().top);
+    const terminalHeaderRect = document.querySelector('#quickstart-terminal .terminal-header').getBoundingClientRect();
+
+    const fontSizes = {
+      simDocTitle: parseFloat(getComputedStyle(document.querySelector('.layer-agent .sim-doc-title')).fontSize),
+      simDocCopy: parseFloat(getComputedStyle(document.querySelector('.layer-agent .sim-doc-copy')).fontSize),
+      simPanelTitle: parseFloat(getComputedStyle(document.querySelector('.layer-agent .sim-panel-title')).fontSize),
+      archTitle: parseFloat(getComputedStyle(document.querySelector('.boundary-arch .arch-node-title')).fontSize),
+      archMeta: parseFloat(getComputedStyle(document.querySelector('.boundary-arch .arch-node-meta')).fontSize)
+    };
+
+    const targetSelectors = [
+      '#nav-menu-btn',
+      '.opening-actions .primary',
+      '.opening-actions .secondary-cta',
+      '#sim-next-action',
+      '#resp-confirm-btn',
+      '#qs-copy-btn',
+      '#analytics-opt-out'
+    ];
+    const touchTargets = targetSelectors.map(sel => {
+      const rect = document.querySelector(sel).getBoundingClientRect();
+      return { sel, width: Math.round(rect.width), height: Math.round(rect.height) };
+    });
+
+    return {
+      scrollWidth: document.documentElement.scrollWidth,
+      innerWidth: window.innerWidth,
+      headerHeight: Math.round(headerRect.height),
+      menuBtnWidth: Math.round(menuBtnRect.width),
+      menuBtnHeight: Math.round(menuBtnRect.height),
+      inlineStyles,
+      simSvgCount,
+      boundarySvgCount,
+      convTabSpread: Math.max(...convTabs) - Math.min(...convTabs),
+      boundaryTabSpread: Math.max(...boundaryTabs) - Math.min(...boundaryTabs),
+      simStepSpread: Math.max(...simStepTops) - Math.min(...simStepTops),
+      telemetryFirstRowDiff: Math.abs(telemetryTops[0] - telemetryTops[1]),
+      studioRailSpread: Math.max(...studioRailTops) - Math.min(...studioRailTops),
+      terminalHeaderHeight: Math.round(terminalHeaderRect.height),
+      fontSizes,
+      touchTargets
+    };
+  });
+
+  assert.ok(mobileInitial.scrollWidth <= mobileInitial.innerWidth,
+    `Mobile overflow on initial load: ${mobileInitial.scrollWidth} > ${mobileInitial.innerWidth}`);
+  assert.ok(mobileInitial.headerHeight <= 80,
+    `Mobile header must stay compact (<= 80px), got ${mobileInitial.headerHeight}px`);
+  assert.ok(mobileInitial.menuBtnWidth >= 44 && mobileInitial.menuBtnHeight >= 44,
+    `Mobile Menu button must be >= 44x44px, got ${mobileInitial.menuBtnWidth}x${mobileInitial.menuBtnHeight}`);
+  assert.equal(mobileInitial.inlineStyles, 0, 'Mobile view must have zero inline styles');
+  assert.equal(mobileInitial.simSvgCount, 0, 'Shrunk desktop .sim-svg must be replaced with responsive HTML');
+  assert.equal(mobileInitial.boundarySvgCount, 0, 'Shrunk desktop .boundary-svg must be replaced with responsive HTML');
+  assert.ok(mobileInitial.convTabSpread <= 2,
+    `Conversation tabs must stay on a single row on mobile (spread=${mobileInitial.convTabSpread})`);
+  assert.ok(mobileInitial.boundaryTabSpread <= 2,
+    `Boundary tabs must stay on a single row on mobile (spread=${mobileInitial.boundaryTabSpread})`);
+  assert.ok(mobileInitial.simStepSpread <= 2,
+    `Simulator step pills must stay on a single horizontal row on mobile (spread=${mobileInitial.simStepSpread})`);
+  assert.ok(mobileInitial.telemetryFirstRowDiff <= 2,
+    `Simulator telemetry must stay 2-column on 390px mobile (diff=${mobileInitial.telemetryFirstRowDiff})`);
+  assert.ok(mobileInitial.studioRailSpread <= 2,
+    `Workspace studio rail must stay on a single horizontal row on mobile (spread=${mobileInitial.studioRailSpread})`);
+  assert.ok(mobileInitial.terminalHeaderHeight <= 74,
+    `Quickstart terminal header must stay compact (<= 74px), got ${mobileInitial.terminalHeaderHeight}px`);
+  for (const [label, size] of Object.entries(mobileInitial.fontSizes)) {
+    assert.ok(size >= 12, `Mobile diagram text ${label} must be >= 12px, got ${size}px`);
+  }
+  for (const t of mobileInitial.touchTargets) {
+    assert.ok(t.height >= 44, `Mobile touch target ${t.sel} must be >= 44px tall, got ${t.height}px`);
+  }
+
+  // Mobile navigation sheet open -> tap anchor link -> auto-close
+  await mobilePage.locator('#nav-menu-btn').tap();
+  await mobilePage.waitForFunction(() => document.getElementById('site-menu').matches(':popover-open'));
+  assert.equal(await mobilePage.locator('#nav-menu-btn').getAttribute('aria-expanded'), 'true');
+  await mobilePage.locator('#site-menu a[href="#browser"]').tap();
+  await mobilePage.waitForFunction(() => !document.getElementById('site-menu').matches(':popover-open'));
+  assert.equal(await mobilePage.locator('#nav-menu-btn').getAttribute('aria-expanded'), 'false');
+
+  // Re-open and close via close button
+  await mobilePage.locator('#top').scrollIntoViewIfNeeded();
+  await mobilePage.locator('#nav-menu-btn').tap();
+  await mobilePage.waitForFunction(() => document.getElementById('site-menu').matches(':popover-open'));
+  await mobilePage.locator('#site-menu-close').tap();
+  await mobilePage.waitForFunction(() => !document.getElementById('site-menu').matches(':popover-open'));
+
+  // Step through all 5 browser simulator states on mobile touch
+  await mobilePage.locator('#browser').scrollIntoViewIfNeeded();
+  for (const expected of ['private', 'vault', 'observe', 'returned', 'agent']) {
+    await mobilePage.locator('#sim-next-action').tap();
+    assert.equal(await mobilePage.locator('#browser-simulator').getAttribute('data-sim-state'), expected);
+  }
+
+  const mobilePostOverflow = await mobilePage.evaluate(() => ({
+    scrollWidth: document.documentElement.scrollWidth,
+    innerWidth: window.innerWidth,
+    inlineStyles: document.querySelectorAll('[style], style').length,
+    csp: window.__mobileCspViolations
+  }));
+  assert.ok(mobilePostOverflow.scrollWidth <= mobilePostOverflow.innerWidth,
+    `Mobile overflow after interactions: ${mobilePostOverflow.scrollWidth} > ${mobilePostOverflow.innerWidth}`);
+  assert.equal(mobilePostOverflow.inlineStyles, 0, 'Mobile interactions must not inject inline styles');
+  mobileCsp.push(...mobilePostOverflow.csp);
+  assert.deepEqual(mobileCsp, [], `Mobile CSP violations: ${JSON.stringify(mobileCsp)}`);
+  await mobileContext.close();
 
   // Gather CSP violations observed across all interactions
   const observedCsp = await page.evaluate(() => window.__cspViolations);
@@ -402,7 +559,10 @@ try {
     icons: audit.iconNames.length,
     ogCard: ogDim,
     contrastChecks: contrastReport.map(c => `${c.name}: ${c.val}:1`),
-    viewports: [320, 390, 700, 900, 1280],
+    viewports: overflowWidths,
+    mobileHeaderHeight: mobileInitial.headerHeight,
+    mobileTerminalHeaderHeight: mobileInitial.terminalHeaderHeight,
+    mobileTouchTargets: mobileInitial.touchTargets,
     selfDescribingChromeCount: audit.presentChrome.length,
     leakedJargonCount: audit.leakedJargon.length,
     cspViolations: 0,

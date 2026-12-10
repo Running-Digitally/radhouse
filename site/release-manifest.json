@@ -1,11 +1,11 @@
 {
-  "prepared_date": "2026-12-09",
+  "prepared_date": "2026-12-10",
   "worker": "radhouserunningdigitallycom",
   "public_url": "https://radhouse.runningdigitally.com/",
   "files": {
     "404.html": {
-      "bytes": 1593,
-      "sha256": "7e1906a96a95ed4f6dddfe28b42169bf84ac581b7820532e03aba09279cdad5e"
+      "bytes": 1613,
+      "sha256": "8c3c571b489764b6d352f134c30e4641e291cddb4ae387a8b3ee2f8e70a6858c"
     },
     "_headers": {
       "bytes": 352,
@@ -20,8 +20,8 @@
       "sha256": "5db225369580561c099a22c5c488b0b8003634f935ab28fbbcc612b4b337818f"
     },
     "browser-demo.js": {
-      "bytes": 21084,
-      "sha256": "6710eec9585f70b96bd1c44d3b1e906f40a07168442a03043eb00fcd6081e99f"
+      "bytes": 23380,
+      "sha256": "752faed0b061fb8026eee1b1cfd8dce6ec2eefc974b6b47a7f92dc283e09b356"
     },
     "characters/aster.webp": {
       "bytes": 72714,
@@ -104,8 +104,8 @@
       "sha256": "36dbe866020eda6888ec222902d1cf34037f7c1647d8e8db1c7e83df35b1f3f7"
     },
     "demos.css": {
-      "bytes": 31580,
-      "sha256": "7e6dde1446f2e34310a90521500d44a54e48cac8b65f343bab12fb5bb9b57743"
+      "bytes": 40232,
+      "sha256": "2608a51a2888ebe2098349cd4473178d61cc88b9497a8183729fce08b300b2c0"
     },
     "echo.js": {
       "bytes": 5659,
@@ -116,20 +116,20 @@
       "sha256": "177b88ce1a3f24b3a9fd38043aa34f7a17906d6c7c14cfab813545df07204439"
     },
     "gallery.css": {
-      "bytes": 9442,
-      "sha256": "97b1799be089b67a66dd2a0ba8089a9ef531a6b759cae379988f1fa3f7321c78"
+      "bytes": 9818,
+      "sha256": "5f872d249417a01d627042266016b550dacb4df8212ce1e500fa17dea67e668e"
     },
     "gallery.js": {
       "bytes": 8719,
       "sha256": "e7cc31df016eb6fa25d9e9c2030edb08a4c75c9d36023319fff4b39f56481f8a"
     },
     "index.html": {
-      "bytes": 66543,
-      "sha256": "834959a7f03c3a50f62eb9a0100918670a8befc043e653db3a2fce8df882e069"
+      "bytes": 63403,
+      "sha256": "4cf604f88380c502abe1a9fe5932075f62ce35832595805d60c6fef6e6475363"
     },
     "journey.js": {
-      "bytes": 4688,
-      "sha256": "7106554ed3d061d175e4d9a92f5941cd5b412719324b722381947796c0205264"
+      "bytes": 5467,
+      "sha256": "e31fedf68446202c75afa127568a7d6b392b27705f0078cc19e7446ee000ad9a"
     },
     "og-card.png": {
       "bytes": 75835,
@@ -152,8 +152,8 @@
       "sha256": "1047da30a00e6d2383133a2dd8dea305d8387fc8cfa44372323b31c5aff969f5"
     },
     "styles.css": {
-      "bytes": 21882,
-      "sha256": "99ac163ed0e670157c7f411ce7d5c8f494ccf41232a4b143171a018184a32e62"
+      "bytes": 26581,
+      "sha256": "d652d8741d994b13f5cb00d614eb37f49317ac8339a7329b87bbcde0b46295d9"
     },
     "vendor/POSTHOG-LICENSE.txt": {
       "bytes": 21548,
@@ -164,5 +164,5 @@
       "sha256": "2c14307d97092d9587b5fdde4858437a8c970682d2c35a6158a3fb0afa6ccb96"
     }
   },
-  "release": "2026-12-09-wave3-design-principles"
+  "release": "2026-12-10-mobile-first"
 }

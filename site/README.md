@@ -11,8 +11,9 @@ Local preview verification runs before any Cloudflare rollout is authorized.
 ## Structure
 
 - **Act 1 — Header & Hero (`#top`):** Brand wordmark (`radhouse-logo.svg`),
-  plain primary navigation, human-first headline and actions, and the warm
-  interactive **One conversation, over time** sun/moon/notebook stage
+  single-tree responsive primary navigation (inline on desktop, compact
+  top-layer popover sheet on mobile), human-first headline and actions, and the
+  warm interactive **One conversation, over time** sun/moon/notebook stage
   (`#conversation-example` in `journey.js`: `Talk`, `Reply`, `Away`, `Return`)
   with keyboard navigation, polite ARIA live announcements, and a `<noscript>`
   fallback.
@@ -23,10 +24,12 @@ Local preview verification runs before any Cloudflare rollout is authorized.
 - **Act 3 — Proof You Can Touch (`#browser`, `#workspace`, `#characters`,
   `#governance`):**
   - **Private Takeover Browser Simulator (`#browser`):** Zero-network, CSP-safe
-    inline-SVG state machine (`browser-demo.js`) walking through `Agent
-    browsing` → `Take control privately` → `Fill from Vault` (`0` secret bytes
-    in model context) → `Let agent observe` → `Return to agent`, paired with a
-    `<noscript>` `<details>` walkthrough.
+    responsive HTML+CSS state machine (`browser-demo.js`) using container
+    queries (side-by-side on desktop, legible full-width stack with a
+    single-row scrollable step strip and compact 2×2 telemetry on mobile)
+    walking through `Agent browsing` → `Take control privately` → `Fill from
+    Vault` (`0` secret bytes in model context) → `Let agent observe` → `Return
+    to agent`, paired with a `<noscript>` `<details>` walkthrough.
   - **Calm Workspace & Familiar Face (`#workspace`, `#characters`):** Live
     interactive **Warm Paper ↔ Evening + 4-accent (`Fern`, `Clay`, `Tide`,
     `Plum`)** workspace studio, transparent *About You* / live streaming &
@@ -39,9 +42,11 @@ Local preview verification runs before any Cloudflare rollout is authorized.
 - **Act 4 — The Engineering Truth (`#boundaries`):** Interactive 4-tab
   **Containment Boundary Diagram** (`#boundary-diagram` in `journey.js`:
   `Boundary`, `Private Takeover`, `Public-Only Egress`, `Calm Governance`),
-  paired with the Hermes v1.0 external-boundary note and four architectural
-  proof cards (container/microVM isolation, public-only browser egress, bounded
-  50 MB+ Library reads, secret-scrubbed human terminal).
+  rendered as a container-query responsive HTML+CSS architecture diagram
+  (vertical isolation wall on desktop, legible horizontal divider stack on
+  mobile), paired with the Hermes v1.0 external-boundary note and four
+  architectural proof cards (container/microVM isolation, public-only browser
+  egress, bounded 50 MB+ Library reads, secret-scrubbed human terminal).
 - **Act 5 — Bring It Home (`#quickstart`, `#contribute`):** High-contrast
   Evening (`#202d28`) two-tab quickstart terminal (`Docker Compose Quickstart`
   vs. `Existing Hermes v1.0 Host`) with acknowledged `RadhouseIcons` copy
@@ -93,7 +98,11 @@ python3.14 scripts/public_privacy.py --source .
 git diff --check -- site
 ```
 
-Run the Playwright walkthrough suites against `site/preview.py`:
+Run the Playwright walkthrough suites against `site/preview.py` (including
+`site-walkthrough.mjs`'s dedicated `390×844` touch mobile QA suite checking
+header height, popover drawer behavior, diagram legibility, single-row tabs,
+2×2 telemetry, `>= 44px` touch targets, and zero horizontal overflow from
+`320px` to `1280px`):
 
 ```sh
 RADHOUSE_PLAYWRIGHT_MODULE=/absolute/path/to/playwright/index.mjs \
