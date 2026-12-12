@@ -82,7 +82,7 @@ try {
   await page.getByRole('button', { name: 'Pause Echo', exact: true }).click();
   assert.equal(await page.locator('[data-echo-avatar]').getAttribute('data-echo-phase'), 'neutral');
   await page.getByRole('button', { name: 'Play Echo', exact: true }).click();
-  await page.getByRole('link', { name: 'Explore Signal Station characters', exact: true }).click();
+  await page.getByRole('link', { name: 'Echo Signal Station', exact: true }).click();
   assert.equal(await page.locator('[data-echo-avatar]').getAttribute('data-echo-phase'), 'neutral');
   await page.getByRole('button', { name: 'Preview Echo', exact: true }).click();
   await page.waitForFunction(() => document.querySelector('.gallery-portrait-frame').dataset.echoPhase === 'playing');
@@ -97,7 +97,7 @@ try {
   await page.locator('#gallery-close').press('Escape');
   await page.waitForFunction(() => document.querySelectorAll('#character-gallery video').length === 0);
   assert.equal(await page.locator('#character-gallery video').count(), 0, 'Closing must release all gallery players');
-  assert.equal(await page.getByRole('link', { name: 'Explore Signal Station characters', exact: true }).evaluate(link => link === document.activeElement), true);
+  assert.equal(await page.getByRole('link', { name: 'Echo Signal Station', exact: true }).evaluate(link => link === document.activeElement), true);
 
   for (const width of [320, 390, 700, 900, 901, 1280]) {
     await page.setViewportSize({ width, height: 900 });
@@ -124,7 +124,7 @@ try {
       await page.screenshot({ path: `${output}/echo-card-mobile.png` });
       await page.locator('#characters').screenshot({ path: `${output}/echo-card-detail.png` });
     }
-    await page.getByRole('link', { name: 'Explore Signal Station characters', exact: true }).click();
+    await page.getByRole('link', { name: 'Echo Signal Station', exact: true }).click();
     await page.getByRole('button', { name: 'Preview Echo', exact: true }).click();
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     assert.ok(await page.locator('#character-gallery').evaluate(dialog => dialog.scrollWidth <= dialog.clientWidth));
@@ -133,7 +133,7 @@ try {
   }
 
   await page.emulateMedia({ reducedMotion: 'reduce' });
-  await page.getByRole('link', { name: 'Explore Signal Station characters', exact: true }).click();
+  await page.getByRole('link', { name: 'Echo Signal Station', exact: true }).click();
   await page.getByRole('button', { name: 'Preview Echo', exact: true }).click();
   assert.ok(await page.locator('.echo-avatar').evaluateAll(hosts => hosts.every(host =>
     host.dataset.echoPhase === 'neutral' && [...host.querySelectorAll('video')].every(video => video.paused && !video.classList.contains('is-active')))));

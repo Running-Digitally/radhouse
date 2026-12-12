@@ -1,26 +1,17 @@
 # Radhouse public site hosting
 
-Updated 6 October 2026. Owner: Satish. The owner approved the reviewed redesign,
-Personal PostHog verification, GitHub merge and Cloudflare public rollout.
-The frozen artifact is recorded in `release-manifest.json`. The owner requested
-the live-browser feature update on 7 October; its bounded source and publication
-scope is recorded in `RELEASE-2026-10-08-BROWSER.md` (UTC preparation date).
+The December 2026 update adds a responsive product tour, setup guidance and
+search discovery files. [Site documentation](README.md) covers the current
+browser checks. The [release manifest](release-manifest.json) describes the
+source files for this revision. Deployment receipts record the version
+actually serving traffic.
 
-The owner requested a further current-build update on 8 October (Toronto).
-[Its release receipt](RELEASE-2026-10-08-WORKSPACE.md) records the browser-control
-evidence, activated workspace status, platform icons, character gallery and
-publication checks.
+The October releases are documented separately.
 
-For this 8 October release, the owner explicitly requested an independent
-self-review instead of GitHub Codex review. The completed review is recorded in
-[REVIEW-2026-10-08-WORKSPACE.md](REVIEW-2026-10-08-WORKSPACE.md).
-
-The owner requested Echo's approved A/B/C videos on the public website on
-9 October (Toronto), then revised the local preview to feature Echo between
-smaller static companions and continuously shuffle videos without waits.
-[The Echo release receipt](RELEASE-2026-10-09-ECHO.md) records the media,
-layout and browser checks. This revision is awaiting owner design feedback;
-PR #86 has not been merged or published.
+- [Browser controls](RELEASE-2026-10-08-BROWSER.md)
+- [Workspace review](REVIEW-2026-10-08-WORKSPACE.md)
+- [Workspace changes](RELEASE-2026-10-08-WORKSPACE.md)
+- [Echo gallery](RELEASE-2026-10-09-ECHO.md)
 
 ## Hosting contract
 
@@ -48,8 +39,9 @@ changes to DNS, access, bindings or any other Worker.
 
 ## Validate the artifact
 
-There is no compilation. HTML, CSS, JavaScript, SVGs, PNG screenshots, WebP portraits, MP4/WebM clips and the pinned, licensed
-PostHog SDK are committed as the deployable artifact. Run the targeted checks
+There is no compilation. The deployable artifact includes HTML, CSS, JavaScript,
+SVGs, WebP images, a PNG sharing card, MP4/WebM clips, search and discovery
+files and the pinned, licensed PostHog SDK. Run the targeted checks
 in [README.md](README.md), review desktop and narrow layouts and exercise
 keyboard, reduced-motion, disclosures, error recovery and external links.
 Serve with `python3 site/preview.py` to test the actual security headers.
@@ -68,30 +60,25 @@ database, runtime variables or application server are needed.
 
 ## Release
 
-1. Freeze the reviewed `public/` directory and record a per-file SHA-256 manifest.
-2. Sign in to Cloudflare and open the existing `radhouserunningdigitallycom`
-   Worker. Confirm its custom domain is `radhouse.runningdigitally.com`.
-3. Retain the current deployment ID for rollback.
-4. Direct-upload all contents of `public/` as a new deployment, preserving the
-   relative paths, including `characters/`, `vendor/`, `_headers` and `404.html`.
-5. Verify the Worker endpoint first, then the custom domain. Compare every
-   served artifact to the frozen manifest, including the response headers.
-6. Check public interactions, anonymous project links, 404 status, PostHog
-   events with `site=radhouse.runningdigitally.com` and `environment=production`,
-   in personal project 1. Session replay viewing requires separate authorization;
-   it is not a prerequisite for checking tagged ingestion.
-
-No deploy configuration is added, and no second Worker should be created. The
-owner authorized committing this review, opening a draft PR, merging it, and
-performing the public Cloudflare rollout. Upload the artifact from merged source.
+1. Prepare the reviewed, merged commit with the Radhouse Cloudflare release
+   helper. Check the exported files against the manifest and run the dry run.
+2. Verify the existing production domain and run preflight. Record the
+   active version for rollback and confirm that there are no bindings.
+3. After release authorization, upload the frozen static assets as a Worker
+   version and promote it on the existing Worker. Preserve nested directories,
+   including `.well-known/`, and the `_headers` policy.
+4. Verify every asset, response headers and a genuine 404 on both endpoints.
+   Review any Cloudflare changes to the public robots response separately.
+5. Exercise the public tour and installation answers, test anonymous links
+   and repeat mobile and desktop Lighthouse checks. Access to private
+   analytics or replay data requires separate authorization.
 
 ## Rollback
 
-Promote the previous known-good deployment in this Worker's deployment history
-when available. If the static uploader does not expose its prior deployment ID,
-retain a verified archive of the pre-release public files and restore it through
-the same uploader. Keep the same custom domain, DNS, bindings and access. Verify
-both endpoints and served hashes again after rollback.
+Keep the release receipt and previous deployment reference. If restoration
+is authorized, confirm the affected version still serves traffic before
+promoting the previous version. Recheck both endpoints and policy headers.
+Keep the same custom domain, DNS, bindings and access.
 
 ## DNS cache troubleshooting
 
