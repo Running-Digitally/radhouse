@@ -22,6 +22,7 @@ function allowed() {
 
 function renderToggle(announce = false) {
   if (!toggleBtn) return;
+  toggleBtn.hidden = false;
   const blockedByBrowser = browserBlocked();
   const disabled = blockedByBrowser || isOptedOut();
   toggleBtn.setAttribute('aria-pressed', String(disabled));
@@ -41,10 +42,10 @@ function linkPlacement(link) {
     ['.opening', 'opening'],
     ['#quickstart', 'quickstart'],
     ['#browser', 'browser'],
-    ['#containment', 'containment'],
+    ['#boundaries', 'containment'],
     ['#governance', 'governance'],
     ['#workspace', 'workspace'],
-    ['#contribute', 'contribute']
+    ['#why', 'why']
   ]) {
     if (link.closest(selector)) return placement;
   }
@@ -97,12 +98,7 @@ async function start() {
     capture('$pageview', { $current_url: safeUrl(location.href) });
 
     const permitted = new Set([
-      'boundary_step_selected',
-      'quickstart_tab_selected',
       'quickstart_copied',
-      'browser_demo_step_selected',
-      'governance_action_clicked',
-      'workspace_theme_selected',
       'conversation_example_step_selected'
     ]);
     window.addEventListener('radhouse:interaction', event => {
@@ -132,7 +128,7 @@ async function start() {
         }
       }
     }, { threshold: .2 });
-    document.querySelectorAll('#quickstart, #browser, #containment, #governance, #workspace, #contribute').forEach(section => {
+    document.querySelectorAll('#workspace, #browser, #governance, #boundaries, #quickstart, #why').forEach(section => {
       if (section.id) observer.observe(section);
     });
     let activeSeconds = 0;

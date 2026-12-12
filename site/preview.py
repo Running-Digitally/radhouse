@@ -9,10 +9,14 @@ PUBLIC = Path(__file__).resolve().parent / "public"
 HEADERS = [line.strip().split(": ", 1) for line in (PUBLIC / "_headers").read_text().splitlines() if line.startswith("  ")]
 REDUCED_STYLESHEETS = {
     "/__qa/reduced.css": "styles.css",
-    "/__qa/reduced-demos.css": "demos.css",
     "/__qa/reduced-gallery.css": "gallery.css",
     "/__qa/reduced-icons.css": "platform-icons.css",
 }
+
+
+class PreviewServer(ThreadingHTTPServer):
+    # Browsers open a burst of parallel asset connections during a cold load.
+    request_queue_size = 64
 
 
 class Preview(SimpleHTTPRequestHandler):
@@ -73,4 +77,4 @@ class Preview(SimpleHTTPRequestHandler):
 if __name__ == "__main__":
     port = int(os.environ.get("RADHOUSE_PREVIEW_PORT", "8931"))
     print(f"Radhouse preview: http://127.0.0.1:{port}/?analytics=preview", flush=True)
-    ThreadingHTTPServer(("127.0.0.1", port), Preview).serve_forever()
+    PreviewServer(("127.0.0.1", port), Preview).serve_forever()

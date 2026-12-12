@@ -1,125 +1,223 @@
-"use strict";
-/* Interactive hero conversation scene & containment boundary diagram. Runs locally with zero network requests. */
+'use strict';
+
 (() => {
-  const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
-
-  function scrollTabIntoStrip(strip, tab) {
-    if (!strip || !tab || strip.scrollWidth <= strip.clientWidth) return;
-    const stripRect = strip.getBoundingClientRect();
-    const tabRect = tab.getBoundingClientRect();
-    const pad = 12;
-    if (tabRect.left >= stripRect.left + pad && tabRect.right <= stripRect.right - pad) return;
-    const targetLeft = Math.max(0, strip.scrollLeft + (tabRect.left - stripRect.left) - (strip.clientWidth - tabRect.width) / 2);
-    strip.scrollTo({ left: targetLeft, behavior: reducedMotion.matches ? 'auto' : 'smooth' });
+  const find = selector => document.querySelector(selector);
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+  const menu = find('#nav-menu-btn');
+  const nav = menu.closest('nav');
+  const mobile = matchMedia('(max-width: 760px)');
+  function toggleMenu(open) {
+    menu.setAttribute('aria-expanded', String(open));
   }
-
-  function bindStage({
-    rootId,
-    statusId,
-    artDescId,
-    actions,
-    descriptions,
-    announcementPrefix,
-    eventName
-  }) {
-    const stage = document.getElementById(rootId);
-    if (!stage) return;
-    const tabStrip = stage.querySelector('[role="tablist"]');
-    const tabs = [...stage.querySelectorAll('[role="tab"]')];
-    const panels = tabs.map(tab => document.getElementById(tab.getAttribute('aria-controls')));
-    const next = stage.querySelector('.journey-next');
-    const status = document.getElementById(statusId);
-    const artDesc = document.getElementById(artDescId);
-    let selected = 0;
-
-    function select(index, focus = false, source = 'step') {
-      const changed = selected !== index;
-      selected = index;
-      stage.dataset.step = String(index);
-      tabs.forEach((tab, i) => {
-        tab.setAttribute('aria-selected', String(i === index));
-        tab.tabIndex = i === index ? 0 : -1;
-        if (panels[i]) panels[i].hidden = i !== index;
-      });
-      if (next) {
-        const label = next.querySelector('.action-label');
-        const arrow = next.querySelector('[aria-hidden]');
-        if (label) label.textContent = actions[index];
-        if (arrow) arrow.textContent = index === tabs.length - 1 ? '↺' : '→';
-      }
-      if (artDesc && descriptions[index]) artDesc.textContent = descriptions[index];
-      if (changed) {
-        const heading = panels[index]?.querySelector('h2, h3')?.textContent || '';
-        if (status) status.textContent = `${announcementPrefix} ${index + 1} of ${tabs.length}. ${heading}`;
-        window.dispatchEvent(new CustomEvent('radhouse:interaction', {
-          detail: {
-            name: eventName,
-            properties: { step: tabs[index]?.dataset.stepName || String(index), source }
-          }
-        }));
-      }
-      if (changed || focus) scrollTabIntoStrip(tabStrip, tabs[index]);
-      if (focus) tabs[index]?.focus({ preventScroll: true });
-    }
-
-    const controls = stage.querySelector('.journey-controls');
-    if (controls) controls.hidden = false;
-    if (next) {
-      next.hidden = false;
-      next.addEventListener('click', () => select((selected + 1) % tabs.length, false, 'next'));
-    }
-
-    tabs.forEach((tab, index) => {
-      tab.addEventListener('click', () => select(index, false, 'tab'));
-      tab.addEventListener('keydown', event => {
-        const nextIndex = {
-          ArrowRight: (index + 1) % tabs.length,
-          ArrowLeft: (index + tabs.length - 1) % tabs.length,
-          Home: 0,
-          End: tabs.length - 1
-        }[event.key];
-        if (nextIndex !== undefined) {
-          event.preventDefault();
-          select(nextIndex, true, 'keyboard');
-        }
-      });
-    });
-
-    select(0);
+  function resize() {
+    toggleMenu(false);
+    menu.hidden = !mobile.matches;
   }
-
-  bindStage({
-    rootId: 'conversation-example',
-    statusId: 'journey-status',
-    artDescId: 'journey-art-desc',
-    actions: ['See the reply', 'Step away', 'Come back', 'Start again'],
-    descriptions: [
-      'A notebook holds your question about a small garden. The day begins, and your private conversation has a place to stay.',
-      'The assistant reply appears beneath your question in the notebook. The earlier thought and the answer stay together.',
-      'Day turns to night. A note says Back tomorrow. The notebook stays open with the same question and reply, illustrating retained context.',
-      'Daylight returns. The same notebook still holds the exchange, with a new note asking about a shady corner.'
-    ],
-    announcementPrefix: 'Stage',
-    eventName: 'conversation_example_step_selected'
+  resize();
+  mobile.addEventListener('change', resize);
+  menu.addEventListener('click', () => toggleMenu(menu.getAttribute('aria-expanded') !== 'true'));
+  document.addEventListener('click', event => {
+    if (!menu.contains(event.target)) toggleMenu(false);
+  });
+  nav.addEventListener('focusout', event => {
+    if (!nav.contains(event.relatedTarget)) toggleMenu(false);
+  });
+  nav.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && menu.getAttribute('aria-expanded') === 'true') {
+      toggleMenu(false);
+      menu.focus();
+    }
   });
 
-  bindStage({
-    rootId: 'boundary-diagram',
-    statusId: 'boundary-status',
-    artDescId: 'boundary-art-desc',
-    actions: [
-      'Inspect Private Takeover',
-      'Inspect Public-Only Egress',
-      'Inspect Calm Governance',
-      'Start again'
-    ],
-    descriptions: [
-      'Stock Hermes Agent v1.0 connects through a standard plugin and fail-closed policy supervisor across a hard isolation boundary to the isolated browser.',
-      'Private takeover activates a shield around the isolated browser: live frames, page structure, and downloads stay hidden from Hermes while your local vault fills passwords with zero secret bytes in model context.',
-      'The isolated browser runs on an internal-only Docker network or microVM with no direct gateway; a public-only egress proxy blocks private LAN, localhost, and cloud metadata endpoints.',
-      'Standing responsibilities in the Radhouse workspace show their exact read scope and coverage caveats, respect quiet hours, and wait for human confirmation.'
-    ],
-    announcementPrefix: 'Layer',
-    eventName: 'boundary_step_selected'
+  function label(button, text) {
+    button.title = text;
+    button.setAttribute('aria-label', text);
+  }
+  function track(name, step, source) {
+    window.dispatchEvent(new CustomEvent('radhouse:interaction', {detail: {name, properties: {step, source}}}));
+  }
+
+  find('.scene-controls').hidden = false;
+  new IntersectionObserver(([entry]) => {
+    document.body.toggleAttribute('data-away', !entry.isIntersecting);
+  }).observe(find('.opening'));
+  const lights = find('.lighting');
+  const motion = find('#motion');
+  lights.addEventListener('click', () => {
+    const night = document.body.toggleAttribute('data-night');
+    lights.setAttribute('aria-pressed', String(night));
+    find('meta[name="theme-color"]').content = night ? '#001d24' : '#fceacb';
+  });
+  motion.addEventListener('click', () => {
+    const paused = document.body.toggleAttribute('data-still');
+    label(motion, paused ? 'Play scenery' : 'Pause scenery');
+  });
+
+  // Keep deep links working and the whole story readable without scripting.
+  const tour = find('#workspace');
+  const tabs = [...tour.querySelectorAll('[role=tab]')];
+  const panels = tabs.map(tab => document.getElementById(tab.getAttribute('aria-controls')));
+  const player = find('#play-tour');
+  const duration = parseInt(getComputedStyle(tour).getPropertyValue('--step-duration'), 10) || 10000;
+  let index = 0;
+  let timer;
+  function playback(on) {
+    clearTimeout(timer);
+    tour.toggleAttribute('data-playing', on);
+    label(player, on ? 'Pause tour' : 'Play tour');
+    if (on) {
+      timer = setTimeout(() => {
+        if (index === panels.length - 1) playback(false);
+        else select(index + 1, 'play');
+      }, duration);
+    }
+  }
+
+  function revealTour() {
+    if (tour.getBoundingClientRect().top > 40) tour.scrollIntoView({block: 'start'});
+  }
+
+  function select(next, source) {
+    index = next;
+    tabs.forEach((tab, i) => {
+      const active = i === index;
+      tab.setAttribute('aria-selected', String(active));
+      tab.tabIndex = active ? 0 : -1;
+      panels[i].hidden = !active;
+      panels[i].setAttribute('role', 'tabpanel');
+      panels[i].setAttribute('aria-labelledby', tab.id);
+    });
+    playback(source === 'play');
+    const current = panels[index];
+    if (source !== 'init') {
+      find('#tour-status').textContent = `${index + 1} of ${tabs.length}. ${current.querySelector('h2').textContent}`;
+      track('conversation_example_step_selected', current.id, source);
+    }
+    if (source === 'key') tabs[index].focus();
+    if (source === 'tab' || source === 'key') revealTour();
+    if (source === 'next') {
+      tabs[index].focus({preventScroll: true});
+      tour.scrollIntoView({block: 'start'});
+    }
+  }
+
+  const highlight = new IntersectionObserver(entries => {
+    for (const entry of entries) {
+      entry.target.closest('.tour-step').toggleAttribute('data-in-view', entry.intersectionRatio >= 0.25);
+    }
+  }, {threshold: 0.25});
+  tour.querySelectorAll('.screen').forEach(screen => highlight.observe(screen));
+
+  function showLinkedStep() {
+    const detail = document.getElementById(location.hash.slice(1));
+    if (detail instanceof HTMLDetailsElement && !detail.closest('#characters')) detail.open = true;
+    const linked = panels.findIndex(panel => '#' + panel.id === location.hash);
+    if (linked >= 0) {
+      select(linked, 'init');
+      tour.scrollIntoView({behavior: 'instant'});
+    }
+    return linked >= 0;
+  }
+
+  tabs.forEach((tab, i) => {
+    tab.addEventListener('click', () => select(i, 'tab'));
+    tab.addEventListener('keydown', event => {
+      const key = event.key;
+      if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(key)) return;
+      event.preventDefault();
+      const target = key === 'Home' ? 0 : key === 'End' ? tabs.length - 1 :
+        (i + (key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
+      select(target, 'key');
+    });
+    const next = panels[i].querySelector('.next');
+    next.hidden = false;
+    next.addEventListener('click', () => select((i + 1) % panels.length, 'next'));
+  });
+  find('.tour-bar').hidden = false;
+  if (!showLinkedStep()) select(0, 'init');
+  window.addEventListener('hashchange', showLinkedStep);
+  find('#tour-link').addEventListener('click', event => {
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    select(0, reduced.matches ? 'link' : 'play');
+  });
+  player.addEventListener('click', () => {
+    if (tour.hasAttribute('data-playing')) playback(false);
+    else {
+      revealTour();
+      select(index === panels.length - 1 ? 0 : index, 'play');
+    }
+  });
+  reduced.addEventListener('change', () => playback(false));
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) playback(false);
+  });
+  new IntersectionObserver(([entry]) => {
+    if (!entry.isIntersecting) playback(false);
+  }).observe(tour);
+  tour.addEventListener('focusin', event => {
+    if (event.target.closest('.tour-step')) playback(false);
+  });
+
+  const modal = find('#enlarged');
+  if (modal.showModal) {
+    const image = modal.querySelector('img');
+    const frame = find('#zoom-image');
+    const zoom = find('#zoom');
+    function magnify(on, x = .5, y = .5) {
+      modal.toggleAttribute('data-zoom', on);
+      zoom.textContent = on ? 'Fit to screen' : 'Zoom in';
+      if (on) {
+        frame.scrollLeft = x * image.width - frame.clientWidth / 2;
+        frame.scrollTop = y * image.height - frame.clientHeight / 2;
+        frame.focus({preventScroll: true});
+      }
+    }
+    zoom.addEventListener('click', () => magnify(!modal.hasAttribute('data-zoom')));
+    image.addEventListener('click', event => {
+      magnify(!modal.hasAttribute('data-zoom'), event.offsetX / image.width, event.offsetY / image.height);
+    });
+    modal.addEventListener('close', () => magnify(false));
+    for (const link of tour.querySelectorAll('.screen')) {
+      link.setAttribute('aria-haspopup', 'dialog');
+      link.addEventListener('click', event => {
+        if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+        event.preventDefault();
+        playback(false);
+        const screen = link.querySelector('img');
+        image.src = screen.currentSrc || screen.src;
+        image.alt = screen.alt;
+        modal.showModal();
+      });
+    }
+    modal.addEventListener('click', event => {
+      if (event.target === modal) modal.close();
+    });
+  }
+
+  const copy = find('#copy');
+  const feedback = find('#copy-status');
+  const command = find('.terminal code');
+  const caption = copy.lastElementChild;
+  let reset;
+  copy.hidden = false;
+  copy.addEventListener('click', async () => {
+    clearTimeout(reset);
+    try {
+      await navigator.clipboard.writeText(command.textContent);
+      feedback.textContent = 'Commands copied';
+      caption.textContent = 'Copied';
+      track('quickstart_copied', 'docker', 'button');
+    } catch {
+      const range = document.createRange();
+      range.selectNodeContents(command);
+      window.getSelection().removeAllRanges();
+      window.getSelection().addRange(range);
+      feedback.textContent = 'Clipboard unavailable. Copy the selected commands manually.';
+      caption.textContent = 'Copy selection';
+    }
+    reset = setTimeout(() => {
+      caption.textContent = 'Copy';
+      feedback.textContent = '';
+    }, 2500);
   });
 })();

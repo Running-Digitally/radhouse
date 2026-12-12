@@ -1,0 +1,12 @@
+# Radhouse
+
+> Radhouse is an open-source, self-hosted AI workspace built on Hermes Agent. It keeps conversations, documents and working notes on the owner's host. The chosen model provider receives the context needed for each request.
+
+## Public resources
+
+- [Workspace tour](https://radhouse.runningdigitally.com/): See a conversation across devices, private browser takeover and optional follow-ups. The tour uses sample data.
+- [Install Radhouse](https://github.com/Running-Digitally/radhouse#quickstart): Set up Docker Compose on a laptop or server.
+- [Setup planning skill](https://radhouse.runningdigitally.com/skills/radhouse-setup/SKILL.md): Help a user choose a host and model connection.
+- [Model connections](https://github.com/Running-Digitally/radhouse/blob/main/docs/provider-setup.md): Check eligible subscriptions and separately billed API keys.
+- [Hermes plugins](https://github.com/Running-Digitally/radhouse/blob/main/docs/marketplace.md): Review plugin sources and permissions before installing.
+- [Browser controls](https://github.com/Running-Digitally/radhouse/blob/main/docs/selkies-browser.md): Understand private control, observation and returning control to the agent.

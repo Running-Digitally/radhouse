@@ -1,4 +1,4 @@
-# Radhouse
+# [Radhouse](https://radhouse.runningdigitally.com/)
 
 Hardened security, an isolated Private-takeover browser, and calm governance
 over stock, unpatched [Hermes Agent `v1.0.0`](https://github.com/NousResearch/hermes-agent).

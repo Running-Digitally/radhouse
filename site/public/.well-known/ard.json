@@ -1,0 +1,16 @@
+{
+  "entries": [
+    {
+      "identifier": "urn:air:radhouse.runningdigitally.com:radhouse-setup",
+      "displayName": "Plan a Radhouse installation",
+      "type": "text/markdown; profile=\"urn:air:agent-skills\"",
+      "url": "https://radhouse.runningdigitally.com/skills/radhouse-setup/SKILL.md",
+      "description": "Help a prospective user choose a host, a model connection and optional Hermes plugins.",
+      "representativeQueries": [
+        "How do I self-host Radhouse?",
+        "Which AI subscriptions can I use with Radhouse?",
+        "How do I review a Hermes plugin before installing it?"
+      ]
+    }
+  ]
+}
