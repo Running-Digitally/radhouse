@@ -35,6 +35,8 @@ jobs:
           npm ci
           npx playwright install --with-deps chromium
       - name: Test against the reviewed Hermes source
+        env:
+          RADHOUSE_TEST_CHROME_NO_SANDBOX: '1'
         run: |
           hermes_source="$(mktemp -d)"
           git -C "$hermes_source" init --quiet

@@ -1,6 +1,7 @@
 """Opt-in real Chrome qualification against an owned synthetic HTTP fixture."""
 import asyncio
 import base64
+from contextlib import suppress
 import hashlib
 import json
 import os
@@ -51,13 +52,21 @@ def test_real_chooser_original_upload_download_and_private_outbox(tmp_path):
         app.add_routes([web.get("/", index), web.post("/upload", upload), web.get("/download", download)])
         async with TestServer(app) as server:
             profile = tmp_path / "chrome"; profile.mkdir()
-            process = await asyncio.create_subprocess_exec(executable,
-                "--headless=new", "--no-first-run", "--no-default-browser-check", "--disable-background-networking",
-                "--remote-debugging-port=0", "--user-data-dir=" + str(profile), "about:blank",
-                stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
+            # This fixture visits only synthetic loopback pages. Hosted CI may
+            # deny Chrome's unprivileged namespace even inside its test VM.
+            sandbox_args = ["--no-sandbox"] if os.getenv("RADHOUSE_TEST_CHROME_NO_SANDBOX") == "1" else []
+            diagnostics = tmp_path / "chrome-stderr"
+            with diagnostics.open("wb") as stderr:
+                process = await asyncio.create_subprocess_exec(executable, *sandbox_args,
+                    "--headless=new", "--no-first-run", "--no-default-browser-check", "--disable-background-networking",
+                    "--remote-debugging-port=0", "--user-data-dir=" + str(profile), "about:blank",
+                    stdout=asyncio.subprocess.DEVNULL, stderr=stderr)
             files = guest.Files(tmp_path / "outbox", "a" * 32)
             try:
                 async def port_file():
+                    if process.returncode is not None:
+                        raise AssertionError("Fixture Chrome exited during startup\n"
+                                             + diagnostics.read_text(errors="replace")[-2000:])
                     return (profile / "DevToolsActivePort").exists()
                 await eventually(port_file)
                 port, path = (profile / "DevToolsActivePort").read_text().splitlines()[:2]
@@ -134,6 +143,7 @@ def test_real_chooser_original_upload_download_and_private_outbox(tmp_path):
                 assert not (await files.execute({"action": "list"}))["downloads"]
             finally:
                 await files.close()
-                process.terminate()
+                with suppress(ProcessLookupError):
+                    process.terminate()
                 await process.wait()
     asyncio.run(scenario())

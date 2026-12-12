@@ -43,6 +43,10 @@ volumes and the existing private environment when rebuilding. The optional
 who already use that workflow. The [web app](src/radhouse/chat/static/manifest.webmanifest)
 is installable on desktop and mobile.
 
+If you rotate internal service tokens, rerun `radhouse-init` with the new
+values, then restart Radhouse web, Hermes and the sidecar. Restart the
+isolated browser as well if its service token changed.
+
 ### Choose how to pay for model use
 
 Sign in as the Radhouse owner and open **Settings → Model connections**.
