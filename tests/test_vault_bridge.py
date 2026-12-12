@@ -274,6 +274,9 @@ def test_p0_4_standalone_vault_bridge_save_list_fill_remove_without_hermes_inter
     for mod_name in list(sys.modules):
         if mod_name == "agent" or mod_name.startswith("agent.") or mod_name == "hermes_constants":
             monkeypatch.delitem(sys.modules, mod_name, raising=False)
+    # Prevent a parallel source checkout on PYTHONPATH from reloading Hermes.
+    monkeypatch.setitem(sys.modules, "agent", None)
+    monkeypatch.setitem(sys.modules, "hermes_constants", None)
 
     profile = tmp_path / "standalone-profile"
     profile.mkdir(mode=0o700)

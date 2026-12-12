@@ -47,6 +47,7 @@
           <span id="browser-context-summary" class="context-summary" hidden><button id="review-browser-context" type="button">Current page</button><button id="remove-browser-context" type="button" aria-label="Remove browser context">×</button></span>
           <span id="terminal-context-summary" class="context-summary" hidden><button id="review-terminal-context" type="button">Terminal context</button><button id="remove-terminal-context" type="button" aria-label="Remove terminal context">×</button></span>
           <button id="inference-summary" class="inference-summary" type="button" hidden></button>
+          <button id="plugin-summary" class="inference-summary" type="button" hidden></button>
         </div>
         <label class="sr-only" for="message">Message your assistant</label>
         <textarea id="message" placeholder="Message your assistant…" rows="1" aria-describedby="long-text"></textarea>
@@ -62,9 +63,13 @@
               <div id="browser-context-chip" class="browser-context-chip" hidden><label><input id="use-browser-context" type="checkbox" checked><span id="browser-context-label">Include browser context</span></label><button id="open-browser-context" type="button">Open browser</button></div>
               <div id="terminal-context-chip" class="browser-context-chip" hidden><label><input id="use-terminal-context" type="checkbox"><span>Include terminal context</span></label><button id="open-terminal-context" type="button">Open terminal</button></div>
               <div id="inference-controls" aria-label="Settings for your next message"></div>
+              <label id="plugin-choice" hidden>Allow one plugin tool for this message
+                <select id="plugin-tool"><option value="">No plugin tools</option></select>
+              </label>
             </div>
           </details>
           <output id="reply-status" aria-live="polite"></output>
+          <button id="stop-reply" type="button" aria-label="Stop reply" hidden>Stop</button>
           <button class="primary" id="send" type="submit" title="Send · Enter on desktop, Shift+Enter for a new line">Send ↗</button>
         </div>
       </form>

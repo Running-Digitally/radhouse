@@ -19,6 +19,7 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from .types import Rejected
+from .connections import GRANT_PATTERN, grants
 from .attachments import FILE_ID, classify
 from .agent_profile import AgentProfileBody, portrait_themes
 
@@ -81,6 +82,7 @@ class Message(BaseModel):
     use_previous_browser: bool = False
     inference: InferenceSelection | None = None
     terminal_context: dict | None = None
+    plugin_grant: str | None = Field(default=None, pattern=GRANT_PATTERN)
 
 
 class BrowserPreferencesBody(BaseModel):
@@ -129,7 +131,7 @@ def _recheck_browser_binding(auth, service, browser, request, before, tab):
 
 
 def create_app(auth, service, *, admin=None, documents=None, browser=None, about_you=None,
-               owner_terminal=None, inference=None):
+               owner_terminal=None, inference=None, connection_socket=None):
     lifespan = _reply_lifespan(service, browser)
     app = FastAPI(title="Radhouse", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
 
@@ -145,9 +147,16 @@ def create_app(auth, service, *, admin=None, documents=None, browser=None, about
                          "terminal": owner_terminal is not None,
                          "inference": inference is not None,
                          "responsibilities": getattr(app.state, "commitment_review", None) is not None}}
+        if callable(getattr(getattr(service, "hermes", None), "stream_events", None)):
+            payload["features"]["reply_streaming"] = True
+        if callable(getattr(getattr(service, "hermes", None), "stop", None)):
+            payload["features"]["reply_stop"] = True
         if admin is not None:
             try:
-                can_read = auth.management_role(session) in {"admin", "operator"}
+                role = auth.management_role(session)
+                can_read = role in {"admin", "operator"}
+                if connection_socket and role == "admin":
+                    payload["features"]["connections"] = True
             except Rejected:
                 can_read = False  # Management availability must not block chat.
             payload["management"] = {"read": can_read, "write": False}
@@ -193,6 +202,18 @@ def create_app(auth, service, *, admin=None, documents=None, browser=None, about
             return session
 
         app.include_router(create_admin_router(admin, management_session))
+        if connection_socket:
+            from .connections import create_router as connection_router
+
+            def admin_owner(request):
+                session = authenticated(request)
+                if auth.management_role(session) != "admin":
+                    raise Rejected("management_access_required", 403)
+                return session
+
+            permissions_path = service.store.path.with_suffix(".plugin-tools")
+            app.include_router(connection_router(connection_socket, admin_owner, permissions_path))
+            service.plugin_grants = lambda: grants(connection_socket, permissions_path)
 
     _install_assets(app)
     _install_browser_routes(app, browser, owner, auth, service)
@@ -229,17 +250,24 @@ def create_app(auth, service, *, admin=None, documents=None, browser=None, about
         session = auth.session(request)
         principal = service.authorize(session)
         selection = body.inference.snapshot() if body.inference is not None else None
+        if body.plugin_grant and (not connection_socket or admin is None or auth.management_role(session) != "admin"):
+            raise Rejected("management_access_required", 403)
         existing = service.store.find(principal, body.request_id)
         if existing and existing.get("request_options"):
             import json
             request_options = json.loads(existing["request_options"])
             if (selection != request_options.get("selection")
+                    or body.plugin_grant != request_options.get("plugin_grant")
                     or body.terminal_context != request_options.get("terminal_context")):
                 raise Rejected("message_options_changed", 409)
         else:
             if selection is not None and inference is None:
                 raise Rejected("inference_catalog_unavailable", 503)
             request_options = {}
+            if body.plugin_grant:
+                if body.plugin_grant not in service.plugin_grants():
+                    raise Rejected("plugin_unavailable", 409)
+                request_options["plugin_grant"] = body.plugin_grant
             if selection is not None:
                 request_options.update(selection=selection, runtime=inference.resolve(selection))
             if body.terminal_context is not None:
@@ -493,7 +521,7 @@ def _install_assets(app):
             return FileResponse(STATIC / "brand" / name, media_type="image/svg+xml")
         if name in {"apple-touch-icon.png", "icon-192.png", "icon-512.png"}:
             return FileResponse(STATIC / "brand" / name, media_type="image/png")
-        if name not in {"about-you.js", "about-you.css", "owner-terminal.js", "owner-terminal.css",
+        if name not in {"connections.js", "connections.css", "about-you.js", "about-you.css", "owner-terminal.js", "owner-terminal.css",
                         "inference-controls.js", "inference-controls.css", "agent-profile.js", "agent-profile.css", "agent-portrait.js", "browser-stream.js", "browser-files.js", "conversation-workspace.css", "chat-experience.js", "chat-experience.css", "responsibilities.js", "responsibilities.css"}:
             raise Rejected("asset_not_found", 404)
         return FileResponse(STATIC / name,

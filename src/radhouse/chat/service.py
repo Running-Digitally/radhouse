@@ -54,6 +54,7 @@ class ChatService:
         self._dispatching = {}
         self.dispatch_gate = dispatch_gate or DispatchGate()
         self.responsibility_context = None
+        self.plugin_grants = lambda: []
 
     def authorize(self, session):
         if session.principal_id != self.owner_id:
@@ -160,6 +161,14 @@ class ChatService:
             chosen += ("browser_upload",)
         if browser_available and self.browser_control and capabilities.browser_credential_vault and browser.get("browser_owner"):
             chosen += LOGIN_TOOLS
+        grant = json.loads(turn.get("request_options") or "{}").get("plugin_grant")
+        if grant:
+            # Queue promotion and retries must not revive a removed or upgraded plugin.
+            if grant not in self.plugin_grants():
+                if turn["first_dispatch_at"] is None:
+                    self.store.reject_unadmitted(turn, "plugin_unavailable")
+                raise Rejected("plugin_unavailable", 409)
+            chosen += (grant.rsplit(":", 1)[1],)
         turn = self.store.select_tools(turn, chosen)
         tools = self.store.tools(turn)
         return turn, tools, self._validate_tool_capabilities(tools, capabilities)

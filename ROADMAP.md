@@ -8,7 +8,7 @@ backlog. See [ADR-0007](docs/decisions/0007-public-engineering-private-commercia
 
 Radhouse delivers hardened security, an isolated Private-takeover browser, and
 calm governance over **stock, unpatched Hermes Agent `v1.0.0`** (`0` lines of
-core patches) with a `<5-minute` self-hosted Docker Compose workflow.
+core patches) with a self-hosted Docker Compose workflow.
 
 ### Completed engineering milestones
 
@@ -52,7 +52,7 @@ core patches) with a `<5-minute` self-hosted Docker Compose workflow.
      `space-browser-v1` microVMs. Recorded Selkies `MPL-2.0` attribution in
      `runtime/selkies/SELKIES-LICENSE.txt`.
 
-3. **Self-hosted `<5-minute` stack, SQLite auth & legacy retirement:**
+3. **Self-hosted stack, SQLite auth & legacy retirement:**
    - Removed retired legacy platform code (`src/radhouse/{domain,application,api,channels,storage}/`,
      Buzz integration, `web/`, PostgreSQL / `psycopg` / `coincurve`
      dependencies, and legacy deployment scripts).
@@ -76,6 +76,18 @@ core patches) with a `<5-minute` self-hosted Docker Compose workflow.
      opt-in commitment suggestions, quiet hours, snooze/completion, and
      selective push notifications.
 
+## Implemented locally and awaiting release qualification
+
+- A fresh Compose workspace enrolls an owner and authenticator in the browser.
+  [Model connections](docs/provider-setup.md) handle ChatGPT, Google AI Ultra,
+  Grok, Nous, optional Copilot and provider API keys from Settings.
+- The [Hermes plugin marketplace](docs/marketplace.md) supports local catalog
+  search, reviewed in-app installations, activation, revocation and a per-message tool picker.
+- Chat renders live reply deltas, exposes Stop during generation and falls
+  back to polling when a stream is unavailable.
+- The sidecar now packages its browser client. ARM64 containers passed a
+  local open, private takeover, reset and reopen test.
+
 ## Active & upcoming engineering backlog
 
 ### Near-term hardening & self-hosted ergonomics
@@ -85,11 +97,9 @@ core patches) with a `<5-minute` self-hosted Docker Compose workflow.
   `NousResearch/hermes-agent` `v1.0.0` (streaming tokens, Stop cancellation,
   Private-takeover browser session, DW-3 profile persistence across container
   restart, and explicit browser reset).
-- **Frontend SSE live-delta & Stop controls:** Wire `chat.js` to consume
-  `GET /chat/messages/{request_id}/events` for incremental token rendering and
-  expose an in-flight **Stop** control wired to
-  `POST /chat/messages/{request_id}/stop` with clean fallback to `/chat/reply`
-  polling.
+- **Provider and plugin qualification** covers real account approvals,
+  renewal and revocation, model availability, and a reviewed external tool
+  call with an explicit grant. Confirm the Google pilot terms at release.
 - **Existing Hermes host attachment helper:** Provide a documented, one-command
   bootstrap script (`radhouse-sidecard` + plugin install) for users attaching
   Radhouse to an existing bare-metal or VM Hermes `v1.0.0` installation.
@@ -115,7 +125,6 @@ and [DW-0..DW-7 roadmap](docs/plans/2026-10-21-durable-workspace-roadmap.md).
 ### Deferred workspace capabilities
 
 - Scanned-document OCR and qualified audio transcription deployment profiles.
-- Editable infrastructure administration settings (currently read-only
-  **Settings** and **Infrastructure** views).
+- Editable infrastructure administration settings beyond model connections.
 - Standalone native mobile companion updates (currently frozen in the separate
   `radhouse-mobile` prototype repository in favor of the installable web PWA).

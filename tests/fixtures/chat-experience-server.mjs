@@ -3,7 +3,7 @@ import {createServer} from 'node:http';
 import {readFile} from 'node:fs/promises';
 import {pathToFileURL} from 'node:url';
 const root=new URL('../../src/radhouse/chat/static/',import.meta.url);
-export async function startChatFixture() {
+export async function startChatFixture({features={},handleRequest}={}) {
   const requests=[];
   const turns=Array.from({length:12},(_,index)=>({seq:index+1,request_id:`fixture-${index}`,created_at:Date.parse('2026-11-02T15:00:00Z')/1000,text:index===11?'Help me choose one useful next step.':`Planning note ${index+1}: make room for focused work.`,output:index===11?'## Start with one clear outcome\n\nChoose a small task you can finish today. **Keep the next step visible**, then come back when you are ready.\n\n- Write down the result you want.\n- Make room for one focused session.\n- Review what changed.\n\n```js\nconst nextStep = "Make a little progress";\n```':'A useful plan leaves room to think. Pick one concrete action, keep the context close, and return when you need it.',status:'completed',attachments:[]}));
   const catalog={schema:'radhouse.inference.v1',state:'available',engine:{id:'nemo',label:'Nemo'},engines:[{id:'nemo',label:'Nemo'},{id:'lucy',label:'Lucy'},{id:'custom:openai',label:'OpenAI'}],current_model:'local-model',models:[
@@ -13,7 +13,8 @@ export async function startChatFixture() {
   const server=createServer(async(req,res)=>{
     const path=new URL(req.url,'http://localhost').pathname;
     const json=value=>{res.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify(value));};
-    if(path==='/auth/session')return json({username:'synthetic-owner',csrf_token:'synthetic',features:{inference:true}});
+    if(handleRequest && await handleRequest({req,res,path,json,turns,requests}))return;
+    if(path==='/auth/session')return json({username:'synthetic-owner',csrf_token:'synthetic',features:{inference:true,...features}});
     if(path==='/chat/inference')return json(catalog);
     if(path==='/chat/history'||path==='/chat/reply')return json({turns,older_before:null});
     if(path==='/chat/agent-profile')return json({schema:'radhouse.agent-profile.v1',revision:0,name:'',intro:'',theme:'hearthside',portrait:'ember',accent:'fern',surface:'paper',stateMotion:false,iconMotion:false});

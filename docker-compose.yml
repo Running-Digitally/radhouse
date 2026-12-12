@@ -1,9 +1,8 @@
-# Radhouse Path A ("Hardened Hermes") <5-Minute Self-Hosted Stack
+# Radhouse Path A ("Hardened Hermes") self-hosted stack
 # Multi-arch (macOS Apple Silicon arm64, Linux x86_64/arm64, standard VPS — zero KVM required).
 #
-# Quickstart:
-#   ./scripts/quickstart.sh
-#   docker compose up -d --build
+# Start in a Compose manager or run docker compose up -d --build.
+# Complete owner enrollment at http://127.0.0.1:8090 on the host.
 
 services:
   radhouse-init:
@@ -15,32 +14,12 @@ services:
     network_mode: none
     environment:
       RADHOUSE_BROWSER_SERVICE_TOKEN: ${RADHOUSE_BROWSER_SERVICE_TOKEN:-}
-    command:
-      - python
-      - -c
-      - |
-        import os, pathlib, secrets
-        os.umask(0o077)
-        target = pathlib.Path("/run/radhouse-secrets/browser_service_token")
-        target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        os.chmod(target.parent, 0o700)
-        token = os.environ.get("RADHOUSE_BROWSER_SERVICE_TOKEN", "").strip()
-        if not token or token == "REPLACE_WITH_RANDOM_TOKEN":
-            if target.is_file() and target.read_text(encoding="utf-8").strip():
-                os.chmod(target, 0o600)
-                raise SystemExit(0)
-            token = secrets.token_urlsafe(36)
-        tmp = target.with_name(f".{target.name}.{secrets.token_hex(8)}.tmp")
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                handle.write(token + "\n")
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.replace(tmp, target)
-        finally:
-            tmp.unlink(missing_ok=True)
+      RADHOUSE_HERMES_BEARER: ${RADHOUSE_HERMES_BEARER:-}
+      RADHOUSE_SIDECAR_BEARER: ${RADHOUSE_SIDECAR_BEARER:-}
+    command: ["python", "runtime/compose_secrets.py"]
     volumes:
+      - radhouse_model_secret:/run/radhouse-model
+      - radhouse_control_secret:/run/radhouse-control
       - radhouse_secrets:/run/radhouse-secrets
     security_opt:
       - no-new-privileges:true
@@ -55,11 +34,23 @@ services:
       - "${RADHOUSE_WEB_BIND:-127.0.0.1}:${RADHOUSE_WEB_PORT:-8090}:8090"
     environment:
       RADHOUSE_CHAT_CONFIG: /state/chat.json
+      RADHOUSE_FIRST_RUN: "1"
+      RADHOUSE_WEB_BIND: ${RADHOUSE_WEB_BIND:-127.0.0.1}
+      RADHOUSE_ORIGIN: ${RADHOUSE_ORIGIN:-http://127.0.0.1:${RADHOUSE_WEB_PORT:-8090}}
+      RADHOUSE_SETUP_CODE: ${RADHOUSE_SETUP_CODE:-}
+      RADHOUSE_PLUGIN_MANAGEMENT: ${RADHOUSE_PLUGIN_MANAGEMENT:-1}
+      RADHOUSE_HERMES_TOKEN_FILE: /run/radhouse-model/token
+      RADHOUSE_SIDECAR_TOKEN_FILE: /run/radhouse-control/token
       RADHOUSE_WEB_HOST: 0.0.0.0
       RADHOUSE_WEB_PORT: "8090"
+      RADHOUSE_PLUGIN_GRANTS: ${RADHOUSE_PLUGIN_GRANTS:-}
+      RADHOUSE_CONNECTION_SOCKET: /run/radhouse-connections/setup.sock
       RADHOUSE_ALLOW_INTERNAL_HTTP: "1"
     volumes:
       - radhouse_web_state:/state
+      - radhouse_model_secret:/run/radhouse-model:ro
+      - radhouse_control_secret:/run/radhouse-control:ro
+      - radhouse_connections:/run/radhouse-connections:ro
     networks:
       - radhouse-edge
       - radhouse-internal
@@ -98,15 +89,20 @@ services:
       API_SERVER_ENABLED: "true"
       API_SERVER_HOST: 0.0.0.0
       API_SERVER_PORT: "8642"
-      API_SERVER_KEY: ${RADHOUSE_HERMES_BEARER:-replace-before-start}
+      RADHOUSE_PLUGIN_GRANTS: ${RADHOUSE_PLUGIN_GRANTS:-}
+      RADHOUSE_HERMES_TOKEN_FILE: /run/radhouse-model/token
       RADHOUSE_SIDECAR_PLUGIN_SOCKET: /run/radhouse-sidecar/plugin.sock
+      RADHOUSE_CONNECTION_SOCKET: /run/radhouse-connections/setup.sock
       HERMES_MODEL: ${HERMES_MODEL:-}
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
     volumes:
       - hermes_home:/home/radhouse/.hermes
+      - radhouse_connections:/run/radhouse-connections
+      - radhouse_model_secret:/run/radhouse-model:ro
       - ./runtime/hermes/plugin:/home/radhouse/.hermes/plugins/radhouse:ro
       - radhouse_plugin_sock:/run/radhouse-sidecar
     networks:
@@ -122,19 +118,20 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-      target: radhouse-app
+      target: radhouse-sidecar
     restart: unless-stopped
+    init: true
     command: ["python", "runtime/hermes/sidecar.py"]
     expose:
       - "8643"
     environment:
       RADHOUSE_SIDECAR_HOST: 0.0.0.0
       RADHOUSE_SIDECAR_PORT: "8643"
-      RADHOUSE_SIDECAR_TOKEN: ${RADHOUSE_SIDECAR_BEARER:-replace-before-start}
+      RADHOUSE_SIDECAR_TOKEN_FILE: /run/radhouse-control/token
       RADHOUSE_SIDECAR_PLUGIN_SOCKET: /run/radhouse-sidecar/plugin.sock
       RADHOUSE_SIDECAR_STATE_DIR: /state/sidecar
       RADHOUSE_HERMES_ENDPOINT: http://hermes-v1:8642
-      RADHOUSE_HERMES_TOKEN: ${RADHOUSE_HERMES_BEARER:-replace-before-start}
+      RADHOUSE_HERMES_TOKEN_FILE: /run/radhouse-model/token
       HERMES_HOME: /home/radhouse/.hermes
       RADHOUSE_WEB_CALLBACK_ORIGIN: http://radhouse-web:8090
       RADHOUSE_ALLOW_INTERNAL_HTTP: "1"
@@ -143,6 +140,8 @@ services:
       RADHOUSE_BROWSER_SERVICE_TOKEN_FILE: /run/radhouse-secrets/browser_service_token
     volumes:
       - radhouse_sidecar_state:/state/sidecar
+      - radhouse_model_secret:/run/radhouse-model:ro
+      - radhouse_control_secret:/run/radhouse-control:ro
       - radhouse_plugin_sock:/run/radhouse-sidecar
       - hermes_home:/home/radhouse/.hermes:ro
       - radhouse_secrets:/run/radhouse-secrets:ro
@@ -175,6 +174,9 @@ services:
       dockerfile: Dockerfile
       target: radhouse-browser
     restart: unless-stopped
+    init: true
+    # Chromium's zygote changes root inside its own user namespace only.
+    cap_drop: [ALL]
     shm_size: 2gb
     expose:
       - "8080"
@@ -183,7 +185,7 @@ services:
       RADHOUSE_BROWSER_STATE: /state/browser
       RADHOUSE_PUBLIC_PROXY: http://radhouse-browser-egress:18082
       RADHOUSE_BROWSER_CREDENTIAL_FILE: /run/radhouse-secrets/browser_service_token
-      RADHOUSE_CHROMIUM_BIN: /usr/bin/chromium
+      RADHOUSE_CHROMIUM_BIN: /usr/lib/chromium/chromium
       RADHOUSE_SELKIES_WEB_ROOT: /opt/selkies-web
       HTTP_PROXY: http://radhouse-browser-egress:18082
       HTTPS_PROXY: http://radhouse-browser-egress:18082
@@ -244,6 +246,9 @@ networks:
     driver: bridge
 
 volumes:
+  radhouse_model_secret:
+  radhouse_control_secret:
+  radhouse_connections:
   radhouse_web_state:
   radhouse_secrets:
   hermes_home:

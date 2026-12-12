@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Radhouse <5-Minute Self-Hosted Quickstart
+# Radhouse self-hosted quickstart
 # Generates private 0600 .env atomically, initializes UID-1000 Docker named volumes
 # (radhouse_secrets + radhouse_web_state) without passing secrets via CLI argv,
 # validates docker-compose.yml, and prints your local URL & TOTP enrollment details.
@@ -101,6 +101,7 @@ OPENROUTER_API_KEY=${OPENROUTER_API_KEY:-}
 OPENAI_API_KEY=${OPENAI_API_KEY:-}
 OPENAI_BASE_URL=${OPENAI_BASE_URL:-}
 ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
+GEMINI_API_KEY=${GEMINI_API_KEY:-}
 RADHOUSE_AUTH_ENCRYPTION_KEY=${ENC_KEY}
 RADHOUSE_HERMES_BEARER=${HERMES_BEARER}
 RADHOUSE_SIDECAR_BEARER=${SIDECAR_BEARER}
@@ -187,9 +188,10 @@ fi
 echo "Validating Docker Compose configuration..."
 docker compose config --quiet
 
-if [[ -z "${OPENROUTER_API_KEY:-}${OPENAI_API_KEY:-}${ANTHROPIC_API_KEY:-}" ]]; then
+if [[ -z "${OPENROUTER_API_KEY:-}${OPENAI_API_KEY:-}${ANTHROPIC_API_KEY:-}${GEMINI_API_KEY:-}" ]]; then
   echo
-  echo "Reminder: add an LLM provider API key (OPENROUTER_API_KEY, OPENAI_API_KEY, or ANTHROPIC_API_KEY) to ${ENV_FILE}."
+  echo "After signing in, open Settings to connect ChatGPT or bring your own API key."
+  echo "For eligible Google AI Ultra accounts, run python3 scripts/providers.py connect google-ultra once Hermes starts."
 fi
 
 if [[ "${START_STACK}" -eq 1 ]]; then

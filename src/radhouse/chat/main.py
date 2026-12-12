@@ -1,4 +1,4 @@
-"""Explicit factory. Reads private configuration; never provisions or migrates auth storage."""
+"""Load the configured workspace or serve opt-in first-run enrollment on an empty volume."""
 import json
 import os
 import importlib.util
@@ -21,6 +21,9 @@ from .worker_control import DispatchGate
 
 
 def app_factory():
+    if os.environ.get("RADHOUSE_FIRST_RUN") == "1" and not os.path.lexists(os.environ["RADHOUSE_CHAT_CONFIG"]):
+        from .onboarding import FirstRun
+        return FirstRun(Path(os.environ["RADHOUSE_CHAT_CONFIG"]), app_factory)
     config = _load_chat_config()
     document_access = config.get("document_access_enabled", False)
     browser_enabled = config.get("browser_enabled", False)
@@ -91,6 +94,7 @@ def app_factory():
             chat_service=service, credential_vault=lambda: _browser_vault_available(status_client),
             streaming=config.get("browser_streaming_enabled", False), files=lambda: status_client.capabilities().browser_files)
     app = create_app(auth, service, admin=admin,
+        connection_socket=os.environ.get("RADHOUSE_CONNECTION_SOCKET"),
         documents=DocumentBridge(store, status_client, owner_id=config["owner_id"]) if document_access else None,
         browser=browser_service,
         about_you=AboutYouService(status_client, owner_id=config["owner_id"]),

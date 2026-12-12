@@ -3,9 +3,9 @@
 Hardened security, an isolated Private-takeover browser, and calm governance
 over stock, unpatched [Hermes Agent `v1.0.0`](https://github.com/NousResearch/hermes-agent).
 
-Radhouse runs on your own laptop, homelab, or VPS in under five minutes with
-Docker Compose — zero PostgreSQL, zero KVM requirement in container mode, and
-zero lines of patches to upstream Hermes Agent.
+Run Radhouse on your own laptop, homelab or VPS with Docker Compose.
+Connect an eligible ChatGPT plan or use your own provider key. The stack
+uses SQLite and runs without KVM in container mode.
 
 Feature design, technical research, security posture, and the engineering
 roadmap live in this public repository; commercial strategy stays separate.
@@ -13,32 +13,63 @@ See [ADR-0007](docs/decisions/0007-public-engineering-private-commercial-strateg
 [SECURITY.md](SECURITY.md), [PRINCIPLES.md](PRINCIPLES.md), and
 [runtime ownership](docs/runtime-ownership.md).
 
-## Quickstart (<5 minutes)
+## Quickstart
 
-Requirements: Docker Engine / Docker Desktop / OrbStack / Colima with
-`docker compose` v2+ (`linux/amd64` or `linux/arm64` Apple Silicon), plus an
-LLM provider key (`OPENROUTER_API_KEY`, `OPENAI_API_KEY`, or
-`ANTHROPIC_API_KEY`).
+Start the included `docker-compose.yml` in a Compose manager that can build
+from this checkout. Docker Compose v2 supports `linux/amd64` and `linux/arm64`.
+The first build downloads and compiles dependencies. If you prefer a shell,
+the equivalent start command is `docker compose up -d --build`.
 
-```sh
-# 1. Generate 0600 secrets, bootstrap 0600 SQLite auth.sqlite3 + state/chat.json,
-#    and print your TOTP authenticator enrollment URI:
-./scripts/quickstart.sh
+Open [Radhouse on this computer](http://127.0.0.1:8090). For a new installation,
+Radhouse generates its internal secrets in private volumes. No provider key,
+owner password or authenticator enrollment is needed in advance.
 
-# 2. Add your LLM provider API key to the generated private .env file, then start:
-docker compose up -d --build
-```
+1. Choose an owner name and a password of at least 14 characters.
+2. Scan the locally generated QR code with your authenticator and confirm
+   the six-digit code. Save the password and authenticator securely.
+3. Pick a subscription or enter an API key. You can skip this step and
+   return to **Settings → Model connections** later.
 
-Open `http://127.0.0.1:8090` (loopback by default; place behind a TLS reverse
-proxy and set `RADHOUSE_ORIGIN` / `RADHOUSE_ADDITIONAL_ORIGINS` for HTTPS
-domains). The workspace includes a standard installable PWA
-([`manifest.webmanifest`](src/radhouse/chat/static/manifest.webmanifest)) for
-desktop and mobile browsers.
+Finish local enrollment on a trusted computer before exposing a proxy.
+The default loopback installation lets the first local visitor claim the
+workspace. For remote first-run setup, configure a private random
+`RADHOUSE_SETUP_CODE` of at least 24 characters and an HTTPS
+`RADHOUSE_ORIGIN` in the deployment manager. Preserve the original Host
+header through the proxy. Remove the setup code after enrollment.
+
+Existing installations keep their owner account and sign-in. Preserve all
+volumes and the existing private environment when rebuilding. The optional
+`scripts/quickstart.sh` supports explicit CLI provisioning for operators
+who already use that workflow. The [web app](src/radhouse/chat/static/manifest.webmanifest)
+is installable on desktop and mobile.
+
+### Choose how to pay for model use
+
+Sign in as the Radhouse owner and open **Settings → Model connections**.
+**Sign in with ChatGPT** uses the Codex allowance on an eligible plan.
+Approve the one-time code on OpenAI's site. For separate API billing,
+enter an OpenAI, Gemini, Anthropic or OpenRouter key. One deployment shares
+a Hermes profile and default model. Keep provider secrets out of chat.
+
+The [provider guide](docs/provider-setup.md) covers account access,
+revocation and browser sign-in for Google AI Ultra, Grok, Nous and optional
+GitHub Copilot. Copilot requires the separate in-app review and installation
+of an unsupported Hermes Labs provider. Google's temporary Ultra pilot has privacy and eligibility
+restrictions. Read those before connecting.
+
+### Extend Hermes
+
+Browse **Settings → Model connections → Hermes plugin marketplace**.
+The [marketplace guide](docs/marketplace.md) explains how to inspect a
+listing, install and enable a reviewed revision, and allow a tool
+for one message from the UI. Plugins run inside Hermes with access to its files and
+credentials. Only install code you trust.
 
 ### What `./scripts/quickstart.sh` and `docker-compose.yml` run
 
 | Service | Network boundary | Responsibility |
 | --- | --- | --- |
+| `radhouse-init` | No network | Creates or reuses the private browser, Hermes and sidecar tokens in persistent volumes, then exits. |
 | `radhouse-web` | `radhouse-edge` (loopback `127.0.0.1:8090`) + `radhouse-internal` | Authenticated web/PWA workspace (`radhouse.chat`), `0600` SQLite `LocalAuthService` (Argon2id + Fernet-encrypted TOTP + CSRF/Origin checks), durable transcript & Library uploads, native SSE streaming + Stop. |
 | `hermes-v1` | `radhouse-internal` + `radhouse-egress` | **Stock, unpatched `NousResearch/hermes-agent` `v1.0.0`** (`Dockerfile.hermes`, `0` core patches), built-in `browser` toolset disabled, `fallback_providers: []`, loading Radhouse's Manifest v2 plugin (`runtime/hermes/plugin/`). |
 | `radhouse-sidecar` | `radhouse-internal` + `radhouse-browser-net` (`internal: true`) | `radhouse-sidecard` (`runtime/hermes/sidecar.py`): Bearer-authenticated control plane + `0600` Unix domain socket (`RADHOUSE_SIDECAR_PLUGIN_SOCKET`) enforcing fail-closed per-turn tool admission (`pre_tool_call`), browser leases, encrypted login vault, About You read-only memory view, owner terminal, and maintenance fencing. |
@@ -124,8 +155,8 @@ desktop and mobile browsers.
   standing commitments & follow-ups with quiet hours and pause), **About You**
   (read-only `USER.md` & `MEMORY.md` viewer), **Terminal** (independent owner
   shell with scrubbed optional context capture), **Your Agent** (character
-  themes & Warm Paper / Evening appearance), and read-only **Settings** /
-  **Infrastructure** pages. See [OpenAI setup](docs/openai-models.md) for
+  themes & Warm Paper / Evening appearance), owner **Settings** and a
+  read-only **Infrastructure** page. See [OpenAI setup](docs/openai-models.md) for
   explicit model/thinking catalog controls and [agent identity](docs/design/agent-identity.md)
   for workspace theme assets.
 
@@ -177,6 +208,11 @@ All tests run offline with zero PostgreSQL and zero external provider calls:
 # Full Python test suite (Python 3.12–3.14, SQLite auth, sidecar, browser DW-3, Hermes v1.0)
 uv run pytest -q
 
+# Include the memory parser, model serializer and PTY checks with a clean
+# Hermes v1.0.0 checkout. Export RADHOUSE_TEST_HERMES_SOURCE with its absolute path.
+PYTHONPATH="${RADHOUSE_TEST_HERMES_SOURCE:?Set the path to the pinned checkout}" \
+  HERMES_HOME="$(mktemp -d)" uv run pytest -q
+
 # JavaScript unit tests
 node --test tests/chat-client.test.mjs tests/chat-format.test.mjs tests/browser-address.test.mjs site/test/analytics.test.mjs
 
@@ -186,8 +222,23 @@ node tests/browser-reset-browser.mjs
 node tests/workspace-browser.mjs
 node tests/navigation-browser.mjs
 node tests/responsibilities-browser.mjs
+node tests/connections-browser.mjs
+node tests/live-reply-browser.mjs
 node site/test/site-walkthrough.mjs
 node site/test/echo-walkthrough.mjs
+
+# Offline Docker checks using previously built local images
+sh tests/connections-smoke.sh "$WEB_IMAGE" "$HERMES_IMAGE"
+sh tests/subscription-smoke.sh "$HERMES_IMAGE"
+sh tests/sidecar-browser-smoke.sh "$SIDECAR_IMAGE" "$BROWSER_IMAGE"
+
+# Fresh Compose and Playwright walkthrough. Image builds need network access.
+# The test gateway runs on an internal network with simulated OAuth responses.
+docker build --target radhouse-app -t radhouse-onboard-web:local .
+docker build --target radhouse-sidecar -t radhouse-onboard-side:local .
+docker build -f Dockerfile.hermes -t radhouse-onboard-hermes:local .
+sh tests/marketplace-fixture.sh radhouse-onboard-hermes:local radhouse-onboard-fixture:local
+uv run python tests/onboarding-e2e.py
 
 # Privacy & Docker Compose gates
 python3 scripts/public_privacy.py --source .

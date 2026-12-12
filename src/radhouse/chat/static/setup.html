@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Set up Radhouse</title>
+<link rel="stylesheet" href="/setup/setup.css">
+<script src="/setup/setup.js" defer></script>
+</head>
+<body>
+<header><svg width="30" height="30" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M4 14 16 4l12 10v14H4Z"/><circle cx="16" cy="18" r="5"/><path d="M22 9V5h4v8"/></svg>Radhouse</header>
+<main>
+<ol aria-label="Setup progress"><li aria-current="step">Owner</li><li>Security</li><li>Model</li></ol>
+<form id="owner" method="post" autocomplete="off">
+<h1>Welcome home</h1>
+<p>Create the owner account for this Radhouse. You’ll connect your AI service next.</p>
+<label id="claim" hidden>Private setup code<input id="claim-code" type="password" autocomplete="off" maxlength="256"></label>
+<label>Username<input id="username" required autocomplete="username" pattern="[a-z0-9][a-z0-9._\-]{2,63}" value="owner" title="Use 3 to 64 lowercase letters, numbers, periods, underscores or hyphens. Start with a letter or number."></label>
+<label>Password<input id="password" required type="password" minlength="14" maxlength="1024" autocomplete="new-password" aria-describedby="length"></label>
+<small id="length">Use at least 14 characters. Save it in your password manager.</small>
+<label>Confirm password<input id="confirm" required type="password" autocomplete="new-password"></label>
+<button id="next" disabled>Set up security →</button>
+</form>
+<form id="security" method="post" hidden>
+<h1>Protect your account</h1>
+<p>Scan this code with your authenticator app, then enter the six digits it shows.</p>
+<canvas id="qr" role="img" aria-label="Authenticator enrollment QR code"></canvas>
+<details><summary>Enter a setup key instead</summary><code id="secret"></code><small>Keep this key private. You’ll need your authenticator whenever you sign in.</small></details>
+<label>Authenticator code<input id="code" pattern="[0-9]{6}" inputmode="numeric" autocomplete="one-time-code" maxlength="6" required></label>
+<button>Create my workspace →</button><button type="button" id="back">Back</button>
+</form>
+<p id="notice" role="alert" hidden></p>
+</main>
+</body></html>

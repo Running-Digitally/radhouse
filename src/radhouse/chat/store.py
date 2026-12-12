@@ -652,6 +652,8 @@ class ChatStore:
                 options = json.loads(turn.pop("request_options")) if turn["request_options"] else {}
                 turn.pop("request_options", None)
                 turn["inference"] = options.get("selection")
+                if options.get("plugin_grant"):
+                    turn["plugin_grant"] = options["plugin_grant"]
                 turn["terminal_context"] = options.get("terminal_context")
                 rows = db.execute("SELECT position,a.name,a.media_type,a.kind,coalesce(u.size,length(a.data)) AS size,CASE WHEN a.kind='audio' THEN reference_text END AS reference_text,reading_state,reading_error FROM attachments a LEFT JOIN uploads u ON u.file_id=a.file_id WHERE turn_seq=? ORDER BY position", (turn["seq"],)).fetchall()
                 turn["attachments"] = [{"position":a["position"], "name":a["name"], "media_type":a["media_type"], "kind":a["kind"], "size":a["size"],

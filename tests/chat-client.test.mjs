@@ -157,3 +157,23 @@ test("an older history load cannot enable or save a newer draft restoration", as
   assert.equal(vm.runInContext("openingHistory", context), false);
   assert.equal(vm.runInContext("saves", context), 1);
 });
+
+test("late fallback polling cannot move the recovered cursor or replace the active follow-up", async () => {
+  const context=await client();
+  vm.runInContext(`
+    const original={request_id:"first",seq:1,status:"running"};
+    rememberTurn(original);
+    let finishPoll;
+    api=()=>new Promise(resolve=>{finishPoll=resolve;});
+    const pendingPoll=pollReply();
+    rememberTurn({...original,status:"completed",output:"Saved"});
+    rememberTurn({request_id:"second",seq:2,status:"running"});
+    olderBefore=21;
+    finishPoll({turns:[original,{request_id:"second",seq:2,status:"waiting"}],older_before:null});
+  `,context);
+  await vm.runInContext("pendingPoll",context);
+  assert.equal(vm.runInContext("olderBefore",context),21);
+  assert.equal(vm.runInContext("pendingTurn().request_id",context),"second");
+  assert.equal(vm.runInContext("runningTurn().status",context),"running");
+  assert.equal(vm.runInContext("turns.get(1).output",context),"Saved");
+});

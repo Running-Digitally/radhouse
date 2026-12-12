@@ -54,6 +54,38 @@ compiled under `cfg(test)`; the release stream module has no input dispatcher.
 
 ## Frozen inputs and build
 
+### Container sidecar
+
+The root Dockerfile compiles the patched CLI for the target architecture in
+the `native-client` stage. Docker checks the source archive digest. Both the
+base patch and [page-only variant](../../selkies/native-page-only-lock.json)
+pass their before and after source checks. The `radhouse-sidecar` stage copies
+the executable to `/usr/local/bin/agent-browser` and runs its version check
+as the service user. The original x86 build receipt below covers a separate
+artifact. Check each new image on the target platform.
+
+The guest runs Debian's Chromium executable directly so the renderer identity
+check can match its executable path. Compose drops all guest capabilities and
+enables process reaping for both services. The guest seccomp profile permits
+`chroot` for Chromium's zygote inside its nested namespace. No container
+capability is granted for this operation.
+
+Run this smoke test from the repository root with Docker Desktop or Engine.
+It creates an internal network and two disposable containers. It uses only
+synthetic state, with no host mounts, published ports or model requests.
+
+```sh
+docker build --target radhouse-sidecar -t radhouse-sidecar:check .
+docker build --target radhouse-browser -t radhouse-browser:check .
+sh tests/sidecar-browser-smoke.sh radhouse-sidecar:check radhouse-browser:check
+```
+
+This exercises private takeover, retirement, reset and reopening through the
+sidecar HTTP API. Real site access, the web workspace, returning control to
+an agent and stored-login retention still require separate qualification.
+
+### Original standalone artifact
+
 `source-lock.json` owns the source archive, exact modified-file before/after
 hashes, patch hash and Cargo lock hash. The bootstrap's `source_sha256` means
 the archive SHA256; `patch_sha256` means the patch file SHA256. Upstream npm

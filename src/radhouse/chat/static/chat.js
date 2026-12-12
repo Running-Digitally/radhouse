@@ -18,6 +18,7 @@ const explanations = {
   reply_dispatch_uncertain:"The connection was lost. Your message is kept; retry to check whether it was received.",
   reply_recovery_required:"This saved message needs recovery before another can be sent. You can keep your next draft here.",
   reply_status_unavailable:"Your message is saved. We couldn’t check the reply just now.",
+  reply_stop_unavailable:"We couldn’t confirm the stop. Check the reply or try Stop again.",
   chat_capability_unavailable:"The assistant isn’t ready to receive this message. It is kept here for retry.",
   unexpected_runtime_approval:"The assistant needs attention before it can continue. Your message is saved.",
   reply_failed:"The assistant couldn’t finish this reply. You can send another message.",
@@ -45,6 +46,7 @@ const explanations = {
   inference_model_unavailable:"That model is no longer available. Choose an available model or Default.",
   inference_selection_changed:"The assistant’s model settings changed. Choose a model and send a new message.",
   inference_selection_invalid:"Choose an available model and thinking setting before sending.",
+  plugin_unavailable:"This plugin is no longer available. Refresh and choose an available tool.",
   inference_thinking_unavailable:"That thinking setting is no longer supported. Choose Default or refresh models.",
   terminal_unavailable:"The terminal is unavailable. Your message is kept.",
   terminal_context_unavailable:"Open the terminal before including its context, or turn off Include terminal context.",
@@ -53,6 +55,7 @@ let session=null, turns=new Map(), outbox=null, busy=false, polling=false, files
 let captureEpoch=0;
 let olderBefore=null, olderLoaded=false, openingHistory=false, followingLatest=true;
 let pendingLookup=null;
+let liveReply=null, stoppingReply=null;
 const emptyDraft = () => ({text:"",attachments:[]});
 let draft=emptyDraft(), noticeCode=null, noticeAction=null, draftSignature="";
 const turnNodes=new Map(), previewUrls=new Map();
@@ -141,10 +144,13 @@ function updateMessageOptions() {
   const selection=inferenceControls?.selection();
   const inferenceSummary=session?.features?.inference ? inferenceControls?.summary(selection) : null;
   const inferenceSelected=Boolean(inferenceSummary);
+  const plugin=session?.features?.connections && $("plugin-tool").value;
+  $("plugin-summary").hidden=!plugin;
+  $("plugin-summary").textContent=plugin ? "Allow once · "+$("plugin-tool").selectedOptions[0].text : "";
   $("browser-context-summary").hidden=!browserIncluded;
   $("terminal-context-summary").hidden=!terminalIncluded;
   $("inference-summary").hidden=!inferenceSelected;
-  $("active-message-options").hidden = !(browserIncluded || terminalIncluded || inferenceSelected);
+  $("active-message-options").hidden = !(browserIncluded || terminalIncluded || inferenceSelected || plugin);
   renderOptionSummaries(browserIncluded, current, page, inferenceSummary);
 }
 function renderOptionSummaries(browserIncluded, current, page, inferenceSummary) {
@@ -169,6 +175,8 @@ function openMessageOptions(focusId) {
 $("review-browser-context").addEventListener("click",()=>openMessageOptions("use-browser-context"));
 $("review-terminal-context").addEventListener("click",()=>openMessageOptions("use-terminal-context"));
 $("inference-summary").addEventListener("click",()=>{openMessageOptions();inferenceControls?.model.focus();});
+$("plugin-summary").addEventListener("click",()=>openMessageOptions("plugin-tool"));
+$("plugin-tool").addEventListener("change",updateMessageOptions);
 $("remove-browser-context").addEventListener("click",()=>{browserContextWanted=false;updateBrowserChip();$("message").focus();});
 $("remove-terminal-context").addEventListener("click",()=>{terminalContextWanted=false;if(ownerTerminal){ownerTerminal.contextEnabled=false;}updateTerminalChip();$("message").focus();});
 window.RadhouseIcons?.decorate($("message-options-toggle"),"settings","Message options",{compact:true});
@@ -346,6 +354,8 @@ document.addEventListener("visibilitychange",()=>{
   if (!document.hidden) { void refreshBrowser(); }
 });
 window.addEventListener("pagehide",stopBrowser);
+window.addEventListener("pagehide",clearReplyStream);
+window.addEventListener("pageshow",event=>{ if(event.persisted && session)void pollReply(); });
 function messageFits(text) {
   const characters = text[Symbol.iterator]();
   for (let count = 0; count <= 16000; count++) {
@@ -523,6 +533,7 @@ function showLogin(expired=false) {
     if (!openingHistory) { retainedSnapshots.set(session.username,
       structuredClone({...draft,text:$("message").value,outbox,version:2,revision:draftRevision})); }
   }
+  clearReplyStream(); stoppingReply=null;
   session=null; pendingLookup=null; releasePreviews(); draft=emptyDraft(); outbox=null; turns.clear(); turnNodes.clear(); draftSignature="";
   document.title="Radhouse";
   managementNavigation();
@@ -549,11 +560,103 @@ async function api(path,body,initial=false,signal=undefined,method=undefined) {
   return response.status===204 ? null : response.json();
 }
 function pendingTurn() { return [...turns.values()].find(turn => !terminal.has(turn.status)); }
+function runningTurn() {
+  return [...turns.values()].find(turn=>["queued","running","stopping"].includes(turn.status));
+}
+function clearReplyStream() {
+  liveReply?.source?.close();
+  liveReply=null;
+}
+function paintPartial(reply) {
+  if(reply!==liveReply || !reply.text)return;
+  const node=turnNodes.get(reply.id)?.node;
+  if(!node)return;
+  let preview=node.querySelector(".live-answer");
+  if(!preview){
+    preview=document.createElement("div");
+    preview.className="assistant live-answer";
+    preview.setAttribute("aria-label",assistantDisplayName+" is replying");
+    const pending=node.querySelector(".pending");
+    if(pending)pending.hidden=true;
+    node.append(preview);
+  }
+  // Never interpret partial Markdown or add unfinished text to history/search.
+  preview.textContent=reply.text;
+  const pane=$("history-pane");
+  if(followingLatest)pane.scrollTop=pane.scrollHeight;
+  updateLatest();
+}
+function watchReply(turn) {
+  if(!turn || !session?.features?.reply_streaming || !window.EventSource){
+    clearReplyStream();
+    return;
+  }
+  if(liveReply?.id===turn.request_id){
+    // A fresh receipt can replace a pending row (e.g. after Stop).
+    if(liveReply.text && !turnNodes.get(liveReply.id)?.node.querySelector(".live-answer"))paintPartial(liveReply);
+    return;
+  }
+  clearReplyStream();
+  const reply={id:turn.request_id,text:"",activity:Date.now(),lastSeq:-1};
+  liveReply=reply;
+  // Only the durable receipt owns completion, partial cancellation and queued
+  // follow-ups. Closing an EventSource is never a cancellation request.
+  function reconcile(){
+    if(reply!==liveReply || !reply.source)return;
+    reply.source.close();
+    reply.source=null;
+    void pollReply();
+  }
+  let source;
+  try{source=reply.source=new EventSource("/chat/messages/"+encodeURIComponent(reply.id)+"/events");}
+  catch{return;} // Existing polling remains available for this run.
+  source.onerror=reconcile;
+  source.addEventListener("run.error",reconcile);
+  for(const state of terminal)source.addEventListener("run."+state,reconcile);
+  source.addEventListener("message.delta",event=>{
+    if(reply!==liveReply || !reply.source)return;
+    let data;
+    try{data=JSON.parse(event.data);}catch{return reconcile();}
+    if(data?.request_id!==reply.id || typeof data.delta!=="string")return reconcile();
+    if(data.seq!=null){
+      if(!Number.isSafeInteger(data.seq))return reconcile();
+      if(data.seq<=reply.lastSeq)return;
+      reply.lastSeq=data.seq;
+    }
+    if(reply.text.length+data.delta.length>1048576)return reconcile();
+    reply.text+=data.delta;
+    reply.activity=Date.now();
+    if(!reply.paintPending){
+      reply.paintPending=true;
+      requestAnimationFrame(()=>{reply.paintPending=false;paintPartial(reply);});
+    }
+  });
+}
+async function stopCurrentReply() {
+  const turn=runningTurn();
+  if(!session?.features?.reply_stop || !turn || stoppingReply || turn.status==="stopping")return;
+  const attempt={id:turn.request_id,session};
+  stoppingReply=attempt;
+  controls();
+  try {
+    const data=await api("/chat/messages/"+encodeURIComponent(attempt.id)+"/stop",{});
+    if(session===attempt.session)accept(data);
+  } catch {
+    if(session===attempt.session && runningTurn()?.request_id===attempt.id){
+      tell("reply_stop_unavailable",refreshHistory);
+    }
+  } finally {
+    if(stoppingReply===attempt){stoppingReply=null;controls();}
+  }
+}
+$("stop-reply").addEventListener("click",stopCurrentReply);
 function rememberTurn(turn) {
   const saved=turns.get(turn.seq);
   // Terminal receipts are immutable on the server. A delayed poll or history
   // response must not undo an acknowledged completion or follow-up cancellation.
-  if (saved && terminal.has(saved.status) && !terminal.has(turn.status)) { turn=saved; }
+  if (saved && !terminal.has(turn.status) && (terminal.has(saved.status) ||
+      saved.status==="stopping" || (["running","queued"].includes(saved.status) &&
+      ["waiting","awaiting_dispatch"].includes(turn.status)))) { turn=saved; }
   turns.set(turn.seq,turn);
   if (outbox?.request_id===turn.request_id) { outbox.attachments.forEach(releaseFile); outbox=null; persist(); }
 }
@@ -676,9 +779,9 @@ function assistantReply(turn) {
     const files=document.createElement("div"); files.className="attachments";
     turn.shared_files.forEach(file=>files.append(fileCard(file,file.download_url,false))); reply.append(files);
   }
-  if (turn.output && turn.status==="failed") {
+  if (turn.output && ["failed","cancelled"].includes(turn.status)) {
     const notice=document.createElement("p"); notice.className="turn-error";
-    notice.textContent="Reply ended before finishing."; reply.append(notice);
+    notice.textContent=turn.status==="cancelled" ? "Reply stopped." : "Reply ended before finishing."; reply.append(notice);
   }
   if (turn.output) {
     const actions=document.createElement("div"); actions.className="reply-actions";
@@ -729,6 +832,11 @@ function makeTurn(turn) {
     if(Number.isFinite(date.getTime())){const stamp=document.createElement("time");stamp.className="turn-time";stamp.dateTime=date.toISOString();stamp.textContent=date.toLocaleString(undefined,{month:"short",day:"numeric",hour:"numeric",minute:"2-digit"});label.append(stamp);}
   }
   text.className="message-text"; text.textContent=turn.text; block.append(label,text);
+  if (turn.plugin_grant) {
+    const permission=document.createElement("p");permission.className="message-label";
+    permission.textContent="Allowed for this message · "+turn.plugin_grant.split("@")[0]+" · "+turn.plugin_grant.split(":")[1];
+    block.append(permission);
+  }
   if (turn.inference) {
     const settings=document.createElement("p"); settings.className="message-label";
     const info=inferenceControls?.summary(turn.inference);
@@ -793,6 +901,7 @@ function replyStatus(pending) {
   if (filesLoading) return "Adding files…";
   if (busy) return outbox?.phase === "uploading" ? "Uploading…" : "Sending…";
   if(!pending)return "";
+  if(stoppingReply?.id===pending.request_id || pending.status==="stopping")return "Stopping reply…";
   return pending.status==="waiting" ? "Follow-ups are waiting…" : assistantDisplayName+" is replying…";
 }
 function updateAgentStatus(pending) {
@@ -816,12 +925,18 @@ function renderReplyStatus(pending) {
 }
 function controls() {
   const pending=pendingTurn(), tooLong=!messageFits($("message").value), hasContent=!!($("message").value.trim() || draft.attachments.length);
+  const active=runningTurn(), stop=$("stop-reply");
+  stop.hidden=!session?.features?.reply_stop || !active;
+  stop.disabled=!!stoppingReply || active?.status==="stopping";
+  if(noticeCode==="reply_stop_unavailable" && !active)clearNotice();
+  watchReply(active);
   $("message").disabled=openingHistory || capturingContext;
   $("send").disabled=busy || filesLoading || !!outbox || tooLong || !hasContent || openingHistory;
   $("attach").disabled=filesLoading || openingHistory || capturingContext; $("attach-text").disabled=filesLoading || openingHistory || capturingContext; $("long-text").hidden=!tooLong;
   inferenceControls?.setDisabled(busy || openingHistory);
   $("inference-controls").hidden=session?.features?.inference!==true;
-  $("message-options").hidden=!session || !["browser_control","terminal","inference"].some(feature=>session.features?.[feature]===true);
+  $("plugin-tool").disabled=busy || openingHistory || capturingContext;
+  $("message-options").hidden=!session || ($("plugin-choice").hidden && !["browser_control","terminal","inference"].some(feature=>session.features?.[feature]===true));
   updateAgentStatus(pending);
   document.querySelectorAll("[data-remove-file]").forEach(button=>{button.disabled=capturingContext;});
   if(window.RadhouseIcons){window.RadhouseIcons.decorate($("send"),"send",busy ? "Sending…" : "Send");window.RadhouseIcons.busy($("send"),busy);}
@@ -885,13 +1000,32 @@ async function finishOpening(openingSession,generation) {
   if (currentPage==="/" && message) { void openMessage(message,false); }
   if (currentPage==="/" && !message && !matchMedia("(pointer:coarse)").matches) $("message").focus();
 }
+async function loadPluginChoices(openingSession,generation) {
+  const group=$("plugin-choice"), picker=$("plugin-tool");
+  if(!group || !picker)return;
+  group.hidden=true;
+  picker.value="";
+  if(!openingSession?.features?.connections)return;
+  try {
+    const data=await api("/connections/grants");
+    if(!currentOpening(openingSession,generation))return;
+    picker.replaceChildren(new Option("No plugin tools",""));
+    for(const grant of data.grants) {
+      picker.append(new Option(grant.split("@")[0]+" · "+grant.split(":")[1],grant));
+    }
+    group.hidden=data.grants.length===0;
+    if(!group.hidden)$("message-options").hidden=false;
+  } catch { /* A missing grant can never broaden the tools on a message. */ }
+}
 async function openConversation() {
   stopBrowser(); browserSuspended=false;
+  clearReplyStream(); stoppingReply=null;
   const openingSession=session, generation=++openingGeneration; openingHistory=true; followingLatest=true; olderLoaded=false; olderBefore=null;
   turns.clear(); turnNodes.clear(); $("messages").replaceChildren(); draftSignature=""; draft=emptyDraft(); outbox=null;
   $("login-view").hidden=true; $("logout").hidden=false; $("loading").hidden=true;
   showPage(currentPage);
   if(session.features?.inference===true) { void inferenceControls?.load(); }
+  void loadPluginChoices(openingSession,generation);
   void agentProfile?.load();
   controls();
   const storageKey=key(); let stored, fallback;
@@ -1000,6 +1134,7 @@ async function transmit(box) {
     if (session!==sendingSession) { return; }
     const data=await api("/chat/messages",{request_id:box.request_id,text:box.text,attachments:box.attachments.map(a => a.file_id),
       ...(box.inference ? {inference:box.inference} : {}),
+      ...(box.plugin_grant ? {plugin_grant:box.plugin_grant} : {}),
       ...(box.terminal_context ? {terminal_context:box.terminal_context} : {}),
       ...(box.browser_context ? {browser_context:box.browser_context} : {}),
       ...(box.use_previous_browser ? {use_previous_browser:true} : {})});
@@ -1068,6 +1203,7 @@ $("compose").addEventListener("submit",async event => {
   event.preventDefault();
   if ($("send").disabled) { return; }
   const sendingSession=session, text=$("message").value, attachments=[...draft.attachments],
+    pluginGrant=session?.features?.connections ? $("plugin-tool")?.value : "",
     selection=inferenceControls?.selection() || null, browser_context=outgoingBrowserContext(),
     use_previous_browser=!browserIsPrivate() && browserContextWanted && !browser_context && !!lastBrowserStatus?.page_context?.previous?.url;
   let excerpt=null;
@@ -1080,7 +1216,9 @@ $("compose").addEventListener("submit",async event => {
     }
     if(session!==sendingSession || capture!==captureEpoch)return;
     outbox={request_id:crypto.randomUUID(),text,attachments,phase:"sending",transmitted:false,error:null,
+      ...(pluginGrant ? {plugin_grant:pluginGrant} : {}),
       ...(selection ? {inference:selection} : {}),...(excerpt ? {terminal_context:excerpt} : {})};
+    if(pluginGrant)$("plugin-tool").value="";
   } catch(error) {
     if(session===sendingSession)tell(error.message);
     return;
@@ -1127,12 +1265,25 @@ $("logout").addEventListener("click",async () => {
   try { await api("/auth/logout",{}); if (session===signingOutSession) { showLogin(); if (!saved) { tell("draft_recovery_in_tab"); } } }
   catch (error) { if (session===signingOutSession) { browserSuspended=false; void refreshBrowser(); tell(error.message); } }
 });
-setInterval(async () => {
-  if (!session || !pendingTurn() || busy || polling) { return; }
+async function pollReply() {
+  const pending=pendingTurn();
+  if (!session || !pending || busy || polling || pendingLookup) { return; }
   polling=true; const readingSession=session;
-  try { const data=await api("/chat/reply"); if (session===readingSession) { accept(data); } }
-  catch (error) { if (session===readingSession) { tell(error.message,refreshHistory); } }
+  try {
+    const data=await api("/chat/reply");
+    // An exact lookup can be recovering a turn outside the latest page. Never
+    // let an older in-flight poll replace its identity or move the page cursor.
+    if(session!==readingSession || pendingLookup || pendingTurn()?.request_id!==pending.request_id)return;
+    if(data.turns.some(turn=>turn.seq===pending.seq && turn.request_id!==pending.request_id))return;
+    accept(data);
+  }
+  catch (error) { if (session===readingSession && pendingTurn()?.request_id===pending.request_id) { tell(error.message,refreshHistory); } }
   finally { if (session===readingSession) { polling=false; } }
+}
+setInterval(()=>{
+  // A silent stream (tool run, buffering proxy or suspended tab) must not
+  // hold up final receipts. Poll without opening another stream or resending.
+  if(!liveReply?.source || Date.now()-liveReply.activity>10000)void pollReply();
 },2000);
 setInterval(()=>{ void refreshBrowser(); },2000);
 async function heartbeatBrowser() {

@@ -38,6 +38,15 @@ RUN git clone --depth 1 --branch "${HERMES_REF}" "${HERMES_REPO}" /opt/hermes-ag
     && chown -R radhouse:radhouse /opt/hermes-agent /home/radhouse /run/radhouse-sidecar \
     && chmod 0700 /home/radhouse/.hermes /run/radhouse-sidecar
 
+COPY runtime/hermes/bundle_google.py /opt/radhouse/bundle_google.py
+RUN python -I /opt/radhouse/bundle_google.py
+COPY scripts/marketplace.py /opt/radhouse/marketplace.py
+RUN mkdir -p /run/radhouse-connections \
+    && chown radhouse:radhouse /run/radhouse-connections \
+    && chmod 0700 /run/radhouse-connections \
+    && python /opt/radhouse/marketplace.py export /opt/hermes-agent/plugin-catalog /opt/radhouse/marketplace.json
+COPY runtime/hermes/providers.py runtime/hermes/connection_host.py runtime/hermes/marketplace_grants.py runtime/hermes/marketplace_ui.py runtime/hermes/subscription_login.py /opt/radhouse/
+
 # Write minimal stock Hermes v1.0.0 entrypoint script that enforces Radhouse's
 # safe baseline config:
 # - built-in browser toolset disabled (Radhouse's isolated browser plugin replaces it)
@@ -63,6 +72,9 @@ RUN printf '%s\n' \
     '    _RuamelYAML(typ="safe").dump(data, buf)' \
     '    return buf.getvalue()' \
     'os.umask(0o077)' \
+    'if os.getenv("RADHOUSE_HERMES_TOKEN_FILE"):' \
+    '    os.environ["API_SERVER_KEY"] = pathlib.Path(os.environ["RADHOUSE_HERMES_TOKEN_FILE"]).read_text().strip()' \
+    '    if len(os.environ["API_SERVER_KEY"]) < 24: raise ValueError("missing_service_key")' \
     'home = pathlib.Path(os.environ.get("HERMES_HOME", "/home/radhouse/.hermes"))' \
     'home.mkdir(mode=0o700, parents=True, exist_ok=True)' \
     'cfg_path = home / "config.yaml"' \
@@ -82,6 +94,9 @@ RUN printf '%s\n' \
     'if not isinstance(plugins, dict):' \
     '    plugins = {}' \
     '    cfg["plugins"] = plugins' \
+    'if os.getenv("RADHOUSE_CONNECTION_SOCKET"):' \
+    '    import runpy' \
+    '    runpy.run_path("/opt/radhouse/bundle_google.py")["seed"](home, cfg)' \
     'enabled = list(plugins.get("enabled") or [])' \
     'if "radhouse" not in enabled:' \
     '    enabled.append("radhouse")' \
@@ -101,7 +116,8 @@ RUN printf '%s\n' \
     '    if not isinstance(model_cfg, dict):' \
     '        model_cfg = {}' \
     '        cfg["model"] = model_cfg' \
-    '    model_cfg["default"] = os.environ["HERMES_MODEL"]' \
+    '    if not model_cfg.get("default"):' \
+    '        model_cfg["default"] = os.environ["HERMES_MODEL"]' \
     'tmp = cfg_path.with_name(f".{cfg_path.name}.{secrets.token_hex(8)}.tmp")' \
     'fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)' \
     'try:' \
@@ -112,6 +128,8 @@ RUN printf '%s\n' \
     '    os.replace(tmp, cfg_path)' \
     'finally:' \
     '    tmp.unlink(missing_ok=True)' \
+    'if os.getenv("RADHOUSE_CONNECTION_SOCKET") and sys.argv[1:] == ["hermes", "gateway", "run"]:' \
+    '    os.execv(sys.executable, [sys.executable, "-P", "/opt/radhouse/connection_host.py"])' \
     'os.execvp(sys.argv[1], sys.argv[1:])' \
     > /usr/local/bin/radhouse-hermes-entrypoint \
     && chmod 0755 /usr/local/bin/radhouse-hermes-entrypoint

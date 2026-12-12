@@ -219,7 +219,11 @@ def configure_documents(callback):
     _callback = callback
 
 
-def features(adapter=None):
+def _document_registrations(adapter):
+    # In sidecar mode the tool registry belongs to the separate Hermes process.
+    # A local copy of Hermes, if installed, cannot describe that registry.
+    if getattr(adapter, "_sidecar_mode", False):
+        return _callback is not None, _callback is not None
     try:
         from tools.registry import registry
 
@@ -233,12 +237,13 @@ def features(adapter=None):
             and entry.handler.__module__ == __name__
             for name in ("file_share",)
         )
+        return documents_registered, sharing_registered
     except Exception:
-        # In radhouse-sidecard mode, the Hermes v1.0.0 plugin registers the 13
-        # tools in the stock Hermes container and forwards them to the sidecar.
-        sidecar_mode = bool(getattr(adapter, "_sidecar_mode", False))
-        documents_registered = sidecar_mode and _callback is not None
-        sharing_registered = sidecar_mode and _callback is not None
+        return False, False
+
+
+def features(adapter=None):
+    documents_registered, sharing_registered = _document_registrations(adapter)
     durable = bool(
         getattr(getattr(adapter, "_run_idempotency_store", None), "durable", True)
         if adapter is not None
@@ -667,14 +672,18 @@ def maintenance_status(adapter):
             + inflight
             + sum(not task.done() for task in adapter._active_run_tasks.values())
         )
-        try:
-            from tools import browser_tool as browser
-
-            with browser._cleanup_lock:
-                active_browsers = len(browser._active_sessions)
-        except ImportError:
+        browser = None
+        if not getattr(adapter, "_sidecar_mode", False):
+            try:
+                from tools import browser_tool as browser
+            except ImportError:
+                pass
+        if browser is None:
             with _browser_lock:
                 active_browsers = len(_owned_browsers)
+        else:
+            with browser._cleanup_lock:
+                active_browsers = len(browser._active_sessions)
         try:
             from radhouse_owner_terminal import owner_terminal_active_count
         except ImportError:
@@ -1024,6 +1033,10 @@ class _StandaloneSessionShim:
 
 
 def _browser_tools_modules():
+    # The sidecar owns the browser process, lifecycle and session table together.
+    # Never mix these with an unrelated local Hermes installation.
+    if (_browser_configuration or {}).get("mode") in {"container-browser-v1", "space-browser-v1"}:
+        return _StandaloneBrowserShim, _StandaloneLifecycleShim, _StandaloneSessionShim
     try:
         from tools import browser_tool as browser
     except ImportError:
@@ -1348,8 +1361,12 @@ def _redacted(value):
         redact_sensitive_text = None
 
     if isinstance(value, str):
-        text = redact_sensitive_text(value, force=True) if redact_sensitive_text is not None else value
-        return _standalone_redact_text(text)
+        # Redact exact vault values before an optional upstream formatter can
+        # transform them. Preserve both layers of filtering on the final text.
+        text = _standalone_redact_text(value)
+        if redact_sensitive_text is None:
+            return text
+        return _standalone_redact_text(redact_sensitive_text(text, force=True))
     if isinstance(value, list):
         return [_redacted(item) for item in value]
     if isinstance(value, dict):
