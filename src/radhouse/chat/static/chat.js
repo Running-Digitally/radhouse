@@ -376,7 +376,7 @@ function managementNavigation() {
   else { $("management-nav").hidden=!session; }
 }
 let chatScroll=0, workspaceEpoch=0;
-function showPage(path, push=false, focus=false) {
+function showPage(path, push=false, focus=false, {preserveOptions=false}={}) {
   workspaceEpoch++;
   if (currentPage==="/" && path!=="/") { chatScroll=$("history-pane").scrollTop; }
   currentPage=workspacePages.has(path) ? path : "/";
@@ -390,7 +390,7 @@ function showPage(path, push=false, focus=false) {
   $("about-you-page").hidden=!session || currentPage!=="/about-you";
   $("agent-page").hidden=!session || currentPage!=="/agent";
   agentProfile?.setVisible(Boolean(session && currentPage==="/agent"));
-  $("message-options").open=false;
+  if (!preserveOptions || !session || currentPage!=="/") $("message-options").open=false;
   const pageTitles={"/agent":"Your Agent","/responsibilities":"Responsibilities","/library":"Library","/browser":"Browser","/terminal":"Terminal","/about-you":"About You"};
   document.title=!session || currentPage==="/" ? "Radhouse" : pageTitles[currentPage]+" · Radhouse";
   managementNavigation();
@@ -992,13 +992,14 @@ async function finishOpening(openingSession,generation) {
   if (!currentOpening(openingSession,generation)) { return; }
   if (!draftWriteFailed) retainedSnapshots.delete(openingSession.username);
   render(); void refreshBrowser();
-  showPage(currentPage);
+  // This refresh completes the initial load. The owner may already be using the menu.
+  showPage(currentPage,false,false,{preserveOptions:true});
   if (openingSession?.features?.responsibilities===true && currentPage!=="/responsibilities") {
     void responsibilities?.refreshAttention();
   }
   const message=typeof location!=="undefined" ? new URLSearchParams(location.search).get("message") : null;
   if (currentPage==="/" && message) { void openMessage(message,false); }
-  if (currentPage==="/" && !message && !matchMedia("(pointer:coarse)").matches) $("message").focus();
+  if (currentPage==="/" && !message && !$("message-options").open && !matchMedia("(pointer:coarse)").matches) $("message").focus();
 }
 async function loadPluginChoices(openingSession,generation) {
   const group=$("plugin-choice"), picker=$("plugin-tool");

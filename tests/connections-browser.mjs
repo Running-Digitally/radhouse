@@ -86,8 +86,27 @@ try {
   try {
     const page=await browser.newPage({viewport:{width:390,height:820}});
     page.on("pageerror",e=>errors.push(e.message));
-    await page.goto(fixture.origin);
-    await page.locator("#message-options-toggle").click();
+    // Grants and history load independently. The owner can open options first.
+    const history=Promise.withResolvers();
+    await page.route("**/chat/history",async route=>{
+      await history.promise;
+      await route.continue();
+    },{times:1});
+    const toggle=page.locator("#message-options-toggle");
+    try {
+      await page.goto(fixture.origin);
+      await toggle.click();
+      await expect(page.locator("#plugin-tool")).toBeVisible();
+      await expect(page.locator("#plugin-tool")).toBeDisabled();
+    } finally {history.resolve();}
+    await expect(page.locator("#message")).toBeEnabled();
+    await expect(page.locator("#plugin-tool")).toBeVisible();
+    await expect(toggle).toBeFocused();
+    // Explicit same-chat navigation should still dismiss the menu.
+    await page.evaluate(()=>window.history.pushState(null,"","/?message=fixture-1"));
+    await page.goBack();
+    await expect(page.locator("#plugin-tool")).toBeHidden();
+    await toggle.click();
     await page.locator("#plugin-tool").selectOption(grant);
     await page.locator("#message").fill("Check the forecast");
     await page.locator("#message").click();
