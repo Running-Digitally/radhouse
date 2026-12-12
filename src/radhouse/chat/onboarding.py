@@ -23,6 +23,7 @@ import qrcode
 from radhouse.auth.local import LocalAuthService, provision_local_user
 from .__main__ import _write_private_json
 from .app import STATIC
+from .main import COMPOSE_SERVICES, read_service_token
 
 
 class Start(BaseModel):
@@ -85,13 +86,6 @@ def recover_interrupted_setup(config):
             _recover(config, fd)
 
 
-def _token(name):
-    value = Path(os.environ[name]).read_text().strip()
-    if len(value) < 24:
-        raise ValueError("invalid_internal_service_token")
-    return value
-
-
 def _create(config, origin, username, password, secret, code):
     """Serialize across processes. Never let provisioning rotate an existing account."""
     root = config.parent
@@ -103,11 +97,11 @@ def _create(config, origin, username, password, secret, code):
         secure = origin.startswith("https://")
         data = dict(origin=origin, owner_id=username, auth_db_path=str(root / "auth.sqlite3"),
                     auth_encryption_key=key, transcript_path=str(root / "chat.sqlite3"),
-                    hermes_endpoint="http://hermes-v1:8642", sidecar_endpoint="http://radhouse-sidecar:8643",
-                    hermes_bearer=_token("RADHOUSE_HERMES_TOKEN_FILE"),
-                    sidecar_bearer=_token("RADHOUSE_SIDECAR_TOKEN_FILE"),
                     secure_cookie=secure, document_access_enabled=True, browser_enabled=True,
                     browser_streaming_enabled=True)
+        for service, endpoint, token_variable in COMPOSE_SERVICES:
+            data[f"{service}_endpoint"] = endpoint
+            data[f"{service}_bearer"] = read_service_token(token_variable)
         auth = LocalAuthService(data["auth_db_path"], encryption_key=key,
                                 expected_origin=origin, secure_cookie=secure)
         # Complete and close the SQLite database before making it visible at

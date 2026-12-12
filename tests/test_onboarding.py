@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 import pyotp
 import pytest
 
-from radhouse.chat.main import app_factory
+from radhouse.chat.main import _load_chat_config, app_factory
 from radhouse.chat import onboarding
 
 ORIGIN = "http://127.0.0.1:8090"
@@ -108,6 +108,39 @@ def test_restart_during_enrollment(fresh, monkeypatch, auth_published):
             assert not fresh.exists()
             assert not fresh.with_name("auth.sqlite3").exists()
             assert web.post("/setup/start", json={"username": "alice"}).status_code == 200
+
+
+def test_service_tokens_follow_compose_rotation(fresh, tmp_path, monkeypatch):
+    with TestClient(app_factory(), base_url=ORIGIN, headers=HEADERS) as web:
+        enrollment = web.post("/setup/start", json={"username": "alice"}).json()
+        response = web.post("/setup/finish", json={
+            "password": secrets.token_urlsafe(24),
+            "code": pyotp.TOTP(enrollment["secret"]).now(),
+        })
+        assert response.status_code == 200
+
+    persisted = json.loads(fresh.read_text())
+    rotated = {}
+    for name in ("hermes", "sidecar"):
+        rotated[name] = secrets.token_urlsafe(32)
+        (tmp_path / name.upper()).write_text(rotated[name])
+    config = _load_chat_config()
+    for name, token in rotated.items():
+        assert config[f"{name}_bearer"] == token
+        assert persisted[f"{name}_bearer"] != token
+    with TestClient(app_factory(), base_url=ORIGIN) as web:
+        assert web.get("/healthz").status_code == 200
+        assert web.get("/setup/options").status_code == 404
+    assert json.loads(fresh.read_text()) == persisted
+
+    # A mounted Compose token must never be sent to a manually set endpoint.
+    persisted["hermes_endpoint"] = "https://models.example"
+    persisted["sidecar_endpoint"] = "https://control.example"
+    fresh.write_text(json.dumps(persisted))
+    for name in rotated:
+        assert _load_chat_config()[f"{name}_bearer"] == persisted[f"{name}_bearer"]
+    monkeypatch.delenv("RADHOUSE_HERMES_TOKEN_FILE")
+    assert _load_chat_config()["hermes_bearer"] == persisted["hermes_bearer"]
 
 
 def test_remote_setup_requires_https_and_code(fresh,monkeypatch):

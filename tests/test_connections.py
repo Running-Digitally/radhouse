@@ -252,3 +252,34 @@ def test_worker_rechecks_pin_and_never_runs_unknown_plugin(client,monkeypatch,tm
         assert setup.result=={**job,"state":"saved"}
         assert calls==[("enable","weather",PIN),"reloaded"]
     asyncio.run(exercise())
+
+
+def test_copilot_can_only_be_disabled_after_switching_the_default(client, monkeypatch, tmp_path):
+    web, *_ = client
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    name = "github-copilot"
+    body = {"name": name, "action": "disable", "sha": PIN, "reviewed": True}
+    calls = []
+
+    async def change(*args):
+        calls.append(args)
+
+    async def exercise():
+        providers.activate("copilot", "gpt-5.4")
+        setup = host.Setup(providers, host.Catalog([{"name": name, "sha": PIN}]),
+                           installed=lambda *_: {name: "enabled"}, change=change)
+        request = {"op": "plugin", **body, "binding": BINDING}
+        error = await setup.dispatch(request)
+        assert error == {"error": "plugin_is_default_provider"}
+        assert not calls and setup.task is None
+        providers.activate("gemini", "gemini-4-hydrogen")
+        assert (await setup.dispatch(request))["state"] == "starting"
+        await setup.task
+        assert calls == [("disable", name, PIN)]
+        return error
+
+    (tmp_path / "config.yaml").write_text("{}")
+    error = asyncio.run(exercise())
+    monkeypatch.setattr(connections, "exchange", lambda *_: error)
+    response = web.post("/connections/plugins", headers=HEADERS, json=body)
+    assert response.status_code == 409 and response.json() == error

@@ -232,6 +232,9 @@ class Setup:
             status = self.installed(Path(os.environ["HERMES_HOME"]), [row]).get(name, "available")
             if status != {"install":"available","enable":"installed","disable":"enabled"}[action]:
                 return {"error": "plugin_conflict"}
+            if (name == "github-copilot" and action == "disable"
+                    and self.providers.status()["provider"] == self.providers.CONNECTIONS["copilot"].provider):
+                return {"error": "plugin_is_default_provider"}
             return self._begin(binding, action, name, lambda: self._plugin(action, name, pin))
         if op == "connect":
             name = body["name"]

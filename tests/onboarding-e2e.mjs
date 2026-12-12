@@ -71,12 +71,20 @@ try{
   await button("Sign in with GitHub").click();
   await expect(page.getByText("DEMO-1234")).toBeVisible();
   await expect(page.getByText(/Default · GitHub Copilot/)).toBeVisible();
+  await button("Disable github-copilot").click();
+  await expect(page.getByText(/Connect a different default model/)).toBeVisible();
   console.log("Copilot provider review, pinned installation and device approval OK");
   await page.locator(".connections > details > summary").click();
   await pick.selectOption("gemini");
   await page.getByLabel("API key",{exact:true}).fill("synthetic-gemini-key");
   await button("Save key and use model").click();
   await expect(page.getByText(/Default · Gemini API/)).toBeVisible();
+  await page.locator(".connections > details > summary").click();
+  await button("Disable github-copilot").click();
+  await expect(button("Enable github-copilot")).toBeVisible({timeout:60000});
+  await expect(page.getByText(/Default · Gemini API/)).toBeVisible();
+  console.log("Copilot disabled only after changing the default model");
+  await page.locator(".connections > details > summary").click();
   await page.setViewportSize({width:1200,height:900});
   async function plugin(installed){
     await page.locator(".connections > details > summary").click();

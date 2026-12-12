@@ -89,6 +89,7 @@ window.mountConnections = function mountConnections(root, request, signal, expir
     cancelled:"Change cancelled.",
     plugin_unavailable:"Tool unavailable. Check the active plugin, its revision and the eight-tool limit.",
     plugin_conflict:"The plugin state has changed or this plugin is restricted. Refresh the listing.",
+    plugin_is_default_provider:"Connect a different default model in Model connections before disabling GitHub Copilot.",
     setup_in_progress:"Another connection is being set up. Finish it or wait for its code to expire.",
     check_provider_config:"Check the model ID and any custom provider endpoint on your host.",
     invalid_request:"Check the provider, key and model ID.",

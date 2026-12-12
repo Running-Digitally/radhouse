@@ -179,7 +179,8 @@ def create_router(path, authorize, file):
             if not isinstance(payload, dict):
                 raise ValueError
             error = payload.get("error")
-            if error in ("invalid_request", "setup_in_progress", "setup_not_found", "plugin_conflict", "check_provider_config"):
+            if error in ("invalid_request", "setup_in_progress", "setup_not_found", "plugin_conflict",
+                         "check_provider_config", "plugin_is_default_provider"):
                 raise Rejected(error, 422 if error == "invalid_request" else 409)
             data = response_type.model_validate(payload, strict=True).model_dump(exclude_unset=True)
         except (OSError, ValueError, RecursionError):
