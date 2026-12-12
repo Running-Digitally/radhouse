@@ -739,8 +739,8 @@ function fileCard(file,url,removable) {
   card.append(info);
   if (removable) {
     const remove=document.createElement("button"); remove.type="button"; remove.className="remove-file"; remove.textContent="×"; remove.setAttribute("aria-label","Remove "+file.name);
-    remove.dataset.removeFile="true"; remove.disabled=capturingContext;
-    remove.addEventListener("click",() => { if(capturingContext){return;}releaseFile(file); draft.attachments=draft.attachments.filter(a => a.file_id!==file.file_id); persist(); render(); $("attach").focus(); }); card.append(remove);
+    remove.dataset.removeFile="true"; remove.disabled=capturingContext || openingHistory;
+    remove.addEventListener("click",() => { if(capturingContext || openingHistory){return;}releaseFile(file); draft.attachments=draft.attachments.filter(a => a.file_id!==file.file_id); persist(); render(); $("attach").focus(); }); card.append(remove);
   }
   return card;
 }
@@ -938,7 +938,7 @@ function controls() {
   $("plugin-tool").disabled=busy || openingHistory || capturingContext;
   $("message-options").hidden=!session || ($("plugin-choice").hidden && !["browser_control","terminal","inference"].some(feature=>session.features?.[feature]===true));
   updateAgentStatus(pending);
-  document.querySelectorAll("[data-remove-file]").forEach(button=>{button.disabled=capturingContext;});
+  document.querySelectorAll("[data-remove-file]").forEach(button=>{button.disabled=capturingContext || openingHistory;});
   if(window.RadhouseIcons){window.RadhouseIcons.decorate($("send"),"send",busy ? "Sending…" : "Send");window.RadhouseIcons.busy($("send"),busy);}
   else $("send").textContent=busy ? "Sending…" : "Send";
   renderReplyStatus(pending);
