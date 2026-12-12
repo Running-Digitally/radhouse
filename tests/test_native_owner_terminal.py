@@ -27,10 +27,13 @@ def manager(tmp_path, monkeypatch):
     pytest.importorskip("ptyprocess");pytest.importorskip("psutil")
     bridge_spec=importlib.util.spec_from_file_location("hermes_cli.pty_bridge",Path(raw)/"hermes_cli/pty_bridge.py")
     bridge=importlib.util.module_from_spec(bridge_spec);bridge_spec.loader.exec_module(bridge)
-    local=ModuleType("tools.environments.local");local.build_subprocess_env=lambda **_:pytest.fail("Must supply clean env")
+    waiter_spec=importlib.util.spec_from_file_location("terminal_backends.fd_wait",Path(raw)/"terminal_backends/fd_wait.py")
+    waiter=importlib.util.module_from_spec(waiter_spec);waiter_spec.loader.exec_module(waiter)
+    local=ModuleType("terminal_backends.local");local.build_subprocess_env=lambda **_:pytest.fail("Must supply clean env")
     utils=ModuleType("utils");utils.env_float=lambda name,default,*args,**kwargs:default
     monkeypatch.setitem(sys.modules,"hermes_cli.pty_bridge",bridge)
-    monkeypatch.setitem(sys.modules,"tools.environments.local",local)
+    monkeypatch.setitem(sys.modules,"terminal_backends.fd_wait",waiter)
+    monkeypatch.setitem(sys.modules,"terminal_backends.local",local)
     monkeypatch.setitem(sys.modules,"utils",utils)
     return native.OwnerTerminals(cwd=tmp_path,home=tmp_path,scrub=lambda text:text.replace("synthetic-secret","[REDACTED]"),maintenance_held=lambda:False)
 

@@ -143,19 +143,19 @@ def test_p0_6_normalize_real_upstream_hermes_v1_0_0_flat_capabilities_and_authen
     assert catalog.admission_error({"provider": "openai", "model": "gpt-6-mini", "model_options": {"reasoning": {"enabled": True, "effort": "low"}}}) == "inference_thinking_unavailable"
 
 
-def test_p0_6_current_provider_preserved_when_more_than_four_authenticated_providers():
+def test_current_provider_preserved_above_authenticated_picker_limit():
     payload = {
-        "provider": "provider-5",
-        "model": "m5",
+        "provider": "provider-15",
+        "model": "m15",
         "providers": [
             {"slug": f"provider-{i}", "label": f"Provider {i}", "authenticated": True, "models": [f"m{i}"]}
-            for i in range(1, 7)
+            for i in range(1, 17)
         ],
     }
     normalized = native.normalize_hermes_model_options(payload, now=1700000000)
-    assert len(normalized["engines"]) == 4
-    assert normalized["engine"]["id"] == "provider-5"
-    assert any(e["id"] == "provider-5" for e in normalized["engines"])
+    assert len(normalized["engines"]) == 12
+    assert normalized["engine"]["id"] == "provider-15"
+    assert any(e["id"] == "provider-15" for e in normalized["engines"])
 
 
 def test_normalize_hermes_v1_model_options_filters_unconfigured_and_preserves_reasoning():

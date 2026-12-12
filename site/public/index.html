@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="light">
   <meta name="theme-color" content="#315d4b">
   <title>Radhouse | A home for your assistant. Always there. Still yours.</title>
@@ -63,13 +63,27 @@
 
   <header class="site-header wrap" id="top">
     <a class="brand" href="#top" aria-label="Radhouse home"><img src="/radhouse-logo.svg" alt="Radhouse" width="500" height="128"></a>
-    <nav aria-label="Primary">
-      <a href="#why">Why Radhouse</a>
-      <a href="#browser">Private Browser</a>
-      <a href="#workspace">Workspace</a>
-      <a href="#boundaries">How It Holds</a>
-      <a href="#quickstart">Self-Host</a>
-      <a class="nav-github" href="https://github.com/Running-Digitally/radhouse" target="_blank" rel="noopener noreferrer">GitHub <span aria-hidden="true">↗</span></a>
+    <nav class="site-nav" aria-label="Primary">
+      <button class="nav-menu-btn" id="nav-menu-btn" type="button" popovertarget="site-menu" popovertargetaction="toggle" aria-controls="site-menu" aria-expanded="false">
+        <span class="site-glyph" data-site-icon="menu" aria-hidden="true"></span>
+        <span>Menu</span>
+      </button>
+      <div class="site-menu" id="site-menu" popover="auto">
+        <div class="site-menu-head">
+          <span class="site-menu-title">Radhouse</span>
+          <button class="site-menu-close" id="site-menu-close" type="button" popovertarget="site-menu" popovertargetaction="hide" aria-label="Close navigation menu">
+            <span class="site-glyph" data-site-icon="close" aria-hidden="true"></span>
+          </button>
+        </div>
+        <ul class="site-menu-list">
+          <li><a href="#why">Why Radhouse</a></li>
+          <li><a href="#browser">Private Browser</a></li>
+          <li><a href="#workspace">Workspace</a></li>
+          <li><a href="#boundaries">How It Holds</a></li>
+          <li><a href="#quickstart">Self-Host</a></li>
+          <li class="site-menu-github-item"><a class="nav-github" href="https://github.com/Running-Digitally/radhouse" target="_blank" rel="noopener noreferrer">GitHub <span aria-hidden="true">↗</span></a></li>
+        </ul>
+      </div>
     </nav>
   </header>
 
@@ -204,108 +218,117 @@
             </div>
           </div>
 
-          <div class="sim-viewport" role="img" aria-labelledby="sim-svg-title sim-svg-desc">
+          <div class="sim-viewport" role="region" aria-labelledby="sim-svg-title" aria-describedby="sim-svg-desc">
             <span id="sim-svg-title" class="sr-only">Interactive Private-Takeover browser viewport illustration</span>
             <span id="sim-svg-desc" class="sr-only">The assistant is currently viewing a public billing invoice list inside the isolated browser.</span>
 
-            <svg class="sim-svg" viewBox="0 0 600 296" fill="none" aria-hidden="true">
-              <rect class="sim-page-bg" x="0" y="0" width="600" height="296"/>
-              <rect class="sim-page-nav" x="0" y="0" width="600" height="44"/>
-              <rect class="sim-page-brand" x="22" y="15" width="94" height="14" rx="3"/>
-              <rect class="sim-page-nav-item" x="424" y="17" width="44" height="10" rx="3"/>
-              <rect class="sim-page-nav-item" x="480" y="17" width="44" height="10" rx="3"/>
-              <rect class="sim-page-nav-item" x="536" y="17" width="42" height="10" rx="3"/>
+            <div class="sim-page-bar" aria-hidden="true">
+              <span class="sim-page-brand-bar"></span>
+              <span class="sim-page-nav-bars"><span></span><span></span><span></span></span>
+            </div>
 
-              <g class="sim-layer layer-agent">
-                <rect class="sim-card" x="24" y="64" width="356" height="206" rx="8"/>
-                <text class="sim-h" x="44" y="96">Acme Cloud Billing — Sign-in Required</text>
-                <text class="sim-p" x="44" y="118">Public pricing summary loaded. Accessing Q4 PDF</text>
-                <text class="sim-p" x="44" y="136">invoices requires your account credentials.</text>
-                <rect class="sim-line-bar" x="44" y="158" width="220" height="10" rx="3"/>
-                <rect class="sim-line-bar short" x="44" y="178" width="164" height="10" rx="3"/>
-                <rect class="sim-cta-btn" x="44" y="206" width="142" height="36" rx="5"/>
-                <text class="sim-cta-text" x="115" y="229" text-anchor="middle">Continue to Sign-In</text>
+            <div class="sim-layer layer-agent" aria-hidden="true">
+              <div class="sim-doc-card">
+                <p class="sim-doc-title">Acme Cloud Billing — Sign-in Required</p>
+                <p class="sim-doc-copy">Public pricing summary loaded. Accessing Q4 PDF invoices requires your account credentials.</p>
+                <div class="sim-skeleton-lines">
+                  <span class="sim-skeleton-bar"></span>
+                  <span class="sim-skeleton-bar sim-skeleton-bar--short"></span>
+                </div>
+                <span class="sim-doc-cta">Continue to Sign-In</span>
+              </div>
 
-                <rect class="sim-agent-panel" x="398" y="64" width="178" height="206" rx="8"/>
-                <text class="sim-panel-heading" x="414" y="90">What Hermes sees</text>
-                <text class="sim-panel-val" x="414" y="114">Page text snapshot</text>
-                <text class="sim-panel-sub" x="414" y="136">• Public billing page</text>
-                <text class="sim-panel-sub" x="414" y="154">• "Sign-in required"</text>
-                <text class="sim-panel-sub" x="414" y="172">• Pauses &amp; asks owner</text>
-                <rect class="sim-green-pill" x="414" y="220" width="146" height="28" rx="4"/>
-                <text class="sim-green-pill-text" x="487" y="238" text-anchor="middle">Waiting for takeover</text>
-              </g>
+              <div class="sim-perspective-card sim-perspective-card--agent">
+                <p class="sim-panel-kicker">What Hermes sees</p>
+                <p class="sim-panel-title">Page text snapshot</p>
+                <ul class="sim-panel-list">
+                  <li>Public billing page</li>
+                  <li>“Sign-in required”</li>
+                  <li>Pauses &amp; asks owner</li>
+                </ul>
+                <span class="sim-panel-pill">Waiting for takeover</span>
+              </div>
+            </div>
 
-              <g class="sim-layer layer-private">
-                <rect class="sim-card sim-card--private" x="24" y="64" width="320" height="208" rx="8"/>
-                <text class="sim-h" x="44" y="94">Sign in to auth.example.test</text>
-                <text class="sim-field-label" x="44" y="118">Account email</text>
-                <rect class="sim-input-box" x="44" y="124" width="276" height="30" rx="4"/>
-                <text class="sim-input-val input-email" x="54" y="143">owner@example.test</text>
-                <text class="sim-field-label" x="44" y="174">Password</text>
-                <rect class="sim-input-box" x="44" y="180" width="276" height="30" rx="4"/>
-                <text class="sim-input-val input-pwd-empty" x="54" y="199">Enter or fill from Vault…</text>
-                <text class="sim-input-val input-pwd-filled" x="54" y="199">••••••••••••••</text>
-                <rect class="sim-vault-chip" x="190" y="185" width="122" height="20" rx="3"/>
-                <text class="sim-vault-chip-text" x="251" y="199" text-anchor="middle">Exact-origin vault</text>
-                <rect class="sim-cta-btn sim-cta-btn--clay" x="44" y="224" width="126" height="32" rx="5"/>
-                <text class="sim-cta-text" x="107" y="244" text-anchor="middle">Sign in (Private)</text>
+            <div class="sim-layer layer-private" aria-hidden="true">
+              <div class="sim-doc-card sim-doc-card--private">
+                <p class="sim-doc-title">Sign in to auth.example.test</p>
+                <div class="sim-field-group">
+                  <span class="sim-field-label">Account email</span>
+                  <div class="sim-input-mock">
+                    <span class="sim-input-val">owner@example.test</span>
+                  </div>
+                </div>
+                <div class="sim-field-group">
+                  <span class="sim-field-label">Password</span>
+                  <div class="sim-input-mock sim-pwd-field">
+                    <span class="sim-pwd-empty">Enter or fill from Vault…</span>
+                    <span class="sim-pwd-filled">••••••••••••••</span>
+                    <span class="sim-vault-chip">Exact-origin vault</span>
+                  </div>
+                </div>
+                <span class="sim-doc-cta sim-doc-cta--clay">Sign in (Private)</span>
+              </div>
 
-                <rect class="sim-fence-panel" x="364" y="64" width="212" height="208" rx="8"/>
-                <line class="sim-fence-bar" x1="354" y1="60" x2="354" y2="276"/>
-                <text class="sim-fence-heading" x="382" y="92">Private shield active</text>
-                <text class="sim-fence-title" x="382" y="116">Hermes is blindfolded</text>
-                <text class="sim-fence-item" x="382" y="142">✕ Frames hidden by default</text>
-                <text class="sim-fence-item" x="382" y="162">✕ Page reads &amp; downloads blocked</text>
-                <text class="sim-fence-item" x="382" y="182">✕ History &amp; URLs hidden</text>
-                <text class="sim-fence-item" x="382" y="202">✓ 0 secret bytes in context</text>
-                <rect class="sim-fence-badge" x="382" y="224" width="176" height="30" rx="4"/>
-                <text class="sim-fence-badge-text" x="470" y="243" text-anchor="middle">Agent browser tools blocked</text>
-              </g>
+              <div class="sim-perspective-card sim-fence-card">
+                <p class="sim-fence-kicker">Private shield active</p>
+                <p class="sim-fence-title">Hermes is blindfolded</p>
+                <ul class="sim-fence-list">
+                  <li>✕ Frames hidden by default</li>
+                  <li>✕ Page reads &amp; downloads blocked</li>
+                  <li>✕ History &amp; URLs hidden</li>
+                  <li>✓ 0 secret bytes in context</li>
+                </ul>
+                <span class="sim-fence-pill">Agent browser tools blocked</span>
+              </div>
+            </div>
 
-              <g class="sim-layer layer-observe">
-                <rect class="sim-card" x="24" y="64" width="332" height="208" rx="8"/>
-                <text class="sim-h" x="44" y="94">Billing Dashboard · Q4 Invoices</text>
-                <text class="sim-p" x="44" y="116">Signed in. You switched observation on so Hermes</text>
-                <text class="sim-p" x="44" y="134">can see this table while you keep the keyboard.</text>
-                <rect class="sim-table-row" x="44" y="154" width="292" height="26" rx="4"/>
-                <text class="sim-table-text" x="56" y="171">INV-2026-104 · October Hosting · $42.00</text>
-                <rect class="sim-table-row" x="44" y="188" width="292" height="26" rx="4"/>
-                <text class="sim-table-text" x="56" y="205">INV-2026-118 · November Hosting · $42.00</text>
-                <rect class="sim-table-row" x="44" y="222" width="292" height="26" rx="4"/>
-                <text class="sim-table-text" x="56" y="239">INV-2026-129 · December Hosting · $42.00</text>
+            <div class="sim-layer layer-observe" aria-hidden="true">
+              <div class="sim-doc-card">
+                <p class="sim-doc-title">Billing Dashboard · Q4 Invoices</p>
+                <p class="sim-doc-copy">Signed in. You switched observation on so Hermes can see this table while you keep the keyboard.</p>
+                <ul class="sim-invoice-list">
+                  <li>INV-2026-104 · October Hosting · $42.00</li>
+                  <li>INV-2026-118 · November Hosting · $42.00</li>
+                  <li>INV-2026-129 · December Hosting · $42.00</li>
+                </ul>
+              </div>
 
-                <rect class="sim-observe-panel" x="374" y="64" width="202" height="208" rx="8"/>
-                <text class="sim-panel-heading" x="392" y="92">View-only observation</text>
-                <text class="sim-panel-val" x="392" y="116">Human keeps input</text>
-                <text class="sim-panel-sub" x="392" y="142">✓ Sees current table only</text>
-                <text class="sim-panel-sub" x="392" y="162">✕ Cannot click or type</text>
-                <text class="sim-panel-sub" x="392" y="182">✕ Prior login URLs hidden</text>
-                <rect class="sim-green-pill" x="392" y="222" width="166" height="28" rx="4"/>
-                <text class="sim-green-pill-text" x="475" y="240" text-anchor="middle">Click Return when ready</text>
-              </g>
+              <div class="sim-perspective-card sim-perspective-card--observe">
+                <p class="sim-panel-kicker">View-only observation</p>
+                <p class="sim-panel-title">Human keeps input</p>
+                <ul class="sim-panel-list">
+                  <li>✓ Sees current table only</li>
+                  <li>✕ Cannot click or type</li>
+                  <li>✕ Prior login URLs hidden</li>
+                </ul>
+                <span class="sim-panel-pill">Click Return when ready</span>
+              </div>
+            </div>
 
-              <g class="sim-layer layer-returned">
-                <rect class="sim-card" x="24" y="64" width="332" height="208" rx="8"/>
-                <text class="sim-h" x="44" y="94">Billing Dashboard · Returned</text>
-                <text class="sim-p" x="44" y="116">Session token rotated. Single-tab handback</text>
-                <text class="sim-p" x="44" y="134">shares only this chosen page with Hermes.</text>
-                <rect class="sim-table-row active-row" x="44" y="156" width="292" height="30" rx="4"/>
-                <text class="sim-table-text" x="56" y="175">Extracting Q4 totals → Library summary…</text>
-                <rect class="sim-line-bar" x="44" y="204" width="240" height="10" rx="3"/>
-                <rect class="sim-line-bar short" x="44" y="224" width="180" height="10" rx="3"/>
+            <div class="sim-layer layer-returned" aria-hidden="true">
+              <div class="sim-doc-card">
+                <p class="sim-doc-title">Billing Dashboard · Returned</p>
+                <p class="sim-doc-copy">Session token rotated. Single-tab handback shares only this chosen page with Hermes.</p>
+                <div class="sim-active-row">Extracting Q4 totals → Library summary…</div>
+                <div class="sim-skeleton-lines">
+                  <span class="sim-skeleton-bar"></span>
+                  <span class="sim-skeleton-bar sim-skeleton-bar--short"></span>
+                </div>
+              </div>
 
-                <rect class="sim-agent-panel" x="374" y="64" width="202" height="208" rx="8"/>
-                <text class="sim-panel-heading" x="392" y="92">Session rotated</text>
-                <text class="sim-panel-val" x="392" y="116">Clean handback</text>
-                <text class="sim-panel-sub" x="392" y="142">✓ Private history cleared</text>
-                <text class="sim-panel-sub" x="392" y="162">✓ Private tabs closed</text>
-                <text class="sim-panel-sub" x="392" y="182">✓ Signed-in profile kept</text>
-                <text class="sim-panel-sub" x="392" y="202">✓ 0 secret bytes exposed</text>
-                <rect class="sim-green-pill" x="392" y="224" width="166" height="28" rx="4"/>
-                <text class="sim-green-pill-text" x="475" y="242" text-anchor="middle">Lease #15 · Active</text>
-              </g>
-            </svg>
+              <div class="sim-perspective-card sim-perspective-card--agent">
+                <p class="sim-panel-kicker">Session rotated</p>
+                <p class="sim-panel-title">Clean handback</p>
+                <ul class="sim-panel-list">
+                  <li>✓ Private history cleared</li>
+                  <li>✓ Private tabs closed</li>
+                  <li>✓ Signed-in profile kept</li>
+                  <li>✓ 0 secret bytes exposed</li>
+                </ul>
+                <span class="sim-panel-pill">Lease #15 · Active</span>
+              </div>
+            </div>
           </div>
 
           <dl class="sim-telemetry" aria-label="Live security boundary telemetry">
@@ -534,68 +557,53 @@
 
       <div class="boundaries-overview">
         <div class="boundary-stage" id="boundary-diagram" data-step="0" tabindex="-1" aria-label="Radhouse containment architecture">
-          <div class="boundary-diagram-frame" role="img" aria-labelledby="boundary-art-title boundary-art-desc">
+          <div class="boundary-diagram-frame" role="region" aria-labelledby="boundary-art-title" aria-describedby="boundary-art-desc">
             <span id="boundary-art-title" class="sr-only">Radhouse containment architecture for Hermes Agent v1.0</span>
             <span id="boundary-art-desc" class="sr-only">Stock Hermes Agent v1.0 communicates through a fail-closed policy supervisor across a hard isolation boundary into an isolated browser and public-only egress proxy.</span>
 
-            <svg class="boundary-svg" viewBox="0 0 540 332" fill="none" aria-hidden="true">
-              <rect class="svg-canvas" x="4" y="4" width="532" height="324" rx="10"/>
-              <line class="svg-wall-line" x1="274" y1="26" x2="274" y2="310"/>
-              <rect class="svg-wall-pill" x="204" y="12" width="140" height="24" rx="12"/>
-              <text class="svg-wall-label" x="274" y="28" text-anchor="middle">Isolation boundary</text>
+            <div class="boundary-arch" aria-hidden="true">
+              <div class="arch-plane arch-control">
+                <div class="arch-node node-web">
+                  <p class="arch-node-title">Radhouse Workspace</p>
+                  <p class="arch-node-meta">Local sign-in, chat &amp; governance</p>
+                </div>
+                <div class="arch-link flow-web-sidecar"></div>
+                <div class="arch-node node-sidecar">
+                  <p class="arch-node-title">Policy Supervisor</p>
+                  <p class="arch-node-meta">Fail-closed browser lease gate</p>
+                  <p class="arch-node-meta">Exact-origin vault credential fill</p>
+                </div>
+                <div class="arch-link flow-sidecar-hermes"></div>
+                <div class="arch-node node-hermes">
+                  <p class="arch-node-title">Stock Hermes v1.0</p>
+                  <p class="arch-node-meta">Unpatched plugin · Stream &amp; Stop</p>
+                  <p class="arch-node-meta">Built-in desktop browser disabled</p>
+                </div>
+              </div>
 
-              <path class="svg-flow flow-web-sidecar" d="M144 116 V142"/>
-              <path class="svg-flow flow-sidecar-hermes" d="M144 210 V236"/>
-              <path class="svg-flow flow-sidecar-browser" d="M252 176 H296"/>
-              <path class="svg-flow flow-browser-egress" d="M408 210 V236"/>
-              <path class="svg-flow flow-governance" d="M36 83 H18 V270 H36"/>
-              <circle class="svg-gov-node" cx="18" cy="176" r="4.5"/>
+              <div class="arch-wall">
+                <span class="arch-wall-pill">Isolation boundary</span>
+              </div>
 
-              <g class="svg-node node-web">
-                <rect class="node-box" x="36" y="50" width="216" height="66" rx="7"/>
-                <rect class="node-accent" x="36" y="50" width="5" height="66" rx="2"/>
-                <text class="node-title" x="52" y="77">Radhouse Workspace</text>
-                <text class="node-meta" x="52" y="98">Local sign-in, chat &amp; governance</text>
-              </g>
-
-              <g class="svg-node node-sidecar">
-                <rect class="node-box" x="36" y="142" width="216" height="68" rx="7"/>
-                <rect class="node-accent" x="36" y="142" width="5" height="68" rx="2"/>
-                <text class="node-title" x="52" y="168">Policy Supervisor</text>
-                <text class="node-meta" x="52" y="186">Fail-closed browser lease gate</text>
-                <text class="node-meta" x="52" y="200">Exact-origin vault credential fill</text>
-              </g>
-
-              <g class="svg-node node-hermes">
-                <rect class="node-box" x="36" y="236" width="216" height="68" rx="7"/>
-                <rect class="node-accent" x="36" y="236" width="5" height="68" rx="2"/>
-                <text class="node-title" x="52" y="262">Stock Hermes v1.0</text>
-                <text class="node-meta" x="52" y="280">Unpatched plugin · Stream &amp; Stop</text>
-                <text class="node-meta" x="52" y="294">Built-in desktop browser disabled</text>
-              </g>
-
-              <g class="svg-node node-browser">
-                <rect class="node-box" x="296" y="54" width="224" height="156" rx="7"/>
-                <rect class="node-accent" x="296" y="54" width="5" height="156" rx="2"/>
-                <text class="node-title" x="312" y="82">Isolated Browser</text>
-                <text class="node-meta" x="312" y="101">Separate container or microVM</text>
-                <text class="node-meta" x="312" y="116">No saved browser passwords</text>
-                <g class="svg-private-shield">
-                  <rect class="shield-box" x="312" y="132" width="194" height="62" rx="6"/>
-                  <text class="shield-title" x="324" y="154">Private Takeover Shield</text>
-                  <text class="shield-meta" x="324" y="172">Frames, DOM &amp; history hidden</text>
-                  <text class="shield-meta" x="324" y="185">Zero secret bytes to Hermes</text>
-                </g>
-              </g>
-
-              <g class="svg-node node-egress">
-                <rect class="node-box" x="296" y="236" width="224" height="68" rx="7"/>
-                <rect class="node-accent" x="296" y="236" width="5" height="68" rx="2"/>
-                <text class="node-title" x="312" y="262">Public-Only Egress Proxy</text>
-                <text class="node-meta" x="312" y="280">Blocks LAN, localhost &amp; cloud IPs</text>
-                <text class="node-meta" x="312" y="294">Public HTTPS only · No direct route</text>
-              </g>
-            </svg>
+              <div class="arch-plane arch-isolated">
+                <div class="arch-node node-browser">
+                  <p class="arch-node-title">Isolated Browser</p>
+                  <p class="arch-node-meta">Separate container or microVM</p>
+                  <p class="arch-node-meta">No saved browser passwords</p>
+                  <div class="arch-shield">
+                    <p class="arch-shield-title">Private Takeover Shield</p>
+                    <p class="arch-shield-meta">Frames, DOM &amp; history hidden</p>
+                    <p class="arch-shield-meta">Zero secret bytes to Hermes</p>
+                  </div>
+                </div>
+                <div class="arch-link flow-browser-egress"></div>
+                <div class="arch-node node-egress">
+                  <p class="arch-node-title">Public-Only Egress Proxy</p>
+                  <p class="arch-node-meta">Blocks LAN, localhost &amp; cloud IPs</p>
+                  <p class="arch-node-meta">Public HTTPS only · No direct route</p>
+                </div>
+              </div>
+            </div>
           </div>
 
           <div class="journey-controls" hidden>

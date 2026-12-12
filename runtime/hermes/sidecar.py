@@ -128,6 +128,10 @@ class SidecarConfig:
         plugin_socket = os.environ.get("RADHOUSE_SIDECAR_PLUGIN_SOCKET", "").strip()
         hermes_endpoint = (os.environ.get("RADHOUSE_HERMES_ENDPOINT") or "").strip() or None
         hermes_token = (os.environ.get("RADHOUSE_HERMES_TOKEN") or "").strip() or None
+        if os.getenv("RADHOUSE_SIDECAR_TOKEN_FILE"):
+            token = Path(os.environ["RADHOUSE_SIDECAR_TOKEN_FILE"]).read_text().strip()
+        if os.getenv("RADHOUSE_HERMES_TOKEN_FILE"):
+            hermes_token = Path(os.environ["RADHOUSE_HERMES_TOKEN_FILE"]).read_text().strip()
         raw_home = (os.environ.get("RADHOUSE_HERMES_HOME") or os.environ.get("HERMES_HOME") or "").strip()
         hermes_home = Path(raw_home) if raw_home else None
         raw_enforce = os.environ.get("RADHOUSE_SIDECAR_ENFORCE_ADMISSION", "true").strip().lower()

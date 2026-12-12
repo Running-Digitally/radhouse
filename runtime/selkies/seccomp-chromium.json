@@ -33,6 +33,7 @@
         "chmod",
         "chown",
         "chown32",
+        "chroot",
         "clock_getres",
         "clock_getres_time64",
         "clock_gettime",

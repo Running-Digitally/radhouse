@@ -78,6 +78,29 @@ def test_root_dockerfile_browser_stage_trixie_selkies_policies_and_reconcile() -
     assert '"--reconcile-on-boot"' in text
 
 
+def test_compose_launches_the_pinned_native_client_in_the_sidecar() -> None:
+    services = yaml.safe_load((REPO_ROOT / "docker-compose.yml").read_text())["services"]
+    sidecar = services["radhouse-sidecar"]
+    guest = services["radhouse-browser"]
+    assert sidecar["init"] and guest["init"]
+    assert sidecar["build"]["target"] == "radhouse-sidecar"
+    assert guest["environment"]["RADHOUSE_CHROMIUM_BIN"] == "/usr/lib/chromium/chromium"
+
+    original = json.loads((REPO_ROOT / "runtime/hermes/native-view-only/source-lock.json").read_text())
+    variant = json.loads((REPO_ROOT / "runtime/selkies/native-page-only-lock.json").read_text())
+    text = (REPO_ROOT / "Dockerfile").read_text()
+    builder = text.split(f'FROM {variant["toolchain_image"]} AS native-client', 1)[1].split("\nFROM ", 1)[0]
+    assert original["source_archive_url"] in builder
+    assert f'--checksum=sha256:{original["source_archive_sha256"]}' in builder
+    assert "verify_source.py . --patched" in builder
+    assert "verify_native_variant.py . --patched" in builder
+    assert "RADHOUSE_NATIVE_PAGE_ONLY=1" in builder
+    assert "cargo build --locked" in builder
+    sidecar_image = text.split("FROM radhouse-app AS radhouse-sidecar", 1)[1].split("\nFROM ", 1)[0]
+    assert "COPY --from=native-client /opt/agent-browser /usr/local/bin/agent-browser" in sidecar_image
+    assert f'agent-browser {original["tag"].removeprefix("v")}' in sidecar_image
+
+
 def test_seccomp_chromium_profile_allows_userns_and_blocks_dangerous_syscalls() -> None:
     profile_path = REPO_ROOT / "runtime" / "selkies" / "seccomp-chromium.json"
     assert profile_path.is_file()
@@ -92,7 +115,9 @@ def test_seccomp_chromium_profile_allows_userns_and_blocks_dangerous_syscalls() 
         if rule.get("action") == "SCMP_ACT_ALLOW":
             allowed.update(rule.get("names", []))
 
-    for needed in ("clone", "clone3", "unshare", "setns", "seccomp", "prctl"):
+    # The non-root zygote enters an empty root inside a nested user namespace.
+    # Compose drops every capability in the container's initial namespace.
+    for needed in ("clone", "clone3", "unshare", "setns", "seccomp", "prctl", "chroot"):
         assert needed in allowed, f"Chromium sandbox requires {needed}"
 
     for dangerous in (
@@ -127,7 +152,6 @@ def test_seccomp_chromium_profile_allows_userns_and_blocks_dangerous_syscalls() 
         "clock_settime",
         "settimeofday",
         "adjtimex",
-        "chroot",
     ):
         assert dangerous not in allowed, f"Dangerous syscall must remain blocked: {dangerous}"
 
@@ -165,6 +189,9 @@ def test_docker_compose_networks_volumes_sidecar_env_and_seccomp() -> None:
 
     # Browser seccomp + no-new-privileges.
     browser_sec = services["radhouse-browser"]["security_opt"]
+    assert services["radhouse-browser"]["cap_drop"] == ["ALL"]
+    assert not services["radhouse-browser"].get("cap_add")
+    assert not services["radhouse-browser"].get("privileged")
     assert "no-new-privileges:true" in browser_sec
     assert "seccomp:./runtime/selkies/seccomp-chromium.json" in browser_sec
 

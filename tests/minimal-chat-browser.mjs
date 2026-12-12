@@ -76,6 +76,7 @@ try {
   await page.reload();
   await expect(page.locator("#draft-files .attachment")).toHaveCount(3);
   await page.getByRole("button",{name:"Remove plan.docx",exact:true}).click();
+  await expect(page.locator("#attach")).toBeEnabled();
   await page.locator("#file-picker").setInputFiles(fixtures+"/voice.wav");
   await expect(page.locator("#draft-files audio")).toBeHidden();
   await page.locator("#draft-files summary").filter({hasText:"Play audio"}).click();

@@ -5,6 +5,34 @@ ARG SELKIES_REPO=https://github.com/selkies-project/selkies
 ARG SELKIES_COMMIT=1aefc6ab475603d02a59c4ddec8790cee4c8d992
 ARG SELKIES_ARCHIVE_SHA256=43be86dff567a96a65b37c6a5146d29554092a07220d98aeea762b4582885288
 
+# The bridge launches agent-browser locally, even when Chromium runs in a guest.
+# Verify both transport and page-only source gates before compiling for the host.
+FROM rust@sha256:114c7a4425406451c2866b6aafe69fe29b1b298832db1277d411ac73c82d04d6 AS native-client
+WORKDIR /build
+RUN command -v python3 || (apt-get update && apt-get install -y --no-install-recommends python3)
+ADD --checksum=sha256:f95f730316f2849fd62f41b2153f06fc6b78c76636270f98495c7e773ef77274 \
+    https://codeload.github.com/vercel-labs/agent-browser/tar.gz/39a74c70d7759d5a6de7a22c04570bb626bbd081 /tmp/agent-browser.tar.gz
+COPY runtime/hermes/native-view-only.patch /checks/hermes/
+COPY runtime/hermes/native-view-only/source-lock.json runtime/hermes/native-view-only/verify_source.py /checks/hermes/native-view-only/
+COPY runtime/selkies/native-page-only.patch runtime/selkies/native-page-only-lock.json runtime/selkies/verify_native_variant.py /checks/selkies/
+RUN <<'EOF'
+set -eu
+tar -xzf /tmp/agent-browser.tar.gz --strip-components=1
+python3 /checks/hermes/native-view-only/verify_source.py .
+git apply /checks/hermes/native-view-only.patch
+python3 /checks/hermes/native-view-only/verify_source.py . --patched
+python3 /checks/selkies/verify_native_variant.py .
+git apply /checks/selkies/native-page-only.patch
+python3 /checks/selkies/verify_native_variant.py . --patched
+EOF
+
+ENV RADHOUSE_NATIVE_PAGE_ONLY=1 CARGO_TARGET_DIR=/build-target
+ARG TARGETARCH
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,id=radhouse-browser-${TARGETARCH},target=/build-target,sharing=locked \
+    cargo build --locked --profile ci --jobs 2 --manifest-path cli/Cargo.toml && \
+    install -m 0755 /build-target/ci/agent-browser /opt/agent-browser
+
 # Build pinned Selkies Python package & patched selkies-web-core bundle without shipping Node/npm at runtime.
 FROM ${PYTHON_IMAGE} AS selkies-builder
 
@@ -136,14 +164,21 @@ COPY runtime ./runtime
 COPY scripts ./scripts
 
 RUN python -m pip install --no-cache-dir . \
-    && mkdir -p /state /state/sidecar /run/radhouse-sidecar /run/radhouse-secrets \
-    && chown -R radhouse:radhouse /app /state /run/radhouse-sidecar /run/radhouse-secrets \
-    && chmod 0700 /state /state/sidecar /run/radhouse-sidecar /run/radhouse-secrets
+    && mkdir -p /state /state/sidecar /run/radhouse-sidecar /run/radhouse-secrets /run/radhouse-model /run/radhouse-control /run/radhouse-connections \
+    && chown -R radhouse:radhouse /app /state /run/radhouse-sidecar /run/radhouse-secrets /run/radhouse-model /run/radhouse-control /run/radhouse-connections \
+    && chmod 0700 /state /state/sidecar /run/radhouse-sidecar /run/radhouse-secrets /run/radhouse-model /run/radhouse-control /run/radhouse-connections
 
 USER radhouse
 
 EXPOSE 8090
 CMD ["python", "-m", "radhouse.chat", "serve", "--host", "0.0.0.0", "--port", "8090"]
+
+
+FROM radhouse-app AS radhouse-sidecar
+COPY --from=native-client /opt/agent-browser /usr/local/bin/agent-browser
+RUN agent-browser --version | grep -Fx 'agent-browser 0.38.2'
+EXPOSE 8643
+CMD ["python", "runtime/hermes/sidecar.py"]
 
 
 # Tier 1 zero-KVM isolated browser container (container-browser-v1) for macOS Apple Silicon, Linux, and cheap VPS.
@@ -191,6 +226,7 @@ RUN apt-get update && apt-get install --no-install-recommends -y \
     libxfixes3 \
     libxtst6 \
     && rm -rf /var/lib/apt/lists/* \
+    && test -x /usr/lib/chromium/chromium \
     && mkdir -p /state/browser \
     && chmod 0444 \
         /etc/chromium/policies/managed/radhouse.json \
@@ -220,7 +256,7 @@ USER radhouse
 
 ENV RADHOUSE_BROWSER_MODE=container-browser-v1 \
     RADHOUSE_BROWSER_STATE=/state/browser \
-    RADHOUSE_CHROMIUM_BIN=/usr/bin/chromium \
+    RADHOUSE_CHROMIUM_BIN=/usr/lib/chromium/chromium \
     RADHOUSE_SELKIES_WEB_ROOT=/opt/selkies-web
 
 EXPOSE 8080

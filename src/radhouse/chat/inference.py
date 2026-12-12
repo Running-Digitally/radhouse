@@ -26,7 +26,7 @@ def _normalize_engine(value):
 
 
 def _normalize_engines(rows, default):
-    if type(rows) is not list or not 1 <= len(rows) <= 4:
+    if type(rows) is not list or not 1 <= len(rows) <= 12:
         raise ValueError("inference_response_invalid")
     result, seen = [], set()
     for row in rows:

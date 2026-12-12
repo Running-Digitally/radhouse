@@ -93,7 +93,7 @@ def normalize_hermes_model_options(payload, *, now=None):
         return empty
     current_provider = str(payload.get("provider") or "").strip() or None
     current_model = str(payload.get("model") or "").strip() or None
-    # Prioritize current_provider so it is never truncated by the 4-engine cap.
+    # Include the active route even when the authenticated inventory exceeds the picker limit.
     ordered_providers = sorted(
         (row for row in providers if isinstance(row, dict)),
         key=lambda row: 0 if str(row.get("slug") or row.get("provider") or row.get("id") or "").strip() == current_provider else 1,
@@ -152,7 +152,7 @@ def normalize_hermes_model_options(payload, *, now=None):
                            "thinking": {"state": "unknown", "choices": [], "can_disable": False, "can_enable": False}})
         else:
             models.extend(provider_models)
-        if len(engines) >= 4:
+        if len(engines) >= 12:
             break
     if not engines:
         return empty

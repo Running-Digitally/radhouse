@@ -1,5 +1,9 @@
 # OpenAI models in connected chat
 
+For the self-hosted Compose stack, see [Model connections](provider-setup.md)
+for ChatGPT sign-in and OpenAI API keys. The instructions below cover the
+older named-provider workflow for existing connected hosts.
+
 Radhouse can enroll a named OpenAI provider alongside existing local providers.
 Web and native mobile discover it from the authenticated chat server. Enrollment
 is opt-in and does not change the configured default model or existing Nemo/Lucy

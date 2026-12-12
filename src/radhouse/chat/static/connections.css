@@ -1,0 +1,43 @@
+.connections {
+  --rule: color-mix(in srgb, currentColor 18%, transparent);
+  --tint: color-mix(in srgb, currentColor 4%, transparent);
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+}
+.connections label { display: grid; gap: 6px; margin: 18px 0; font-size: .91rem; font-weight: 600 }
+.connections input, .connections select {
+  display: block; width: 100%; max-width: 32rem; min-width: 0; box-sizing: border-box;
+  color: inherit; background: var(--tint); border: 1px solid var(--rule);
+  font: 400 1rem/1.4 system-ui, sans-serif; border-radius: 10px; padding: 10px 12px; min-height: 46px;
+}
+.connections option { color: CanvasText; background: Canvas }
+.connections button { min-height: 44px; white-space: normal }
+.connections output, .connections .connection-note { display: block; font-size: .92rem; margin: 10px 0; max-width: 68ch; opacity: .88 }
+.connections output:empty { display:none }
+.connections summary { padding: 14px 0; cursor: pointer; font-size: 1.05rem; font-weight: 600 }
+.connections > details { border-top: 1px solid var(--rule); margin-top: 20px }
+.connections a { display: inline-block; color: inherit; padding: 10px 0; text-underline-offset: 3px; margin-right: 14px }
+.connection-code { display: block; font: bold 1.6rem ui-monospace, monospace; letter-spacing: .075em; user-select: all }
+.connection-command { display: flex; gap: 12px; align-items: center; padding: 8px 12px; background: var(--tint); border-radius: 10px; margin: 10px 0 }
+.connection-command code { flex: 1; min-width: 0; font-size: .86rem; user-select: all }
+.plugin-card { border-top: 1px solid var(--rule); padding: 4px 0 }
+.plugin-card[open] { padding-bottom: 16px }
+.plugin-card summary span { margin-left: 10px; opacity: .7; font-size: .85rem; font-weight: 400 }
+.connection-pager { display: flex; flex-wrap: wrap; gap: 8px }
+@media (max-width: 480px) {
+  .connections label { grid-template-columns: minmax(0,1fr) }
+  .connection-command { flex-direction: column; align-items: stretch }
+  .plugin-card summary span { display:block; margin-left: 0 }
+}
+.connections .plugin-review{display:flex;align-items:flex-start;gap:12px;font-weight:500;max-width:58ch;cursor:pointer}
+.plugin-review input[type=checkbox]{min-width:21px;width:21px;height:21px;min-height:21px;margin:0;flex:none;accent-color:#356449}
+.connections button:disabled{opacity:.52;cursor:not-allowed}
+.connections [inert]{opacity:.62}
+.connections .return-chat{font-weight:600;color:var(--accent,#32563d);margin-top:10px}
+.connections .tool-row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;border-top:1px solid var(--rule);padding:8px 0}
+.connections code{overflow-wrap:anywhere;display:block;font-size:13px}
+.connections .setup-step{font-size:.84rem;color:var(--accent,#32563d);font-weight:600}
+.connections dialog,dialog.connections{background:#fffef9;color:#22342d;border-radius:14px;padding:24px;max-width:min(95vw,430px);border:1px solid #cad3c9}
+dialog.connections::backdrop{background:#16292066}
+.connections .auth-prompt{padding:16px;border-radius:10px;background:var(--tint);margin:16px 0}
+.connections .auth-prompt a{font-weight:600}

@@ -1,4 +1,4 @@
-"""Explicit factory. Reads private configuration; never provisions or migrates auth storage."""
+"""Load the configured workspace or serve opt-in first-run enrollment on an empty volume."""
 import json
 import os
 import importlib.util
@@ -20,7 +20,26 @@ from .owner_terminal import HermesTerminalClient, OwnerTerminalService
 from .worker_control import DispatchGate
 
 
+COMPOSE_SERVICES = (
+    ("hermes", "http://hermes-v1:8642", "RADHOUSE_HERMES_TOKEN_FILE"),
+    ("sidecar", "http://radhouse-sidecar:8643", "RADHOUSE_SIDECAR_TOKEN_FILE"),
+)
+
+
+def read_service_token(variable):
+    value = Path(os.environ[variable]).read_text().strip()
+    if len(value) < 24:
+        raise ValueError("invalid_internal_service_token")
+    return value
+
+
 def app_factory():
+    if os.environ.get("RADHOUSE_FIRST_RUN") == "1" and not os.path.lexists(os.environ["RADHOUSE_CHAT_CONFIG"]):
+        from .onboarding import FirstRun, recover_interrupted_setup
+        path = Path(os.environ["RADHOUSE_CHAT_CONFIG"])
+        recover_interrupted_setup(path)
+        if not os.path.lexists(path):
+            return FirstRun(path, app_factory)
     config = _load_chat_config()
     document_access = config.get("document_access_enabled", False)
     browser_enabled = config.get("browser_enabled", False)
@@ -91,6 +110,7 @@ def app_factory():
             chat_service=service, credential_vault=lambda: _browser_vault_available(status_client),
             streaming=config.get("browser_streaming_enabled", False), files=lambda: status_client.capabilities().browser_files)
     app = create_app(auth, service, admin=admin,
+        connection_socket=os.environ.get("RADHOUSE_CONNECTION_SOCKET"),
         documents=DocumentBridge(store, status_client, owner_id=config["owner_id"]) if document_access else None,
         browser=browser_service,
         about_you=AboutYouService(status_client, owner_id=config["owner_id"]),
@@ -165,6 +185,13 @@ def _load_chat_config():
         raise ValueError("invalid_chat_config")
     if "secure_cookie" in config and type(config["secure_cookie"]) is not bool:
         raise ValueError("invalid_chat_config")
+    # Compose token volumes can be rotated independently of the owner state.
+    # Keep manually configured bearers for every other endpoint.
+    for service, compose_endpoint, token_variable in COMPOSE_SERVICES:
+        endpoint = config.get(f"{service}_endpoint")
+        if (os.getenv(token_variable) and isinstance(endpoint, str)
+                and endpoint.rstrip("/") == compose_endpoint):
+            config[f"{service}_bearer"] = read_service_token(token_variable)
     return config
 
 

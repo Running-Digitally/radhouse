@@ -7,15 +7,62 @@
  */
 (() => {
   const icons = window.RadhouseIcons;
+  const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
   const emit = (name, properties = {}) => {
     window.dispatchEvent(new CustomEvent('radhouse:interaction', { detail: { name, properties } }));
   };
+
+  function scrollItemIntoStrip(strip, item) {
+    if (!strip || !item || strip.scrollWidth <= strip.clientWidth) return;
+    const stripRect = strip.getBoundingClientRect();
+    const itemRect = item.getBoundingClientRect();
+    const pad = 16;
+    if (itemRect.left >= stripRect.left + pad && itemRect.right <= stripRect.right - pad) return;
+    const targetLeft = Math.max(0, strip.scrollLeft + (itemRect.left - stripRect.left) - (strip.clientWidth - itemRect.width) / 2);
+    strip.scrollTo({ left: targetLeft, behavior: reducedMotion.matches ? 'auto' : 'smooth' });
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* 0. Responsive Mobile Navigation Sheet (Native Popover Sync)        */
+  /* ------------------------------------------------------------------ */
+  const menuBtn = document.getElementById('nav-menu-btn');
+  const siteMenu = document.getElementById('site-menu');
+  if (menuBtn && siteMenu) {
+    const wideQuery = window.matchMedia('(min-width: 761px)');
+    const isMenuOpen = () => {
+      try { return siteMenu.matches(':popover-open'); } catch { return false; }
+    };
+    const closeMenu = () => {
+      if (isMenuOpen() && typeof siteMenu.hidePopover === 'function') {
+        try { siteMenu.hidePopover(); } catch { /* ignore */ }
+      }
+      menuBtn.setAttribute('aria-expanded', 'false');
+    };
+    const syncNavMode = () => {
+      if (wideQuery.matches) {
+        closeMenu();
+        siteMenu.removeAttribute('popover');
+      } else if (!siteMenu.hasAttribute('popover')) {
+        siteMenu.setAttribute('popover', 'auto');
+      }
+    };
+    siteMenu.addEventListener('toggle', event => {
+      menuBtn.setAttribute('aria-expanded', String(event.newState === 'open'));
+    });
+    siteMenu.addEventListener('click', event => {
+      if (wideQuery.matches) return;
+      if (event.target.closest('a[href]')) closeMenu();
+    });
+    wideQuery.addEventListener('change', syncNavMode);
+    syncNavMode();
+  }
 
   /* ------------------------------------------------------------------ */
   /* 1. Quickstart Terminal Tabs & Acknowledged Copy                    */
   /* ------------------------------------------------------------------ */
   const terminal = document.getElementById('quickstart-terminal');
   if (terminal) {
+    const qsTabStrip = terminal.querySelector('.qs-tabs');
     const qsTabs = [...terminal.querySelectorAll('[role="tab"]')];
     const qsPanels = qsTabs.map(tab => document.getElementById(tab.getAttribute('aria-controls')));
     const copyBtn = document.getElementById('qs-copy-btn');
@@ -113,6 +160,7 @@
       clearTimeout(copyTimer);
       setCopyIdle();
       emit('quickstart_tab_selected', { step: activeTabKey, source: focus ? 'keyboard' : 'click' });
+      scrollItemIntoStrip(qsTabStrip, qsTabs[index]);
       if (focus) qsTabs[index]?.focus({ preventScroll: true });
     }
 
@@ -234,6 +282,7 @@
       }
     };
 
+    const stepStrip = sim.querySelector('.sim-steps');
     const stepTabs = [...sim.querySelectorAll('[data-sim-step]')];
     const agentIconHost = document.getElementById('sim-agent-icon');
     const ownerBadge = document.getElementById('sim-owner-badge');
@@ -297,8 +346,9 @@
         if (liveStatus) liveStatus.textContent = `Step ${data.stepIndex} of 5. ${data.ownerBadge}. ${data.title}`;
         emit('browser_demo_step_selected', { step: key, source });
       }
+      const activeTab = stepTabs.find(tab => tab.dataset.simStep === key);
+      if (changed || focusTab) scrollItemIntoStrip(stepStrip, activeTab);
       if (focusTab) {
-        const activeTab = stepTabs.find(tab => tab.dataset.simStep === key);
         activeTab?.focus({ preventScroll: true });
       }
     }

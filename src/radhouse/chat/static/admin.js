@@ -48,7 +48,9 @@ function renderSettings(data) {
       ["Agent browser", data.browser?.enabled ? (data.browser.mode === "owner_session"
         ? "Open Browser to browse or take control" : "Enabled with a live view in Chat") : "Not connected"],
       ["Message text", `${data.messages.character_limit.toLocaleString()} characters`]]),
-    element("p", "Instance configuration is read only. Browser preferences and agent appearance are saved for your account.", "admin-note"));
+    element("p", (session.features?.connections ? "Model connections apply to this workspace. " : "Instance configuration is read only. ")+
+      "Browser preferences and agent appearance are saved for your account.", "admin-note"));
+  if(session.features?.connections)window.mountConnections($("content"),request,controller.signal,failed);
   if(data.browser?.enabled)void renderBrowserSettings(generation);
 }
 async function renderBrowserSettings(current) {
