@@ -8,6 +8,7 @@ import pyotp
 import pytest
 
 from radhouse.chat.main import app_factory
+from radhouse.chat import onboarding
 
 ORIGIN = "http://127.0.0.1:8090"
 HEADERS = {"origin": ORIGIN, "x-radhouse-setup": "1"}
@@ -67,6 +68,46 @@ def test_never_claim_an_existing_workspace(fresh,filename):
     fresh.with_name(filename).touch()
     with pytest.raises(ValueError,match="existing_workspace"):
         app_factory()
+
+
+@pytest.mark.parametrize("auth_published", [False, True])
+def test_restart_during_enrollment(fresh, monkeypatch, auth_published):
+    with TestClient(app_factory(), base_url=ORIGIN, headers=HEADERS) as web:
+        enrollment = web.post("/setup/start", json={"username": "alice"}).json()
+        journal = onboarding._pending_config(fresh)
+        password = secrets.token_urlsafe(24)
+        totp = pyotp.TOTP(enrollment["secret"])
+        original_recover = onboarding._recover
+        original_write = onboarding._write_private_json
+
+        def fail_before_config(config, fd):
+            if journal.exists():
+                raise OSError("simulated failure before committing config")
+            return original_recover(config, fd)
+
+        def fail_before_auth(path, data):
+            original_write(path, data)
+            raise OSError("simulated failure before committing auth")
+
+        with monkeypatch.context() as override:
+            if auth_published:
+                override.setattr(onboarding, "_recover", fail_before_config)
+            else:
+                override.setattr(onboarding, "_write_private_json", fail_before_auth)
+            result = web.post("/setup/finish", json={"password": password, "code": totp.now()})
+        assert result.status_code == 503 and journal.exists() and not fresh.exists()
+
+    with TestClient(app_factory(), base_url=ORIGIN, headers=HEADERS) as web:
+        assert not journal.exists()
+        if auth_published:
+            assert fresh.exists()
+            assert json.loads(fresh.read_text())["owner_id"] == "alice"
+            assert web.post("/setup/start", json={"username": "other"}).status_code == 404
+            assert web.get("/auth/session").status_code == 401
+        else:
+            assert not fresh.exists()
+            assert not fresh.with_name("auth.sqlite3").exists()
+            assert web.post("/setup/start", json={"username": "alice"}).status_code == 200
 
 
 def test_remote_setup_requires_https_and_code(fresh,monkeypatch):

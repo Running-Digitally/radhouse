@@ -2,12 +2,13 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import AsyncExitStack, asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
 import fcntl
 import os
 from pathlib import Path
 import secrets
 import stat
+import tempfile
 import time
 from urllib.parse import urlsplit
 
@@ -36,12 +37,52 @@ class Finish(BaseModel):
     code: str = Field(pattern=r"^[0-9]{6}$")
 
 
-def _unused(config):
-    root = config.parent
+def _private_directory(root):
     info = root.lstat()
-    return (stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() and not info.st_mode & 0o077
-            and not os.path.lexists(config)
-            and not any(root.glob("auth.sqlite3*")) and not any(root.glob("chat.sqlite3*")))
+    return stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() and not info.st_mode & 0o077
+
+
+def _unused(config):
+    return (_private_directory(config.parent) and not os.path.lexists(config)
+            and not any(config.parent.glob("auth.sqlite3*"))
+            and not any(config.parent.glob("chat.sqlite3*")))
+
+
+@contextmanager
+def _enrollment_lock(root):
+    if not _private_directory(root):
+        raise ValueError("invalid_setup_directory")
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def _pending_config(config):
+    return config.with_name(f".{config.name}.enrolling")
+
+
+def _recover(config, fd):
+    """Finish publishing an owner already written to disk after an interruption."""
+    journal = _pending_config(config)
+    if os.path.lexists(config) or not os.path.lexists(journal):
+        return
+    info = journal.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise ValueError("invalid_enrollment_journal")
+    if os.path.lexists(config.with_name("auth.sqlite3")):
+        os.replace(journal, config)
+    else:
+        journal.unlink()
+    os.fsync(fd)
+
+
+def recover_interrupted_setup(config):
+    if os.path.lexists(_pending_config(config)):
+        with _enrollment_lock(config.parent) as fd:
+            _recover(config, fd)
 
 
 def _token(name):
@@ -54,9 +95,8 @@ def _token(name):
 def _create(config, origin, username, password, secret, code):
     """Serialize across processes. Never let provisioning rotate an existing account."""
     root = config.parent
-    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
+    with _enrollment_lock(root) as fd:
+        _recover(config, fd)
         if not _unused(config):
             raise ValueError("already_enrolled")
         key = Fernet.generate_key().decode()
@@ -70,13 +110,23 @@ def _create(config, origin, username, password, secret, code):
                     browser_streaming_enabled=True)
         auth = LocalAuthService(data["auth_db_path"], encryption_key=key,
                                 expected_origin=origin, secure_cookie=secure)
-        provision_local_user(data["auth_db_path"], encryption_key=key, principal_id=username,
-                             username=username, password=password, totp_secret=secret)
-        _write_private_json(config, data)
-        os.fsync(fd)
+        # Complete and close the SQLite database before making it visible at
+        # its normal path. A journal makes the configuration recoverable from
+        # that point onward. Before it, a new enrollment can safely retry.
+        with tempfile.TemporaryDirectory(prefix=".owner-setup-", dir=root) as staged:
+            database = Path(staged) / "auth.sqlite3"
+            provision_local_user(database, encryption_key=key, principal_id=username,
+                                 username=username, password=password, totp_secret=secret)
+            if database.with_name("auth.sqlite3-wal").exists():
+                raise ValueError("setup_auth_database_needs_checkpoint")
+            with database.open("rb") as stream:
+                os.fsync(stream.fileno())
+            _write_private_json(_pending_config(config), data)
+            os.fsync(fd)
+            os.link(database, data["auth_db_path"])
+            os.fsync(fd)
+            _recover(config, fd)
         return auth, auth.login(username, password, code, "first-run", remember_browser=False)
-    finally:
-        os.close(fd)
 
 
 def _error(name, status=403):

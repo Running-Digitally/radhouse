@@ -46,7 +46,7 @@ const explanations = {
   inference_model_unavailable:"That model is no longer available. Choose an available model or Default.",
   inference_selection_changed:"The assistant’s model settings changed. Choose a model and send a new message.",
   inference_selection_invalid:"Choose an available model and thinking setting before sending.",
-  plugin_unavailable:"This plugin is no longer available. Refresh and choose an available tool.",
+  plugin_unavailable:"This plugin tool is no longer available. Edit the message to send without it or choose another tool.",
   inference_thinking_unavailable:"That thinking setting is no longer supported. Choose Default or refresh models.",
   terminal_unavailable:"The terminal is unavailable. Your message is kept.",
   terminal_context_unavailable:"Open the terminal before including its context, or turn off Include terminal context.",
@@ -1101,9 +1101,9 @@ async function prepareOutgoingFiles(box, sendingSession) {
 async function recoverOutgoing(box, sendingSession, error) {
   if (session===sendingSession && outbox===box) {
     box.phase="failed"; box.error=error.message;
-    if (["browser_context_changed","browser_context_unavailable"].includes(error.message)) {
-      // A context rejection can also refer to an already-received request.
-      // Allow editing only when its exact receipt proves it was not saved.
+    if (["browser_context_changed","browser_context_unavailable","plugin_unavailable"].includes(error.message)) {
+      // An earlier attempt may already have saved this request. Only unlock
+      // editing when a receipt lookup confirms there is no saved message.
       try {
         const receipt=await api("/chat/messages/"+encodeURIComponent(box.request_id));
         if (session===sendingSession && outbox===box) { rememberTurn(receipt.turn); }
@@ -1111,6 +1111,9 @@ async function recoverOutgoing(box, sendingSession, error) {
         if (session===sendingSession && outbox===box && receiptError.status===404) { box.transmitted=false; }
       }
       if (session!==sendingSession || outbox!==box) { return; }
+      if (error.message==="plugin_unavailable") {
+        void loadPluginChoices(sendingSession,openingGeneration);
+      }
     }
     if ([413,422].includes(error.status) || ["reply_pending","inference_catalog_unavailable",
       "inference_model_unavailable","inference_thinking_unavailable","inference_selection_changed",

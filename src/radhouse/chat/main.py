@@ -22,8 +22,11 @@ from .worker_control import DispatchGate
 
 def app_factory():
     if os.environ.get("RADHOUSE_FIRST_RUN") == "1" and not os.path.lexists(os.environ["RADHOUSE_CHAT_CONFIG"]):
-        from .onboarding import FirstRun
-        return FirstRun(Path(os.environ["RADHOUSE_CHAT_CONFIG"]), app_factory)
+        from .onboarding import FirstRun, recover_interrupted_setup
+        path = Path(os.environ["RADHOUSE_CHAT_CONFIG"])
+        recover_interrupted_setup(path)
+        if not os.path.lexists(path):
+            return FirstRun(path, app_factory)
     config = _load_chat_config()
     document_access = config.get("document_access_enabled", False)
     browser_enabled = config.get("browser_enabled", False)

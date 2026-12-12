@@ -76,10 +76,11 @@ try {
     await page.close();
   }
   const grant="weather@"+"a".repeat(40)+":weather_lookup";
+  let granted=true;
   const fixture=await startChatFixture({
     features:{connections:true,inference:false},
     handleRequest({path,json}){
-      if(path==="/connections/grants"){json({grants:[grant]});return true;}
+      if(path==="/connections/grants"){json({grants:granted?[grant]:[]});return true;}
     }
   });
   try {
@@ -102,6 +103,24 @@ try {
     await page.locator("#send").click();
     await expect.poll(()=>fixture.requests.length).toBe(2);
     assert.ok(!("plugin_grant" in fixture.requests[1]));
+
+    await page.locator("#message-options-toggle").click();
+    await page.locator("#plugin-tool").selectOption(grant);
+    await page.locator("#message").fill("Check tomorrow’s forecast");
+    await page.locator("#message").click();
+    granted=false;
+    await page.route("**/chat/messages",async route=>{
+      assert.equal(route.request().postDataJSON().plugin_grant,grant);
+      await route.fulfill({status:409,json:{error:"plugin_unavailable"}});
+    },{times:1});
+    await page.locator("#send").click();
+    await expect(page.getByText(/This plugin tool is no longer available/)).toBeVisible();
+    await expect(page.locator("#plugin-choice")).toBeHidden();
+    await page.getByRole("button",{name:"Edit message"}).click();
+    await expect(page.locator("#message")).toHaveValue("Check tomorrow’s forecast");
+    await page.locator("#send").click();
+    await expect.poll(()=>fixture.requests.length).toBe(3);
+    assert.ok(!("plugin_grant" in fixture.requests[2]));
     await page.close();
   } finally {await fixture.close();}
   assert.deepEqual(errors,[]);
