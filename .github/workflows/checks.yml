@@ -1,0 +1,81 @@
+name: Radhouse checks
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: radhouse-checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: Python and JavaScript tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+      - name: Install locked dependencies
+        run: |
+          python -m pip install uv==0.13.10
+          uv sync --locked
+      - name: Test against the reviewed Hermes source
+        run: |
+          hermes_source="$(mktemp -d)"
+          git -C "$hermes_source" init --quiet
+          git -C "$hermes_source" fetch --quiet --depth=1 \
+            https://github.com/NousResearch/hermes-agent.git 2e0157dd930767521e3f9ed1a7f61a7b59a0576d
+          git -C "$hermes_source" checkout --quiet --detach FETCH_HEAD
+          PYTHONPATH="$hermes_source" HERMES_HOME="$(mktemp -d)" uv run --locked pytest -q
+      - name: Test JavaScript and validate public source
+        run: |
+          node --test tests/*.test.mjs site/test/analytics.test.mjs
+          python scripts/public_privacy.py --source .
+          docker compose config --quiet
+
+  browser:
+    name: Chromium and Compose end to end
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+      - name: Install Playwright Chromium
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+      - name: Test the public site and settings
+        run: |
+          python3 site/preview.py &
+          preview_pid=$!
+          trap 'kill "$preview_pid" 2>/dev/null || true' EXIT
+          curl --fail --silent --show-error --retry 10 --retry-connrefused -o /dev/null http://127.0.0.1:8931/
+          node site/test/site-walkthrough.mjs
+          node site/test/echo-walkthrough.mjs
+          node tests/connections-browser.mjs
+          node tests/live-reply-browser.mjs
+      - name: Build disposable Compose images
+        run: |
+          docker build --target radhouse-app -t radhouse-onboard-web:local .
+          docker build --target radhouse-sidecar -t radhouse-onboard-side:local .
+          docker build -f Dockerfile.hermes -t radhouse-onboard-hermes:local .
+          sh tests/marketplace-fixture.sh radhouse-onboard-hermes:local radhouse-onboard-fixture:local
+      - name: Test onboarding and plugin lifecycle with simulated provider approvals
+        run: python3 tests/onboarding-e2e.py
