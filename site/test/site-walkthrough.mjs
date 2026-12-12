@@ -468,11 +468,11 @@ try {
 
   // Mobile navigation sheet open -> tap anchor link -> auto-close
   await mobilePage.locator('#nav-menu-btn').tap();
-  await mobilePage.waitForFunction(() => document.getElementById('site-menu').matches(':popover-open'));
-  assert.equal(await mobilePage.locator('#nav-menu-btn').getAttribute('aria-expanded'), 'true');
+  await mobilePage.waitForFunction(() => document.getElementById('site-menu').matches(':popover-open')
+    && document.getElementById('nav-menu-btn').getAttribute('aria-expanded') === 'true');
   await mobilePage.locator('#site-menu a[href="#browser"]').tap();
-  await mobilePage.waitForFunction(() => !document.getElementById('site-menu').matches(':popover-open'));
-  assert.equal(await mobilePage.locator('#nav-menu-btn').getAttribute('aria-expanded'), 'false');
+  await mobilePage.waitForFunction(() => !document.getElementById('site-menu').matches(':popover-open')
+    && document.getElementById('nav-menu-btn').getAttribute('aria-expanded') === 'false');
 
   // Re-open and close via close button
   await mobilePage.locator('#top').scrollIntoViewIfNeeded();
