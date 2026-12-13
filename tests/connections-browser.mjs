@@ -10,10 +10,10 @@ const dir = new URL("../src/radhouse/chat/static/",import.meta.url);
 const shot = process.env.RADHOUSE_CONNECTIONS_SCREENSHOTS;
 const errors=[];
 try {
-  for(const width of [390,1280]){
+  for(const width of [320,360,390,480,481,520,521,600,760,950,1024,1280,1440]){
     const page=await browser.newPage({viewport:{width,height:880}});
     page.on("pageerror",e=>errors.push(e.message));
-    let clicked, approved=false, pending=false;
+    let clicked, approved=false, pending=false, local=null, scans=0, saves=0;
     await page.route("**/*",async route=>{
       const req=route.request(),url=new URL(req.url()),p=url.pathname;
       const reply=json=>route.fulfill({json});
@@ -27,7 +27,21 @@ try {
         messages:{character_limit:16000},files:{upload_count_limit:null,upload_size_limit_bytes:null},documents:{},checked_at:new Date().toISOString()});
       if(p==="/connections/status")return reply({management:true,manage_tools:true,models:{chatgpt:"gpt-6-sol",gemini:"gemini-4-hydrogen"},
         pending_device:pending?"a".repeat(32):null,
-        default:approved?{provider:"gemini",model:"gemini-4-hydrogen"}:{},total:2971});
+        default:local || (approved?{provider:"gemini",model:"gemini-4-hydrogen"}:{}),local_servers:local?[local]:[],total:2971});
+      if(p==="/connections/local/models"){
+        const data=req.postDataJSON();
+        if(++scans===1)return route.fulfill({status:422,json:{error:"local_unreachable"}});
+        assert.equal(data.address,"http://192.168.1.24:11434");
+        assert.ok(!data.key);
+        return reply({address:data.address+"/v1",models:["a".repeat(100),"qwen:7b"]});
+      }
+      if(p==="/connections/local"){
+        const data=req.postDataJSON();
+        assert.equal(data.model,"qwen:7b");
+        if(++saves===1)return route.fulfill({status:422,json:{error:"local_changed"}});
+        local={provider:"custom:rh-local-0123456789abcdef",address:data.address+"/v1",model:data.model,requires_key:false};
+        return reply(local);
+      }
       if(p==="/connections/connect"){clicked=req.postDataJSON();pending=clicked.name==="chatgpt";return reply({state:"starting",id:"a".repeat(32)});}
       if(p==="/connections/poll"){
         if(clicked.name==="gemini"){approved=true;return reply({state:"saved"});}
@@ -42,9 +56,9 @@ try {
         body:await readFile(new URL(asset,dir),"utf8")});
     });
     await page.goto(origin+"/settings");
-    const pick=page.getByLabel("Use a service");
-    await expect(pick).toBeVisible();
-    if(shot)await page.screenshot({path:shot+"/models-"+width+".png"});
+    const pick=name=>page.getByRole("button",{name,exact:true}).click();
+    await expect(page.getByRole("group",{name:"Connection method"})).toBeVisible();
+    if(shot && [320,390,1280].includes(width))await page.screenshot({path:shot+"/models-"+width+".png"});
     await page.getByRole("button",{name:"Sign in with ChatGPT"}).click();
     await expect(page.getByText("DEMO-0001")).toBeVisible();
     assert.equal(clicked.name,"chatgpt");assert.equal(clicked.key,undefined);
@@ -53,14 +67,47 @@ try {
     await expect(page.getByRole("link",{name:/Open OpenAI/})).toHaveAttribute("href","https://auth.openai.com/codex/device");
     await page.getByRole("button",{name:"Cancel"}).click();
     await expect(page.getByText("DEMO-0001")).toHaveCount(0);
-    await pick.selectOption("google-ultra");
+    await pick("Google AI Ultra");
     await expect(page.getByRole("button",{name:"Sign in with Google"})).toBeVisible();
-    await pick.selectOption("gemini");
+    await pick("API key");await pick("Gemini");
     await page.locator('.connections input[type="password"]').fill("synthetic-value");
     await page.getByRole("button",{name:"Save key and use model"}).click();
     await expect(page.getByText(/Default · Gemini API/)).toBeVisible();
     assert.equal(clicked.key,"synthetic-value");
     assert.equal(await page.evaluate(()=>JSON.stringify([localStorage,sessionStorage,document.body.textContent]).includes("synthetic-value")),false);
+    await pick("Local server");
+    const address=page.getByLabel("Server address");
+    await address.fill("192.168.1.21:11434");
+    await pick("Find models");
+    await expect(page.getByText(/couldn’t reach that server/)).toBeVisible();
+    await expect(address).toHaveValue("192.168.1.21:11434");
+    await expect(page.getByText(/Default · Gemini API/)).toBeVisible();
+    await page.getByText("Server authentication").click();
+    await page.getByLabel("Server API key").fill("synthetic-unchanged");
+    await address.fill("192.168.1.24:11434");
+    await expect(page.getByLabel("Server API key")).toHaveValue("");
+    for(let attempt=0;attempt<2;attempt++){
+      await pick("Find models");
+      const picker=page.getByLabel("Available models");
+      await expect(picker).toBeFocused();
+      assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),"Local layout at "+width);
+      await picker.selectOption("qwen:7b");
+      await pick("Set as default");
+      if(attempt===0){
+        await expect(page.getByText(/no longer available/)).toBeVisible();
+        await expect(page.getByText(/Default · Gemini API/)).toBeVisible();
+        await expect(picker).toHaveCount(0);
+      }
+    }
+    await expect(page.getByText(/Default · Local · .*qwen:7b/)).toBeVisible();
+    await expect(page.getByLabel("Saved servers")).toHaveValue(local.provider);
+    await expect(page.getByRole("button",{name:"Local server"})).toHaveAttribute("aria-pressed","true");
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),"Saved layout at "+width);
+    if(shot && [320,390,1280].includes(width))await page.screenshot({path:shot+"/saved-"+width+".png"});
+    await pick("Add another server");
+    await expect(address).toBeFocused();
+    await expect(address).toHaveValue("");
+    await expect(page.getByText(/Default · Local · .*qwen:7b/)).toBeVisible();
     await page.locator(".connections > details > summary").click();
     await page.getByLabel("Search plugins").fill("weather");
     await page.locator(".plugin-card summary").click();
@@ -72,7 +119,7 @@ try {
     await expect(install).toBeEnabled();
     assert.equal(await page.locator(".connections").evaluate(node=>node.innerText.includes("python3")),false);
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth));
-    if(shot)await page.screenshot({path:shot+"/plugins-"+width+".png"});
+    if(shot && [320,390,1280].includes(width))await page.screenshot({path:shot+"/plugins-"+width+".png"});
     await page.close();
   }
   const grant="weather@"+"a".repeat(40)+":weather_lookup";

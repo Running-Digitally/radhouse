@@ -41,3 +41,30 @@
 dialog.connections::backdrop{background:#16292066}
 .connections .auth-prompt{padding:16px;border-radius:10px;background:var(--tint);margin:16px 0}
 .connections .auth-prompt a{font-weight:600}
+
+.connection-current.configured{display:flex;align-items:center;justify-content:space-between;gap:0 16px;flex-wrap:wrap;padding:4px 14px;background:#edf2e9;border-radius:10px;color:#254d37;font-weight:600}
+.connections .connection-current a{margin:0;min-height:44px}
+.connection-methods{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));padding:4px;gap:4px;background:#eeefe7;border-radius:12px;max-width:34rem;margin:18px 0 12px}
+.connection-services{display:flex;gap:6px;flex-wrap:wrap;margin:14px 0}
+.connection-services:empty{display:none}
+.connections .connection-methods button,.connections .connection-services button{height:auto;padding:8px 10px;line-height:1.25;white-space:normal;min-width:0;font-size:.92rem;box-shadow:none;color:#385343;background:transparent;border:1px solid transparent;border-radius:9px}
+.connections .connection-services button{border-color:#cdd6ca}
+.connections .connection-methods button[aria-pressed=true]{background:#315943;color:white;font-weight:650}
+.connections .connection-services button[aria-pressed=true]{background:#e7f0e3;color:#214a32;border-color:#497155;font-weight:650}
+.connections button[aria-pressed=false]:hover{background:#dfe6db}
+.connections :focus-visible{outline:3px solid #538461;outline-offset:3px}
+.connections .connection-model summary{font-size:.91rem;padding:10px 0;min-height:44px;color:#315943}
+.connections .connection-model+button{margin-top:14px}
+.connections .connection-model label{margin-top:4px}
+.connections .connection-model[open]{margin-bottom:10px}
+@media(max-width:520px){
+  .connections .connection-methods button{font-size:.85rem;padding:6px 2px}
+  .connections .connection-services button{font-size:.87rem;padding:7px 9px}
+  .connections button.primary{width:100%}
+  .connections .connection-current p{margin-bottom:0}
+}
+
+@media(max-width:380px){
+  .connections .connection-methods{grid-template-columns:1.3fr .85fr 1.1fr;gap:2px}
+  .connections .connection-methods button{padding-inline:1px;font-size:.81rem}
+}

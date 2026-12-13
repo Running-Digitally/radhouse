@@ -102,6 +102,40 @@ async def plugin_command(action, name, sha):
             await proc.wait()
 
 
+async def discover(providers, url, key):
+    import httpx
+
+    headers = {"Accept-Encoding": "identity"}
+    if key != providers._NO_KEY:
+        headers["Authorization"] = "Bearer " + key
+    try:
+        async with asyncio.timeout(3.5), httpx.AsyncClient(
+                trust_env=False, follow_redirects=False, timeout=3) as client:
+            async with client.stream("GET", url + "/models", headers=headers) as response:
+                if response.status_code in (401, 403):
+                    raise ValueError("local_auth")
+                if response.status_code != 200 or response.headers.get("content-encoding", "identity") != "identity":
+                    raise ValueError("local_response")
+                data = bytearray()
+                async for chunk in response.aiter_bytes():
+                    data.extend(chunk)
+                    if len(data) > 512 * 1024:
+                        raise ValueError("local_response")
+    except (TimeoutError, httpx.HTTPError):
+        raise ValueError("local_unreachable") from None
+    try:
+        listing = json.loads(data)
+    except (ValueError, RecursionError):
+        raise ValueError("local_response") from None
+    if not isinstance(listing, dict) or not isinstance(listing.get("data"), list):
+        raise ValueError("local_response")
+    models = sorted({row["id"] for row in listing["data"] if isinstance(row, dict)
+                     and providers.local_model(row.get("id")) and row["id"] != key})
+    if not models:
+        raise ValueError("local_empty")
+    return models[:512]
+
+
 class Setup:
     def __init__(self, providers, catalog, auth=run_auth, available_tools=None,
                  login=None, installed=None, change=plugin_command, restart=None):
@@ -118,6 +152,7 @@ class Setup:
         self.binding = self.callback = self.device = self.operation = None
         self.expires = 0
         self.needs_reload = False
+        self.checking_local = False
 
     def _begin(self, binding, operation, name, work):
         self.binding, self.device, self.operation = binding, name, operation
@@ -196,6 +231,24 @@ class Setup:
         page["items"] = [dict(row, status=states.get(row["name"], "available")) for row in page["items"]]
         return page
 
+    async def local(self, body):
+        self.checking_local = True
+        try:
+            url, key = self.providers.local_credentials(body["address"], body.get("key", ""), body.get("saved", ""))
+            models = await discover(self.providers, url, key)
+            if body["op"] == "local_models":
+                return {"address": url, "models": models}
+            if body["model"] not in models:
+                return {"error": "local_changed"}
+            return self.providers.activate("custom:" + self.providers.local_id(url), body["model"],
+                                           local=(url, key, models))
+        except ValueError as exc:
+            allowed = {"invalid_request", "local_address", "local_response", "local_unreachable",
+                       "local_auth", "local_empty", "local_limit"}
+            return {"error": str(exc) if str(exc) in allowed else "check_provider_config"}
+        finally:
+            self.checking_local = False
+
     async def dispatch(self, body):
         op = body["op"]
         running = self.task and not self.task.done()
@@ -203,6 +256,7 @@ class Setup:
             data = {"default": self.providers.status(), "total": len(self.catalog.items),
                     "needs_reload": self.needs_reload,
                     "models": {name: row.model for name, row in self.providers.CONNECTIONS.items()}}
+            data["local_servers"] = self.providers.local_servers()
             if self.installed:
                 candidate = [row for row in self.catalog.items if row["name"] == "github-copilot"]
                 if candidate:
@@ -217,8 +271,10 @@ class Setup:
         binding = body["binding"]
         if not re.fullmatch("[a-f0-9]{64}", binding):
             return {"error": "invalid_request"}
-        if op in {"connect", "plugin"} and running:
+        if op in {"connect", "plugin", "local", "local_models"} and (running or self.checking_local):
             return {"error": "setup_in_progress"}
+        if op in {"local_models", "local"}:
+            return await self.local(body)
         if op == "plugin":
             action, name, pin = body["action"], body["name"], body["sha"]
             if action == "apply" and self.needs_reload and self.restart:

@@ -1,6 +1,8 @@
 """Provider setup inside the stock Hermes container. Keep credentials in Hermes."""
 
 import argparse
+import hashlib
+import ipaddress
 import io
 import json
 import os
@@ -89,18 +91,99 @@ def _read():
     return config
 
 
+_LAN = tuple(ipaddress.ip_network(block) for block in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
+_LOCAL = re.compile(r"rh-local-[0-9a-f]{16}")
+_LOCAL_URL = re.compile(r"(https?)://([0-9.]+|host\.docker\.internal)(?::([1-9][0-9]{0,4}))?(?:/v1(?:/models)?)?/?")
+_NO_KEY = "local-no-auth"
+
+
+def local_url(value):
+    """Only literal private LAN addresses or Docker's host alias, never arbitrary DNS."""
+    match = _LOCAL_URL.fullmatch(value) if isinstance(value, str) and len(value) <= 128 else None
+    if not match:
+        raise ValueError("local_address")
+    scheme, host, port = match.groups()
+    if host != "host.docker.internal":
+        try:
+            address = ipaddress.IPv4Address(host)
+        except ValueError:
+            raise ValueError("local_address") from None
+        if not any(address in net for net in _LAN):
+            raise ValueError("local_address")
+    number = int(port or 443)
+    if not (1024 <= number <= 65535 or (scheme == "https" and number == 443)):
+        raise ValueError("local_address")
+    return f"{scheme}://{host}:{number}/v1"
+
+
+def local_id(url):
+    return "rh-local-" + hashlib.sha256(url.encode()).hexdigest()[:16]
+
+
+def local_model(value):
+    return (isinstance(value, str) and len(value) <= 128 and ".." not in value
+            and bool(re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._:-]*(?:/[a-zA-Z0-9][a-zA-Z0-9._:-]*)*", value))
+            and not re.search(r"(?i)(?:^|/)(?:sk-|AIza|gh[pousr]_|github_pat_|eyJ)", value))
+
+
+def _managed(name, row):
+    if not isinstance(name, str) or not _LOCAL.fullmatch(name) or not isinstance(row, dict):
+        return False
+    try:
+        url = local_url(row.get("base_url"))
+    except ValueError:
+        return False
+    return (name == local_id(url) and row.get("base_url") == url and set(row) == {
+                "base_url", "api_key", "api_mode", "default_model", "models"}
+            and local_model(row.get("default_model")) and isinstance(row.get("api_key"), str)
+            and row.get("api_mode") == "chat_completions")
+
+
+def local_servers(config=None):
+    routes = (_read() if config is None else config).get("providers")
+    if not isinstance(routes, dict):
+        return []
+    return [{"provider": "custom:" + name, "address": row["base_url"],
+             "model": row["default_model"], "requires_key": row["api_key"] != _NO_KEY}
+            for name, row in routes.items() if _managed(name, row)]
+
+
+def local_credentials(address, key, saved):
+    url = local_url(address)
+    name = local_id(url)
+    routes = _read().get("providers") or {}
+    if not isinstance(routes, dict) or (name in routes and not _managed(name, routes[name])):
+        raise ValueError("check_provider_config")
+    if saved:
+        if saved != "custom:" + name or name not in routes or routes[name]["base_url"] != url:
+            raise ValueError("local_address")
+        key = key or routes[name]["api_key"]
+    if not isinstance(key, str) or (key and ("$" in key or not re.fullmatch(r"[!-~]{1,2048}", key))):
+        raise ValueError("invalid_request")
+    return url, key or _NO_KEY
+
+
 def status():
     """Report configured defaults only. Never read auth.json, key stores or account labels."""
-    model = _read().get("model")
+    config = _read()
+    model = config.get("model")
     provider = model.get("provider") if isinstance(model, dict) else None
     name = model.get("default") if isinstance(model, dict) else None
+    if any(row["provider"] == provider and row["model"] == name for row in local_servers(config)):
+        return {"provider": provider, "model": name}
     if not isinstance(provider, str) or provider not in _PROVIDERS:
         provider = None
     return {"provider": provider, "model": name if _model_ok(provider, name) else None}
 
 
-def _check(config, provider, model):
-    if not _model_ok(provider, model):
+def _check(config, provider, model, local=None):
+    if local is not None:
+        url, key, models = local
+        if (url != local_url(url) or provider != "custom:" + local_id(url)
+                or not local_model(model) or model not in models or not all(map(local_model, models))
+                or not re.fullmatch(r"[!-~]{1,2048}", key)):
+            raise ValueError("invalid_provider_or_model")
+    elif not _model_ok(provider, model):
         raise ValueError("invalid_provider_or_model")
     current = config.get("model")
     if current is not None and not isinstance(current, (str, dict)):
@@ -126,7 +209,7 @@ def preflight(provider, model):
     _check(_read(), provider, model)
 
 
-def activate(provider, model):
+def activate(provider, model, *, local=None):
     """Persist the route and model together after successful Hermes enrollment."""
     import fcntl
 
@@ -137,7 +220,18 @@ def activate(provider, model):
     try:
         fcntl.flock(directory, fcntl.LOCK_EX)
         config = _read()
-        _check(config, provider, model)
+        _check(config, provider, model, local)
+        if local is not None:
+            url, key, models = local
+            name = local_id(url)
+            routes = config.get("providers") or {}
+            if name in routes and not _managed(name, routes[name]):
+                raise ValueError("custom_route_requires_manual_setup")
+            if name not in routes and len(local_servers(config)) >= 32:
+                raise ValueError("local_limit")
+            routes[name] = {"base_url": url, "api_key": key, "api_mode": "chat_completions",
+                            "default_model": model, "models": {m: {} for m in models}}
+            config["providers"] = routes
         previous = config.get("model")
         updated = dict(previous) if isinstance(previous, dict) else {}
         if updated.get("provider") != provider:
@@ -151,6 +245,8 @@ def activate(provider, model):
         config.update(model=updated, fallback_providers=[])
         buf = io.StringIO()
         YAML(typ="safe").dump(config, buf)
+        if len(buf.getvalue().encode()) > 2**20:
+            raise ValueError("invalid_hermes_configuration")
         fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".radhouse-provider-")
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as stream:

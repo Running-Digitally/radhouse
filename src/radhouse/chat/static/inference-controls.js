@@ -55,12 +55,17 @@
     summary(selection = this.selection()) {
       if (!selection || (!selection.model && (!selection.thinking || selection.thinking === "default"))) return null;
       const cloud = selection.provider === "custom:openai";
+      const local = this.localLabel(selection.provider);
       const match = selection.model
         ? this.catalog?.models?.find(row => row.id === selection.model && (!selection.provider || row.provider === selection.provider))
         : null;
       const modelLabel = match?.label || selection.model || "Default model";
       const thinkingLabel = selection.thinking && selection.thinking !== "default" ? "Thinking: " + selection.thinking : null;
-      return {cloud, text: [cloud ? "OpenAI · Cloud" : null, modelLabel, thinkingLabel].filter(Boolean).join(" · ")};
+      return {cloud, text: [cloud ? "OpenAI · Cloud" : local, modelLabel, thinkingLabel].filter(Boolean).join(" · ")};
+    }
+
+    localLabel(provider) {
+      return /^(custom:)?rh-local-[a-f0-9]{16}$/.test(provider) ? "Local "+provider.slice(-4).toUpperCase() : null;
     }
 
     optionValue(row) {
@@ -111,10 +116,11 @@
         this.choices = new Map(value.models.map(row => [this.optionValue(row),
           row.provider ? {provider: row.provider, model: row.id} : {model: row.id}]));
         this.model.replaceChildren();
-        this.option(this.model, "", value.current_model ? "Default · " + value.current_model : "Default");
+        const local = this.localLabel(value.engine?.id);
+        this.option(this.model, "", value.current_model ? ["Default",local,value.current_model].filter(Boolean).join(" · ") : "Default");
         for (const row of value.models) {
           const provider = value.engines?.find(engine => engine.id === row.provider);
-          const prefix = row.provider === "custom:openai" ? "OpenAI · Cloud · " : (provider ? provider.label + " · " : "");
+          const prefix = row.provider === "custom:openai" ? "OpenAI · Cloud · " : (provider ? (this.localLabel(row.provider) || provider.label) + " · " : "");
           this.option(this.model, this.optionValue(row), prefix +
             row.label + (row.available ? "" : " (unavailable)"), !row.available);
         }

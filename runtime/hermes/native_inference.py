@@ -8,6 +8,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 import inspect
 from pathlib import Path
+import re
 from threading import Lock
 from types import FunctionType
 import time
@@ -110,6 +111,8 @@ def normalize_hermes_model_options(payload, *, now=None):
         label = str(row.get("label") or row.get("display_name") or row.get("name") or slug).strip()
         if not _identifier(label):
             label = slug
+        if re.fullmatch(r"(?:custom:)?rh-local-[a-f0-9]{16}", slug):
+            label = "Local " + slug[-4:].upper()
         raw_models = row.get("models") or []
         if not isinstance(raw_models, list):
             raw_models = []
@@ -173,7 +176,9 @@ def normalize_hermes_model_options(payload, *, now=None):
 class HermesHttpInferenceCatalog:
     """Discover model options from stock unpatched Hermes v1.0.0 GET /api/model/options."""
 
-    def __init__(self, fetch_options, *, clock=time.time):
+    def __init__(self, fetch_options, *, clock=time.time, config=None):
+        self.config = config
+        self.revision = None
         self.fetch_options = fetch_options
         self.clock = clock
         self.lock = Lock()
@@ -183,6 +188,15 @@ class HermesHttpInferenceCatalog:
     def options(self, *, refresh=False):
         with self.lock:
             now = self.clock()
+            if self.config:
+                try:
+                    info = self.config.stat()
+                    revision = (info.st_ino, info.st_mtime_ns)
+                except OSError:
+                    revision = None
+                if revision != self.revision:
+                    refresh = refresh or self.cached is not None
+                    self.revision = revision
             if not refresh and self.cached is not None and now < self.until:
                 return deepcopy(self.cached)
             try:
@@ -691,7 +705,7 @@ def _catalog(adapter):
     if profile not in catalogs:
         fetcher = getattr(adapter, "fetch_hermes_model_options", None)
         if callable(fetcher):
-            catalogs[profile] = HermesHttpInferenceCatalog(fetcher)
+            catalogs[profile] = HermesHttpInferenceCatalog(fetcher, config=Path(profile) / "config.yaml")
         else:
             catalogs[profile] = EnrolledInferenceCatalog()
     return catalogs[profile]

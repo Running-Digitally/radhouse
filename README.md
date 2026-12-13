@@ -27,7 +27,7 @@ owner password or authenticator enrollment is needed in advance.
 1. Choose an owner name and a password of at least 14 characters.
 2. Scan the locally generated QR code with your authenticator and confirm
    the six-digit code. Save the password and authenticator securely.
-3. Pick a subscription or enter an API key. You can skip this step and
+3. Pick a subscription, enter an API key or connect a local model server. You can skip this step and
    return to **Settings → Model connections** later.
 
 Finish local enrollment on a trusted computer before exposing a proxy.
@@ -47,13 +47,18 @@ If you rotate internal service tokens, rerun `radhouse-init` with the new
 values, then restart Radhouse web, Hermes and the sidecar. Restart the
 isolated browser as well if its service token changed.
 
-### Choose how to pay for model use
+### Choose where your messages go
 
 Sign in as the Radhouse owner and open **Settings → Model connections**.
 **Sign in with ChatGPT** uses the Codex allowance on an eligible plan.
 Approve the one-time code on OpenAI's site. For separate API billing,
 enter an OpenAI, Gemini, Anthropic or OpenRouter key. One deployment shares
 a Hermes profile and default model. Keep provider secrets out of chat.
+
+To use your own inference server, select **Local server**, enter its LAN
+address and port, then choose **Find models → Set as default**. See the
+[local server guide](docs/provider-setup.md#use-a-local-model-server) for
+Ollama, LM Studio and compatible servers.
 
 The [provider guide](docs/provider-setup.md) covers account access,
 revocation and browser sign-in for Google AI Ultra, Grok, Nous and optional

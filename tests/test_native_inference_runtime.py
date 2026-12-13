@@ -211,3 +211,25 @@ def test_sidecar_inference_admission_uses_hermes_http_catalog_without_hermes_cli
         "radhouse_inference": True, "session_id": "s1", "provider": "openai", "model": "nonexistent",
     }))
     assert denied == "inference_model_unavailable"
+
+
+def test_cached_model_list_updates_on_provider_save(tmp_path):
+    config = tmp_path / "config.yaml"
+    config.write_text("first")
+    calls = []
+
+    def fetch(*, refresh):
+        calls.append(refresh)
+        slug = "rh-local-1234567890abcdef"
+        model = config.read_text()
+        return {"provider": slug, "model": model, "providers": [
+            {"slug": slug, "models": [model], "default_model": model, "configured": True}]}
+
+    catalog = native.HermesHttpInferenceCatalog(fetch, config=config, clock=lambda: 1234)
+    assert catalog.options()["engine"]["label"] == "Local CDEF"
+    assert catalog.options()["current_model"] == "first"
+    replacement = tmp_path / "updated"
+    replacement.write_text("second")
+    replacement.replace(config)
+    assert catalog.options()["current_model"] == "second"
+    assert calls == [False, True]
