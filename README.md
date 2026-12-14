@@ -150,6 +150,27 @@ credentials. Only install code you trust.
   upstream Hermes Agent `v1.0.0` provenance is pinned in
   [`runtime/hermes/source-lock.json`](runtime/hermes/source-lock.json).
 
+### Sign in with a passkey
+
+Sign in with your existing owner account, then open **Settings → Sign-in →
+Add a passkey** on your usual HTTPS hostname. Next time, choose **Sign in
+with a passkey**. A verified passkey completes the Radhouse sign-in without
+typing a password or code. Keep your password and authenticator as a backup.
+An upstream access gateway still has its own sign-in.
+
+- Passkeys use the exact configured site origin. A different host or port
+  needs its own enrollment. Direct IP addresses still support password login.
+- Use **Remove** next to a passkey in Settings to stop using it for future
+  logins. Remove its copy in the device's password manager separately.
+  Reprovisioning the owner invalidates the account's passkeys and sessions.
+- **Saving skills** defaults to saving after review. For shared devices,
+  enable **Require verification after 10 minutes**. This account preference
+  also applies to the [mobile app](https://github.com/Running-Digitally/radhouse-app).
+- The private authentication database adds tables on first use for WebAuthn
+  public keys, short-lived challenges, the skill preference and per-session
+  mobile verification keys. Back it up before an upgrade. No biometric data
+  or private signing key is sent to Radhouse.
+
 ### Self-hosted SQLite auth & lean workspace
 
 - **Zero PostgreSQL / zero C-extension toolchain:** Legacy Buzz integration,

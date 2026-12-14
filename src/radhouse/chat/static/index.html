@@ -14,7 +14,7 @@
 <script src="/workspace-assets/chat-experience.js" defer></script>
 <link rel="stylesheet" href="/workspace-assets/skills.css">
 <script src="/workspace-assets/skills.js" defer></script>
-<script src="/chat.js" defer></script>
+<script src="/workspace-assets/passkeys.js" defer></script><script src="/chat.js" defer></script>
 </head>
 <body>
 <div class="shell">
@@ -24,6 +24,7 @@
     <section id="login-view" hidden>
       <h1>Welcome to Radhouse</h1><p class="intro">Sign in to continue your conversation.</p>
       <form id="login-form">
+        <button id="passkey-login" type="button" hidden>Sign in with a passkey</button>
         <label>Username<input id="username" name="username" autocomplete="username" required minlength="3" maxlength="64"></label>
         <label>Password<input id="password" name="password" type="password" autocomplete="current-password" required maxlength="1024"></label>
         <label>Authenticator code<input id="totp" name="totp" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6"></label>

@@ -36,7 +36,7 @@ function renderSettings(data) {
   appearanceLink.href="/agent";appearance.append(element("h2","Appearance"),appearanceLink);
   $("content").append(
     appearance,
-    section("Sign-in", [["Methods", "Password and authenticator code"],
+    section("Sign-in", [["Methods", session.features?.passkeys ? "Passkey or password" : "Password and authenticator code"],
       ["Idle session", duration(data.authentication.idle_timeout_seconds)],
       ["Session duration", duration(data.authentication.maximum_session_seconds)],
       ["Remembered browser", duration(data.authentication.remembered_session_seconds)]]),
@@ -50,6 +50,11 @@ function renderSettings(data) {
       ["Message text", `${data.messages.character_limit.toLocaleString()} characters`]]),
     element("p", (session.features?.connections ? "Model connections apply to this workspace. " : "Instance configuration is read only. ")+
       "Browser preferences and agent appearance are saved for your account.", "admin-note"));
+  if(session.features?.passkeys){
+    const signal=controller.signal;
+    window.RadhousePasskeys?.settings($("content").children[1],
+      (path,body)=>request(path,signal,body),signal,session.features.skill_security);
+  }
   if(session.features?.connections)window.mountConnections($("content"),request,controller.signal,failed);
   if(data.browser?.enabled)void renderBrowserSettings(generation);
 }

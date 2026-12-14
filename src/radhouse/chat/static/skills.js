@@ -91,7 +91,24 @@ window.RadhouseSkills = function({request,use}) {
     password.input.type="password";password.input.autocomplete="current-password";
     otp.input.required=false;otp.input.inputMode="numeric";otp.input.autocomplete="one-time-code";
     const auth=node("fieldset");
-    auth.append(node("legend","Confirm your identity"),password.row,otp.row);
+    const passkey=button("Verify with a passkey",async ()=>{
+      if(save.disabled)return;
+      save.disabled=true;
+      try {
+        await window.RadhousePasskeys.prove(request,"confirm");
+        if(!dialog.open)return;
+        auth.hidden=auth.disabled=true;
+        password.input.value=otp.input.value="";
+        save.disabled=false;
+        form.requestSubmit();
+      }catch{
+        if(!dialog.open)return;
+        save.disabled=false;
+        notice.textContent="Passkey verification didn’t finish. Try again or use your password.";
+      }
+    });
+    passkey.hidden=!window.RadhousePasskeys?.supported;
+    auth.append(node("legend","Confirm your identity"),passkey,password.row,otp.row);
     auth.hidden=auth.disabled=true;
     notice.setAttribute("role","status");
     form.append(name.row,description.row,steps.row,
@@ -125,7 +142,7 @@ window.RadhouseSkills = function({request,use}) {
         if(error.message==="reauthentication_required"){
           auth.hidden=auth.disabled=false;
           notice.textContent="Confirm your identity to save this skill.";
-          password.input.focus();
+          (passkey.hidden?password.input:passkey).focus();
         }else notice.textContent=errors[error.message]||"Couldn’t confirm installation. Check Skills before trying again.";
       }finally{
         save.disabled=false;

@@ -39,6 +39,17 @@ class Login(BaseModel):
     remember_browser: bool = False
 
 
+class PasskeyProof(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    credential: dict
+    remember_browser: bool = False
+
+
+class RemovePasskey(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    reference: Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{22}$")]
+
+
 class Reauthenticate(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     password: Annotated[str, Field(min_length=1, max_length=1024)]
@@ -135,6 +146,9 @@ def create_app(auth, service, *, admin=None, documents=None, browser=None, about
     lifespan = _reply_lifespan(service, browser)
     app = FastAPI(title="Radhouse", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
 
+    from radhouse.auth.local import LocalAuthService
+    from radhouse.auth.passkeys import Passkeys
+    keys = Passkeys(auth, service.owner_id) if isinstance(auth, LocalAuthService) else None
     _install_response_handlers(app, service)
     def session_payload(session):
         service.authorize(session)
@@ -155,10 +169,14 @@ def create_app(auth, service, *, admin=None, documents=None, browser=None, about
             try:
                 role = auth.management_role(session)
                 can_read = role in {"admin", "operator"}
+                if keys and role == "admin":
+                    payload["features"]["passkeys"] = True
                 if connection_socket and role == "admin":
                     payload["features"]["connections"] = True
                     if manage():
                         payload["features"]["skills"] = True
+                        if keys:
+                            payload["features"]["skill_security"] = True
             except Rejected:
                 can_read = False  # Management availability must not block chat.
             payload["management"] = {"read": can_read, "write": False}
@@ -218,13 +236,18 @@ def create_app(auth, service, *, admin=None, documents=None, browser=None, about
                 return session
 
             permissions_path = service.store.path.with_suffix(".plugin-tools")
-            app.include_router(connection_router(connection_socket, admin_owner, permissions_path))
+            security = None
+            if keys:
+                from radhouse.auth.skill_security import SkillSecurity
+                security = SkillSecurity(auth)
+                app.include_router(security.router(admin_owner))
+            app.include_router(connection_router(connection_socket, admin_owner, permissions_path, security))
             service.plugin_grants = lambda: grants(connection_socket, permissions_path)
 
     _install_assets(app)
     _install_browser_routes(app, browser, owner, auth, service)
     _install_icon_route(app)
-    _install_auth_routes(app, auth, session_payload)
+    _install_auth_routes(app, auth, session_payload, keys, authenticated)
     @app.get("/chat/agent-profile")
     def agent_profile(request: Request):
         return service.store.agent_profile(owner(request))
@@ -527,7 +550,7 @@ def _install_assets(app):
             return FileResponse(STATIC / "brand" / name, media_type="image/svg+xml")
         if name in {"apple-touch-icon.png", "icon-192.png", "icon-512.png"}:
             return FileResponse(STATIC / "brand" / name, media_type="image/png")
-        if name not in {"connections.js", "connections.css", "skills.js", "skills.css", "about-you.js", "about-you.css", "owner-terminal.js", "owner-terminal.css",
+        if name not in {"connections.js", "connections.css", "passkeys.js", "skills.js", "skills.css", "about-you.js", "about-you.css", "owner-terminal.js", "owner-terminal.css",
                         "inference-controls.js", "inference-controls.css", "agent-profile.js", "agent-profile.css", "agent-portrait.js", "browser-stream.js", "browser-files.js", "conversation-workspace.css", "chat-experience.js", "chat-experience.css", "responsibilities.js", "responsibilities.css"}:
             raise Rejected("asset_not_found", 404)
         return FileResponse(STATIC / name,
@@ -594,18 +617,55 @@ def _install_icon_route(app):
         return FileResponse(STATIC / "icons" / (name + ".svg"), media_type="image/svg+xml")
 
 
-def _install_auth_routes(app, auth, session_payload):
+def _install_auth_routes(app, auth, session_payload, keys, authenticated):
+    def signed_in(response, session, remember):
+        payload = session_payload(session)
+        response.set_cookie(auth.cookie_name, session.token,
+            max_age=30 * 86400 if remember else 12 * 3600,
+            secure=auth.secure_cookie, httponly=True, samesite="strict", path="/")
+        return payload
+
+    if keys:
+        @app.post("/auth/passkeys/login/options")
+        def login_options(request: Request, response: Response):
+            return keys.begin(request, response)
+
+        @app.post("/auth/passkeys/login")
+        def passkey_login(body: PasskeyProof, request: Request, response: Response):
+            session = keys.finish(request, response, body.credential, remember=body.remember_browser)
+            return signed_in(response, session, body.remember_browser)
+
+        @app.post("/auth/passkeys/confirm/options")
+        def confirm_options(request: Request, response: Response):
+            return keys.begin(request, response, authenticated(request), confirm=True)
+
+        @app.post("/auth/passkeys/confirm")
+        def confirm_key(body: PasskeyProof, request: Request, response: Response):
+            return keys.finish(request, response, body.credential, session=authenticated(request), confirm=True)
+
+        @app.post("/auth/passkeys/list")
+        def list_keys(request: Request):
+            return keys.manage(request, authenticated(request))
+
+        @app.post("/auth/passkeys/register/options")
+        def register_options(request: Request, response: Response):
+            return keys.begin(request, response, authenticated(request))
+
+        @app.post("/auth/passkeys/register")
+        def register_key(body: PasskeyProof, request: Request, response: Response):
+            return keys.finish(request, response, body.credential, session=authenticated(request))
+
+        @app.post("/auth/passkeys/remove")
+        def remove_key(body: RemovePasskey, request: Request):
+            return keys.manage(request, authenticated(request), body.reference)
+
     @app.post("/auth/login")
     def login(body: Login, request: Request, response: Response):
         auth.verify_origin(request)
         session = auth.login(body.username, body.password, body.totp_code,
                              request.client.host if request.client else "unknown",
                              remember_browser=body.remember_browser)
-        payload = session_payload(session)
-        response.set_cookie(auth.cookie_name, session.token,
-            max_age=30 * 86400 if body.remember_browser else 12 * 3600,
-            secure=auth.secure_cookie, httponly=True, samesite="strict", path="/")
-        return payload
+        return signed_in(response, session, body.remember_browser)
 
     @app.get("/auth/session")
     def current_session(request: Request):
