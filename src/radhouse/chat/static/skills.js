@@ -71,13 +71,14 @@ window.RadhouseSkills = function({request,use}) {
   }
   function review(draft={}){
     const dialog=open(draft.name?"Review skill":"New skill");
-    const name=field("Name",draft.name), description=field("When to use it",draft.description);
+    const name=field("Name",draft.name), description=field("When to use it",draft.description,"textarea");
     const steps=field("Instructions",draft.instructions,"textarea");
     name.input.pattern="[a-z0-9][a-z0-9\\-]{0,63}";
     name.input.placeholder="research-brief";
     name.input.title="Use lowercase letters, digits and hyphens. Start with a letter or digit.";
     name.input.autocapitalize="none";
     name.input.maxLength=64;
+    description.input.rows=2;
     description.input.maxLength=60;
     description.input.placeholder="Compare sources for a research question";
     steps.input.rows=7;
@@ -99,7 +100,7 @@ window.RadhouseSkills = function({request,use}) {
     form.onsubmit=async event=>{
       event.preventDefault();
       if(save.disabled)return;
-      const skill={name:name.input.value.trim(),description:description.input.value.trim(),instructions:steps.input.value.trim()};
+      const skill={name:name.input.value.trim(),description:description.input.value.trim().replace(/\s+/g," "),instructions:steps.input.value.trim()};
       if(!skill.description || !skill.instructions){notice.textContent="Add a description and instructions.";return;}
       save.disabled=true;
       for(const el of [name,description,steps])el.input.readOnly=true;

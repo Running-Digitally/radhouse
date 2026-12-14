@@ -52,6 +52,9 @@ test('review, confirm, use and recover a saved Markdown skill on a small screen'
   await expect(page.getByLabel('Name',{exact:true})).toHaveValue('trip-brief');
   await expect(page.getByLabel('Instructions',{exact:true})).toHaveValue(/Include fees/);
   assert.ok(await page.locator('dialog.rh-skills').evaluate(n=>n.scrollWidth<=n.clientWidth+1));
+  const purpose=page.getByLabel('When to use it');
+  await purpose.fill('Compare rates across sources and explain discrepancies.');
+  assert.ok(await purpose.evaluate(n=>n.scrollHeight<=n.clientHeight+1));
   await click(page,'Cancel');
   assert.equal(writes.length,0);
   await click(page,'Review skill');

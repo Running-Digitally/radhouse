@@ -5,6 +5,7 @@
 .rh-skills label{margin:12px 0;font-weight:550}
 .rh-skills input,.rh-skills textarea{min-width:0;font:400 16px/1.45 system-ui;color:inherit;background:var(--rh-paper,var(--panel));padding:10px}
 .rh-skills textarea{resize:vertical;max-height:30dvh}
+.rh-skills textarea[maxlength="60"]{height:calc(3lh + 22px);overflow-wrap:anywhere;resize:none}
 .rh-skills p,.rh-skills output,.rh-skills button span{display:block;font-size:14px;color:var(--muted);margin-bottom:12px}
 .rh-skills fieldset{border:1px solid var(--line);min-width:0;margin:14px 0}
 .rh-skills div button{display:block;text-align:left;width:100%;border-top:1px solid var(--line);padding:10px 4px;font-weight:600;overflow-wrap:anywhere}
