@@ -14,6 +14,7 @@ optional_env:
 provides_tools:
   - radhouse_source
   - radhouse_profile
+  - radhouse_plugin_settings
   - browser_navigate
   - browser_snapshot
   - browser_click

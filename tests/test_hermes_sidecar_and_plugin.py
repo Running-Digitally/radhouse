@@ -73,7 +73,7 @@ def test_plugin_manifest_v2_and_zero_private_hermes_imports():
     assert manifest["capabilities"] == ["tools.override"]
     assert manifest["provides_hooks"] == ["pre_tool_call"]
     assert set(manifest["provides_tools"]) == set(sidecar.PLUGIN_TOOLS)
-    assert len(manifest["provides_tools"]) == 15
+    assert len(manifest["provides_tools"]) == 16
 
     # Every field must be in Hermes v1.0.0 _KNOWN_MANIFEST_FIELDS (zero unknown-field warnings).
     known_fields = {

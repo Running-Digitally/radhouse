@@ -45,7 +45,7 @@ RUN mkdir -p /run/radhouse-connections \
     && chown radhouse:radhouse /run/radhouse-connections \
     && chmod 0700 /run/radhouse-connections \
     && python /opt/radhouse/marketplace.py export /opt/hermes-agent/plugin-catalog /opt/radhouse/marketplace.json
-COPY runtime/hermes/providers.py runtime/hermes/connection_host.py runtime/hermes/chat_skills.py runtime/hermes/agent_files.py runtime/hermes/marketplace_grants.py runtime/hermes/marketplace_ui.py runtime/hermes/subscription_login.py /opt/radhouse/
+COPY runtime/hermes/providers.py runtime/hermes/connection_host.py runtime/hermes/chat_skills.py runtime/hermes/agent_files.py runtime/hermes/plugin_settings.py runtime/hermes/marketplace_grants.py runtime/hermes/marketplace_ui.py runtime/hermes/subscription_login.py /opt/radhouse/
 
 # Write minimal stock Hermes v1.0.0 entrypoint script that enforces Radhouse's
 # safe baseline config:

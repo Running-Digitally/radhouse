@@ -34,7 +34,7 @@ FILE_TOOLS = ("file_share", "browser_upload")
 BROWSER_TOOLS = ("browser_navigate", "browser_snapshot", "browser_click", "browser_type",
                  "browser_scroll", "browser_back", "browser_press")
 LOGIN_TOOLS = ("browser_login_list", "browser_login_fill")
-SCOPED_TOOLS = DOCUMENT_TOOLS + FILE_TOOLS + BROWSER_TOOLS + LOGIN_TOOLS + ("radhouse_source", "radhouse_profile", "memory")
+SCOPED_TOOLS = DOCUMENT_TOOLS + FILE_TOOLS + BROWSER_TOOLS + LOGIN_TOOLS + ("radhouse_source", "radhouse_profile", "memory", "radhouse_plugin_settings")
 BROWSER_VIEW_STATUSES = frozenset(("queued", "running", "waiting_for_approval", "stopping",
                                    "completed", "failed", "cancelled", "interrupted"))
 MAX_RESPONSE = 1024 * 1024
@@ -169,8 +169,8 @@ class Callback:
         if operation == "content":
             return _file_content_response(value, arguments)
         kinds = {"file"} if operation == "share" else {"catalog", "passages"}
-        if operation == "profile":
-            kinds = {"profile"}
+        if operation in {"profile", "plugin_settings"}:
+            kinds = {operation}
         if type(value) is not dict or value.get("kind") not in kinds:
             raise ValueError("document_response_unavailable")
         return value
@@ -315,7 +315,7 @@ def validate_admission(body, dispatch_key, durable):
             if uses_documents
             else "document_scope_without_tools"
         )
-    if "radhouse_profile" in names and not uses_documents:
+    if {"radhouse_profile", "radhouse_plugin_settings"}.intersection(names) and not uses_documents:
         return "profile_scope_required"
     if uses_sharing and (not uses_documents or not set(DOCUMENT_TOOLS).issubset(names)):
         return "file_share_scope_required"
@@ -387,12 +387,12 @@ def document_handler(operation, args, **trusted):
         return json.dumps({"error": "document_access_unavailable"})
 
 
-def profile_handler(args, **trusted):
+def profile_handler(operation, args, **trusted):
     try:
         context = current_run_context(task_id=trusted.get("task_id"), session_id=trusted.get("session_id"), documents=True)
         if _callback is not None:
             # Nested input keeps all session and dispatch identifiers outside model control.
-            reply = _callback.post("profile", context, {"edit": args})
+            reply = _callback.post(operation, context, {"edit": args})
             return json.dumps(reply, ensure_ascii=False)
     except Exception:
         pass  # Callback failures can include private text.

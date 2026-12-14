@@ -56,6 +56,7 @@ class ChatService:
         self.responsibility_context = None
         self.workspace_context = None
         self.agent_files = False
+        self.plugin_settings = False
         self.plugin_grants = lambda: []
 
     def authorize(self, session):
@@ -163,7 +164,8 @@ class ChatService:
             chosen += ("browser_upload",)
         if browser_available and self.browser_control and capabilities.browser_credential_vault and browser.get("browser_owner"):
             chosen += LOGIN_TOOLS
-        grant = json.loads(turn.get("request_options") or "{}").get("plugin_grant")
+        options = json.loads(turn.get("request_options") or "{}")
+        grant = options.get("plugin_grant")
         if grant:
             # Queue promotion and retries must not revive a removed or upgraded plugin.
             if grant not in self.plugin_grants():
@@ -178,6 +180,9 @@ class ChatService:
                 chosen += ("memory",)
             if self.document_access and "radhouse_profile" in capabilities.tools:
                 chosen += ("radhouse_profile",)
+        if (self.plugin_settings and self.document_access and options.get("plugin_settings")
+                and capabilities.agent_files and "radhouse_plugin_settings" in capabilities.tools):
+            chosen += ("radhouse_plugin_settings",)
         turn = self.store.select_tools(turn, chosen)
         tools = self.store.tools(turn)
         return turn, tools, self._validate_tool_capabilities(tools, capabilities)
@@ -189,6 +194,9 @@ class ChatService:
         for name in names.intersection({"memory", "radhouse_profile"}):
             if not (self.agent_files and capabilities.agent_files and name in capabilities.tools):
                 raise Rejected("chat_capability_unavailable", 503)
+        if "radhouse_plugin_settings" in names and not (
+                self.plugin_settings and capabilities.agent_files and "radhouse_plugin_settings" in capabilities.tools):
+            raise Rejected("chat_capability_unavailable", 503)
         requirements = (
             (tools, capabilities.allowed_tools),
             (documents, capabilities.document_scope),

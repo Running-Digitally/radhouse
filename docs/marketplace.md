@@ -51,6 +51,46 @@ downloading the source. Settings cannot force a replacement or accept an
 arbitrary URL or path. Use [model connections](provider-setup.md) for
 provider setup. Skills and desktop-only extensions have separate requirements.
 
+## Let the agent save plugin preferences
+
+An administrator can use these messages in web or mobile Chat. Replace
+the example name and value with ones your installed plugin supports.
+
+1. Send `/plugin example` to inspect available preference names, types and
+   choices. This message can only read. Secrets and arbitrary saved strings
+   are omitted.
+2. Send `Configure plugin example to use metric units`. Start with
+   **Configure plugin** and the exact catalog name. This authorizes the
+   agent to choose and save preferences for that plugin during this turn.
+   Keep unrelated work out of that message.
+3. Check the save receipt. For plugins that read settings at startup,
+   choose **Apply changes** in the marketplace. Enabling a plugin and
+   granting it tools are separate actions.
+
+For the reviewed Advanced Delegation version, try
+`/plugin advanced-delegation`. Ask the agent to save a named route with
+a short description, provider and model from the available catalog.
+Then ask it to select the default route or the model map. This saves
+preferences for delegation. It does not grant the delegation tool or start
+workers. Profile routes, custom URLs and embedded keys need owner setup.
+
+Set `RADHOUSE_AGENT_PLUGIN_SETTINGS=1` on the web service with plugin
+management enabled, the private setup socket, the standard document
+callback and updated plugin and sidecar. The switch defaults to off.
+Stop active work before revoking access and recreating the web service.
+
+- The admin owner's selection is bound to one saved message. The runtime
+  checks catalog and installed revisions, the manifest, managed keys and
+  the inspected revision before saving.
+- Standard settings support non-secret booleans, bounded numbers, simple
+  text and enumerated preferences. Hermes persists them under
+  `plugins.entries.<installed-id>.settings`. The delegation adapter uses
+  `delegation.backends.model_map`. The active profile survives restarts.
+- Unrecognized versions, environment-only plugins, credentials, device
+  pairing and general configuration files stay outside Chat. Never paste
+  passwords or API keys into a message. A save confirms persistence.
+  Reload and test the plugin before relying on its new behavior.
+
 ## Host controls
 
 To disable web installation, activation and permission changes while

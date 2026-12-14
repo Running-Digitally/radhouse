@@ -38,6 +38,28 @@ VAULT_REDACTION_PATTERNS: tuple[str, ...] = (
 
 TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
     {
+        "name": "radhouse_plugin_settings",
+        "description": (
+            "Inspect settings of the one installed plugin selected by the owner. Save one "
+            "requested non-secret key and value with the inspected revision. Never send credentials. "
+            "For advanced-delegation, key route takes an object with name, provider, model and description. "
+            "Key default selects an existing route and backend takes default or model_map."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": ["inspect", "save"]},
+                "revision": {"type": "string"},
+                "key": {"type": "string"},
+                "value": {"anyOf": [{"type": "string"}, {"type": "number"}, {"type": "boolean"},
+                    {"type": "object", "properties": {k: {"type": "string"} for k in
+                     ("name", "provider", "model", "description")}, "additionalProperties": False}]},
+            },
+            "required": ["action"],
+            "additionalProperties": False,
+        },
+    },
+    {
         "name": "radhouse_profile",
         "description": (
             "Read the active SOUL.md (soul), USER.md (user) or MEMORY.md (memory). "
@@ -263,6 +285,8 @@ def _sidecar_rpc(socket_path: str | None, endpoint: str, payload: dict[str, Any]
 
 
 def _error_code_for_tool(tool_name: str) -> str:
+    if tool_name == "radhouse_plugin_settings":
+        return "plugin_settings_unavailable"
     if tool_name == "radhouse_profile":
         return "profile_unavailable"
     if tool_name == "radhouse_source":
@@ -316,7 +340,7 @@ def _resolve_fail_closed(ctx: Any) -> bool:
 
 
 def register(ctx: Any) -> None:
-    """Register Radhouse's 15 sidecar-backed tools, fail-closed pre_tool_call hook, and vault redaction patterns."""
+    """Register Radhouse's 16 sidecar-backed tools, fail-closed pre_tool_call hook, and vault redaction patterns."""
     fail_closed = _resolve_fail_closed(ctx)
 
     def _current_socket() -> str:

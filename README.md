@@ -88,10 +88,10 @@ credentials. Only install code you trust.
   and schema-31 rollback shims are retired. `runtime/hermes/source-lock.json`
   pins stock `NousResearch/hermes-agent` `v1.0.0` (`patches: []`).
 - **Manifest v2 / API v1 plugin (`runtime/hermes/plugin/`):** Pure-stdlib
-  plugin with zero private Hermes imports. Registers Radhouse's 15 scoped tools
+  plugin with zero private Hermes imports. Registers Radhouse's 16 scoped tools
   (`browser_*`, `document_search`, `document_read`, `file_share`,
   `browser_upload`, `browser_login_list`, `browser_login_fill`, `radhouse_source`,
-  `radhouse_profile`), vault
+  `radhouse_profile`, `radhouse_plugin_settings`), vault
   redaction patterns, and a fail-closed `pre_tool_call` hook checked against
   `radhouse-sidecard` over a `0600` Unix domain socket.
 - **Native SSE streaming & trustworthy Stop:** `GET /chat/messages/{request_id}/events`

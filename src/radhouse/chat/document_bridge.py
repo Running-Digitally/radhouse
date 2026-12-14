@@ -69,8 +69,24 @@ class ProfileCall(BaseModel):
     edit: ProfileEdit
 
 
+class PluginEdit(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
+    action: Literal["inspect", "save"]
+    revision: str | None = Field(default=None, pattern="^[a-f0-9]{24}$")
+    key: str | None = Field(default=None, pattern="^[a-zA-Z][a-zA-Z0-9_-]{0,63}$")
+    value: str | int | float | bool | dict[str, str] | None = None
+
+
+class PluginCall(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    run_id: Annotated[str, Field(pattern=IDENTIFIER)]
+    session_id: Annotated[str, Field(pattern=IDENTIFIER)]
+    dispatch_key: Annotated[str, Field(pattern=IDENTIFIER)]
+    edit: PluginEdit
+
+
 class DocumentBridge:
-    profile_socket = None
+    profile_socket = settings_socket = inference = None
 
     def __init__(self, store, hermes, *, owner_id, clock=time.time):
         self.store, self.hermes, self.owner_id, self.clock = store, hermes, owner_id, clock
@@ -206,14 +222,52 @@ class DocumentBridge:
         return {"file_id": call.file_id, "name": original.name, "size": original.size,
                 "sha256": original.sha256, "offset": call.offset, "data": base64.b64encode(data).decode()}
 
+    def _active_grant(self, token, call, tool, socket):
+        self._authorize(token, call)
+        grant = self.grant(token)
+        if (not socket or tool not in grant["allowed_tools"]
+                or not grant["bound_run_id"] or grant["bound_run_id"] != grant["run_id"]):
+            raise Rejected("document_access_denied", 403)
+        return grant
+
+    def plugin_settings(self, token, call):
+        from .connections import exchange, manage
+
+        def authorized():
+            if not manage():
+                raise Rejected("document_access_denied", 403)
+            return self._active_grant(token, call, "radhouse_plugin_settings", self.settings_socket)
+
+        scope = self.store.plugin_request(authorized())
+        edit = call.edit
+        result = {"kind": "plugin_settings"}
+        if edit.action == "save" and not (scope["save"] and edit.revision and edit.key and edit.value is not None):
+            return {**result, "error": "explicit_configuration_required"}
+        if scope["name"] == "advanced-delegation":
+            options = self.inference.options() if self.inference else {}
+            models = [{"provider": row["provider"], "model": row["id"]} for row in options.get("models", [])
+                      if row.get("available") and row.get("provider")]
+            if edit.action == "inspect":
+                result["available_models"] = models[:100]
+            elif edit.key == "route" and (not isinstance(edit.value, dict)
+                    or {k: edit.value.get(k) for k in ("provider", "model")} not in models):
+                return {**result, "error": "model_unavailable"}
+            authorized()
+        try:
+            response = exchange(self.settings_socket, {"op": "plugin_settings", "name": scope["name"],
+                                "edit": edit.model_dump(exclude_none=True)})
+            if isinstance(response, dict) and set(response) <= {
+                    "plugin", "fields", "version", "revision", "delegation", "key",
+                    "state", "reload_may_be_required", "error"}:
+                return {**result, **response}
+        except (OSError, ValueError, RecursionError):
+            pass
+        return {**result, "error": "plugin_settings_unavailable"}
+
     def profile(self, token, call):
         from .connections import exchange
 
-        self._authorize(token, call)
-        grant = self.grant(token)
-        if (not self.profile_socket or "radhouse_profile" not in grant["allowed_tools"]
-                or not grant["bound_run_id"] or grant["bound_run_id"] != grant["run_id"]):
-            raise Rejected("document_access_denied", 403)
+        grant = self._active_grant(token, call, "radhouse_profile", self.profile_socket)
         edit = call.edit
         permission = self.store.profile_permission(grant)
         if edit.action != "read":
@@ -271,6 +325,9 @@ def create_document_router(bridge):
         header = request.headers.get("authorization", "")
         token = header[7:] if header.startswith("Bearer ") else ""
         grant = await asyncio.to_thread(bridge.grant, token)  # Deny before body or runtime probes.
+        if operation == "plugin_settings" and (not bridge.settings_socket
+                or "radhouse_plugin_settings" not in grant["allowed_tools"]):
+            raise Rejected("document_access_denied", 403)
         if operation == "profile" and (not bridge.profile_socket or "radhouse_profile" not in grant["allowed_tools"]):
             raise Rejected("document_access_denied", 403)
         if operation == "share" and "file_share" not in grant["allowed_tools"]:
@@ -281,11 +338,14 @@ def create_document_router(bridge):
                 raise Rejected("invalid_request", 422)
             body.extend(chunk)
         try:
-            schema = {"share": FileShareCall, "content": FileContentCall, "profile": ProfileCall}.get(operation, DocumentCall)
+            schema = {"share": FileShareCall, "content": FileContentCall, "profile": ProfileCall,
+                      "plugin_settings": PluginCall}.get(operation, DocumentCall)
             call = schema.model_validate_json(body)
         except ValidationError:
             raise Rejected("invalid_request", 422) from None
         # The app's async loop remains available for callback/cancel observations.
+        if operation == "plugin_settings":
+            return await asyncio.to_thread(bridge.plugin_settings, token, call)
         if operation == "profile":
             return await asyncio.to_thread(bridge.profile, token, call)
         if operation == "share":
@@ -305,6 +365,10 @@ def create_document_router(bridge):
     @router.post("/internal/documents/share")
     async def share(request: Request):
         return await execute(request, "share")
+
+    @router.post("/internal/documents/plugin_settings")
+    async def plugin_settings(request: Request):
+        return await execute(request, "plugin_settings")
 
     @router.post("/internal/documents/profile")
     async def profile(request: Request):

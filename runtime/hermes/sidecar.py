@@ -5,7 +5,7 @@ Hosts all Radhouse-owned routes previously monkey-patched into Hermes api_server
   for radhouse-web control plane, admission binding, browser sessions, vault logins,
   owner terminal, saved memory, inference options, and maintenance fencing.
 - 0600 Unix domain socket (RADHOUSE_SIDECAR_PLUGIN_SOCKET) for the Hermes v1.0.0 plugin's
-  15 forwarded tools and fail-closed pre_tool_call admission gate.
+  16 forwarded tools and fail-closed pre_tool_call admission gate.
 """
 from __future__ import annotations
 
@@ -39,6 +39,7 @@ PACKAGE = Path(__file__).resolve().parent
 PLUGIN_TOOLS = (
     "radhouse_source",
     "radhouse_profile",
+    "radhouse_plugin_settings",
     "browser_navigate",
     "browser_snapshot",
     "browser_click",
@@ -1139,8 +1140,8 @@ def _dispatch_plugin_tool(adapter: SidecarAdapter, tool_name: str, args: dict[st
         if tool_name in bridge.DOCUMENT_TOOLS:
             op = tool_name.removeprefix("document_")
             return bridge.document_handler(op, args, **trusted)
-        if tool_name == "radhouse_profile":
-            return bridge.profile_handler(args, **trusted)
+        if tool_name in {"radhouse_profile", "radhouse_plugin_settings"}:
+            return bridge.profile_handler(tool_name.removeprefix("radhouse_"), args, **trusted)
         if tool_name == "file_share":
             return bridge.file_share_handler(args, **trusted)
         if tool_name == "browser_upload":
