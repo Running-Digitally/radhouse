@@ -102,6 +102,21 @@ async def plugin_command(action, name, sha):
             await proc.wait()
 
 
+def _chat_route(row):
+    """Keep plain OpenAI model IDs, but honor explicit non-chat capabilities."""
+    caps = row.get("capabilities")
+    if not isinstance(caps, dict):
+        return True
+    formats = caps.get("supported_inbound_formats")
+    if isinstance(formats, list) and formats:
+        return "openai-chat-completions" in formats
+    if "chat_completions" in caps:
+        return caps["chat_completions"] is True
+    return not any(caps.get(kind) is True for kind in (
+        "image_generation", "image_editing", "decisions", "systemone",
+    ))
+
+
 async def discover(providers, url, key):
     import httpx
 
@@ -129,11 +144,19 @@ async def discover(providers, url, key):
         raise ValueError("local_response") from None
     if not isinstance(listing, dict) or not isinstance(listing.get("data"), list):
         raise ValueError("local_response")
-    models = sorted({row["id"] for row in listing["data"] if isinstance(row, dict)
-                     and providers.local_model(row.get("id")) and row["id"] != key})
+    models = set()
+    mixed = False
+    for row in listing["data"]:
+        if not isinstance(row, dict) or not providers.local_model(row.get("id")) or row["id"] == key:
+            continue
+        if _chat_route(row):
+            models.add(row["id"])
+        else:
+            mixed = True
     if not models:
         raise ValueError("local_empty")
-    return models[:512]
+    # Stock Hermes can otherwise re-fetch the unfiltered catalog on picker refresh.
+    return sorted(models)[:512], mixed
 
 
 class Setup:
@@ -235,13 +258,13 @@ class Setup:
         self.checking_local = True
         try:
             url, key = self.providers.local_credentials(body["address"], body.get("key", ""), body.get("saved", ""))
-            models = await discover(self.providers, url, key)
+            models, mixed = await discover(self.providers, url, key)
             if body["op"] == "local_models":
                 return {"address": url, "models": models}
             if body["model"] not in models:
                 return {"error": "local_changed"}
             return self.providers.activate("custom:" + self.providers.local_id(url), body["model"],
-                                           local=(url, key, models))
+                                           local=(url, key, models), pin_catalog=mixed)
         except ValueError as exc:
             allowed = {"invalid_request", "local_address", "local_response", "local_unreachable",
                        "local_auth", "local_empty", "local_limit"}

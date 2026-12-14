@@ -133,8 +133,10 @@ def _managed(name, row):
         url = local_url(row.get("base_url"))
     except ValueError:
         return False
-    return (name == local_id(url) and row.get("base_url") == url and set(row) == {
-                "base_url", "api_key", "api_mode", "default_model", "models"}
+    fields = {"base_url", "api_key", "api_mode", "default_model", "models"}
+    if row.get("discover_models") is False:
+        fields.add("discover_models")
+    return (name == local_id(url) and row.get("base_url") == url and set(row) == fields
             and local_model(row.get("default_model")) and isinstance(row.get("api_key"), str)
             and row.get("api_mode") == "chat_completions")
 
@@ -209,7 +211,7 @@ def preflight(provider, model):
     _check(_read(), provider, model)
 
 
-def activate(provider, model, *, local=None):
+def activate(provider, model, *, local=None, pin_catalog=False):
     """Persist the route and model together after successful Hermes enrollment."""
     import fcntl
 
@@ -231,6 +233,8 @@ def activate(provider, model, *, local=None):
                 raise ValueError("local_limit")
             routes[name] = {"base_url": url, "api_key": key, "api_mode": "chat_completions",
                             "default_model": model, "models": {m: {} for m in models}}
+            if pin_catalog:
+                routes[name]["discover_models"] = False
             config["providers"] = routes
         previous = config.get("model")
         updated = dict(previous) if isinstance(previous, dict) else {}

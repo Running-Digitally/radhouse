@@ -75,6 +75,12 @@ is reused only for that server. The model menu uses a short local identifier
 shown next to each saved server in Settings. Changing the default preserves
 the other saved local servers. No automatic fallback to cloud is configured.
 
+Some local routers list chat models alongside image generators or decision
+services. Radhouse skips routes marked as incompatible with chat completions.
+For mixed catalogs, Hermes uses the saved chat list so refreshing the message
+picker keeps those services out. To update that list, use **Find models** on
+the saved server and confirm the default again.
+
 If discovery fails, check the server's listening address, firewall and port
 from the network running Hermes. Allow access only from intended clients.
 Use an RFC 1918 IPv4 address or Docker's host alias, port 1024–65535 or

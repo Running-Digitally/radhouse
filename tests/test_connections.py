@@ -334,7 +334,7 @@ def test_local_routes_persist_recheck_and_never_retarget_keys(tmp_path, monkeypa
     models = ["owner/model:7b", "other"]
     async def probe(api, url, key):
         calls.append((url, key))
-        return list(models)
+        return list(models), False
     monkeypatch.setattr(host, "discover", probe)
     url = "http://192.168.1.20:11434/v1"
     body = dict(binding=BINDING, address=url + "/models", key="synthetic-key")
@@ -386,5 +386,45 @@ def test_local_probe_rejects_redirects_bad_ids_and_large_responses(monkeypatch):
         with pytest.raises(ValueError, match=failure):
             asyncio.run(host.discover(providers, url, providers._NO_KEY))
     response = httpx.Response(200, json={"data": [{"id": name} for name in ("one", "one", "two:3", "org/a/b", "<bad>")]})
-    assert asyncio.run(host.discover(providers, url, providers._NO_KEY)) == ["one", "org/a/b", "two:3"]
+    assert asyncio.run(host.discover(providers, url, providers._NO_KEY)) == (["one", "org/a/b", "two:3"], False)
     assert len(calls) == 5
+
+
+def test_mixed_local_catalog_pins_chat_routes_and_rechecks_on_save(tmp_path, monkeypatch):
+    import httpx
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    (tmp_path / "config.yaml").write_text("{}")
+    rows = [
+        {"id": "chat", "capabilities": {"supported_inbound_formats": ["openai-chat-completions"]}},
+        {"id": "multimodal", "capabilities": {"chat_completions": True, "image_generation": True}},
+        {"id": "simple"},
+        {"id": "decide", "capabilities": {"decisions": True, "vision": True}},
+        {"id": "pictures", "capabilities": {"image_editing": True, "image_generation": True}},
+        {"id": "other", "capabilities": {"supported_inbound_formats": ["openai-responses"]}},
+        {"id": "not-chat", "capabilities": {"chat_completions": False}},
+    ]
+    client = httpx.AsyncClient
+    transport = httpx.MockTransport(lambda _: httpx.Response(200, json={"data": rows}))
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: client(transport=transport, **kw))
+    setup = host.Setup(providers, host.Catalog([]))
+    address = "http://10.1.1.2:9000/v1"
+
+    def send(op, **kw):
+        return asyncio.run(setup.dispatch(dict(op=op, binding=BINDING, address=address, **kw)))
+
+    expected = ["chat", "multimodal", "simple"]
+    assert send("local_models")["models"] == expected
+    assert send("local", model="pictures") == {"error": "local_changed"}
+    saved = send("local", model="chat")
+    name = providers.local_id(address)
+    route = providers._read()["providers"][name]
+    assert route["discover_models"] is False and sorted(route["models"]) == expected
+    assert providers.status() == saved
+    assert not providers._managed(name, {**route, "discover_models": True})
+    assert not providers._managed(name, {**route, "key_env": "EXTERNAL"})
+    rows[:] = [{"id": "new"}]
+    assert send("local", model="chat", saved=saved["provider"]) == {"error": "local_changed"}
+    assert providers.status() == saved
+    assert send("local", model="new", saved=saved["provider"])["model"] == "new"
+    assert "discover_models" not in providers._read()["providers"][name]
