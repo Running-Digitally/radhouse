@@ -21,7 +21,7 @@ BROWSER_TOOLS = (
 LOGIN_TOOLS = ("browser_login_list", "browser_login_fill")
 MAX_FRAME_BYTES = 512 * 1024
 _IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,199}")
-_PERMITTED = frozenset((*BROWSER_TOOLS, "document_search", "document_read", "file_share", "browser_upload"))
+_PERMITTED = frozenset((*BROWSER_TOOLS, "document_search", "document_read", "file_share", "browser_upload", "radhouse_source"))
 _ACTIVE = frozenset(("awaiting_dispatch", "queued", "running", "waiting_for_approval", "stopping"))
 _VIEWABLE = _ACTIVE | frozenset(("completed", "failed", "cancelled", "interrupted"))
 

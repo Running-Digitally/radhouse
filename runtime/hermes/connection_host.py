@@ -104,7 +104,7 @@ async def plugin_command(action, name, sha):
 
 class Setup:
     def __init__(self, providers, catalog, auth=run_auth, available_tools=None,
-                 login=None, installed=None, change=plugin_command, restart=None):
+                 login=None, installed=None, change=plugin_command, restart=None, skills=None):
         self.providers = providers
         self.catalog = catalog
         self.auth = auth
@@ -112,6 +112,7 @@ class Setup:
         self.installed = installed
         self.change = change
         self.restart = restart
+        self.skills = skills
         self.available_tools = available_tools
         self.task = None
         self.result = {}
@@ -210,6 +211,8 @@ class Setup:
             if running and self.binding == body.get("binding") and time.monotonic() <= self.expires:
                 data.update(pending_device=self.result["id"], operation=self.operation, target=self.device)
             return data
+        if op in {"skill_list", "skill_read"} and self.skills:
+            return await asyncio.to_thread(self.skills, body)
         if op == "grants":
             return {"grants": self._grants(body.get("requested", ""))}
         if op == "catalog":
@@ -217,8 +220,10 @@ class Setup:
         binding = body["binding"]
         if not re.fullmatch("[a-f0-9]{64}", binding):
             return {"error": "invalid_request"}
-        if op in {"connect", "plugin"} and running:
+        if op in {"connect", "plugin", "skill_create"} and running:
             return {"error": "setup_in_progress"}
+        if op == "skill_create" and self.skills:
+            return await asyncio.to_thread(self.skills, body)
         if op == "plugin":
             action, name, pin = body["action"], body["name"], body["sha"]
             if action == "apply" and self.needs_reload and self.restart:
@@ -296,7 +301,7 @@ async def serve(setup, path):
     if path.is_socket() and not path.is_symlink():
         path.unlink()
     server = await asyncio.start_unix_server(
-        lambda r, w: serve_client(setup, r, w), path=str(path), limit=8192)
+        lambda r, w: serve_client(setup, r, w), path=str(path), limit=65_536)
     path.chmod(0o600)
     async with server:
         await server.serve_forever()
@@ -369,9 +374,10 @@ async def main():
     tools = runpy.run_path(str(base / "marketplace_grants.py"))["available_tools"]
     login = runpy.run_path(str(base / "subscription_login.py"))["login"]
     installed = runpy.run_path(str(base / "marketplace_ui.py"))["installed_state"]
+    skills = runpy.run_path(str(base / "chat_skills.py"))["handle"]
     gateway = Gateway()
     setup = Setup(providers, catalog, available_tools=tools, login=login,
-                  installed=installed, restart=gateway.restart)
+                  installed=installed, restart=gateway.restart, skills=skills)
     server = asyncio.create_task(serve(setup, Path(os.environ["RADHOUSE_CONNECTION_SOCKET"])))
     worker = asyncio.create_task(gateway.run())
     done, _ = await asyncio.wait({server, worker}, return_when=asyncio.FIRST_COMPLETED)

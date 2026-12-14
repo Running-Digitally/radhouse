@@ -48,6 +48,7 @@ const explanations = {
   inference_selection_invalid:"Choose an available model and thinking setting before sending.",
   plugin_unavailable:"This plugin tool is no longer available. Edit the message to send without it or choose another tool.",
   inference_thinking_unavailable:"That thinking setting is no longer supported. Choose Default or refresh models.",
+  skill_unavailable:"That skill could not be loaded. Check its name in Message options → Skills.",
   terminal_unavailable:"The terminal is unavailable. Your message is kept.",
   terminal_context_unavailable:"Open the terminal before including its context, or turn off Include terminal context.",
 };
@@ -68,6 +69,17 @@ const library=typeof window.RadhouseLibrary==="function" ? new window.RadhouseLi
 const aboutYou=typeof window.RadhouseAboutYou==="function" ? new window.RadhouseAboutYou({container:$("about-you-content"),request:api,onAuthRequired:()=>showLogin(true)}) : null;
 const responsibilities=typeof window.RadhouseResponsibilities==="function" ? new window.RadhouseResponsibilities({container:$("responsibilities-content"),request:api,openMessage:id=>openMessage(id,true),onAuthRequired:()=>showLogin(true),onAttentionChange:count=>window.RadhouseNavigation?.setResponsibilitiesAttention?.(count)}) : null;
 const inferenceControls=typeof window.RadhouseInference==="function" ? new window.RadhouseInference({container:$("inference-controls"),request:api,onAuthRequired:()=>showLogin(true),onChange:()=>updateMessageOptions()}) : null;
+const skillPanel=window.RadhouseSkills?.({
+  request:api,
+  use:name=>{
+    const input=$("message");
+    if(!session || outbox || busy || input.disabled)return false;
+    input.value="/skill "+name+" "+input.value.replace(/^\/skill\s+[a-z0-9-]+(?:\s+|$)/,"");
+    input.dispatchEvent(new Event("input",{bubbles:true}));
+    input.focus();
+    return true;
+  }
+});
 let assistantDisplayName="Your Agent";
 let emptyPortrait=null;
 function updateEmptyPortrait(profile,entry) {
@@ -519,6 +531,7 @@ document.addEventListener("click",event=>{if(event.target.closest?.("a.brand,.rh
 function releaseFile(file) { const url=previewUrls.get(file.file_id); if (url) { URL.revokeObjectURL(url); } previewUrls.delete(file.file_id); }
 function releasePreviews() { for (const url of previewUrls.values()) { URL.revokeObjectURL(url); } previewUrls.clear(); }
 function showLogin(expired=false) {
+  skillPanel?.close();
   captureEpoch++; capturingContext=false;
   stopBrowser(); browserSuspended=false;
   lastBrowserStatus=null;updateBrowserChip();
@@ -839,6 +852,7 @@ function assistantReply(turn) {
   }
   if (turn.output) {
     const actions=document.createElement("div"); actions.className="reply-actions";
+    if(session?.features?.skills && turn.status==="completed")skillPanel?.offer(actions,turn.output);
     actions.append(copy);
     if(chatExperience) { actions.append(chatExperience.replyAction(turn)); }
     reply.append(actions);
@@ -990,7 +1004,8 @@ function controls() {
   inferenceControls?.setDisabled(busy || openingHistory);
   $("inference-controls").hidden=session?.features?.inference!==true;
   $("plugin-tool").disabled=busy || openingHistory || capturingContext;
-  $("message-options").hidden=!session || ($("plugin-choice").hidden && !["browser_control","terminal","inference"].some(feature=>session.features?.[feature]===true));
+  if(skillPanel)$("chat-skills").hidden=!session?.features?.skills;
+  $("message-options").hidden=!session || ($("plugin-choice").hidden && !["browser_control","terminal","inference","skills"].some(feature=>session.features?.[feature]===true));
   updateAgentStatus(pending);
   document.querySelectorAll("[data-remove-file]").forEach(button=>{button.disabled=capturingContext || openingHistory;});
   if(window.RadhouseIcons){window.RadhouseIcons.decorate($("send"),"send",busy ? "Sending…" : "Send");window.RadhouseIcons.busy($("send"),busy);}
@@ -1073,6 +1088,7 @@ async function loadPluginChoices(openingSession,generation) {
   } catch { /* A missing grant can never broaden the tools on a message. */ }
 }
 async function openConversation() {
+  skillPanel?.close();
   stopBrowser(); browserSuspended=false;
   clearReplyStream(); stoppingReply=null;
   const openingSession=session, generation=++openingGeneration; openingHistory=true; followingLatest=true; olderLoaded=false; olderBefore=null;
