@@ -5,7 +5,7 @@ Hosts all Radhouse-owned routes previously monkey-patched into Hermes api_server
   for radhouse-web control plane, admission binding, browser sessions, vault logins,
   owner terminal, saved memory, inference options, and maintenance fencing.
 - 0600 Unix domain socket (RADHOUSE_SIDECAR_PLUGIN_SOCKET) for the Hermes v1.0.0 plugin's
-  13 forwarded tools and fail-closed pre_tool_call admission gate.
+  14 forwarded tools and fail-closed pre_tool_call admission gate.
 """
 from __future__ import annotations
 
@@ -37,6 +37,7 @@ logger = logging.getLogger("radhouse.sidecar")
 
 PACKAGE = Path(__file__).resolve().parent
 PLUGIN_TOOLS = (
+    "radhouse_source",
     "browser_navigate",
     "browser_snapshot",
     "browser_click",
@@ -70,6 +71,10 @@ def _load_module(module_name: str, filename: str):
     sys.modules[module_name] = module
     spec.loader.exec_module(module)
     return module
+
+
+def _source_guide():
+    return _load_module("radhouse_source_guide", "source_guide.py")
 
 
 def _bridge_module():
@@ -773,6 +778,7 @@ def create_http_app(adapter: SidecarAdapter) -> web.Application:
         feats = {
             **bridge.features(adapter),
             **terminal.owner_terminal_features(),
+            "radhouse_source": {"supported": _source_guide().enabled(), "version": 1},
             "runs_disable_tools": {"supported": True, "version": 1, "enforcement": "pre_tool_call_hook"},
             "runs_allowed_tools": {
                 "supported": True,
@@ -1114,6 +1120,10 @@ def create_http_app(adapter: SidecarAdapter) -> web.Application:
 
 
 def _dispatch_plugin_tool(adapter: SidecarAdapter, tool_name: str, args: dict[str, Any], record: AdmissionRecord | None, meta: dict[str, Any]) -> str:
+    if tool_name == "radhouse_source":
+        if record is None or tool_name not in record.allowed_tools or record.disable_tools:
+            return json.dumps({"error": "source_unavailable"})
+        return _source_guide().read(args)
     bridge = _bridge_module()
     session_id = (record.session_id if record is not None else None) or str(meta.get("session_id") or meta.get("task_id") or "")
     run_id = (record.run_id if record and record.run_id else None) or str(meta.get("run_id") or session_id or uuid4().hex)

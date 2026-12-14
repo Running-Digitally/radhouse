@@ -120,6 +120,20 @@ try{
   await expect(page.locator("#plugin-choice")).toBeHidden();
   const state=await page.request.get(origin+"/connections/grants");
   assert.deepEqual(await state.json(),{grants:[]});
+  await button("Skills").click();
+  await button("New skill").click();
+  await page.getByLabel("Name",{exact:true}).fill("trip-brief");
+  await page.getByLabel("When to use it").fill("Compare cabin prices");
+  await page.getByLabel("Instructions",{exact:true}).fill("Compare rates for the same dates and cite each source.");
+  await button("Save skill").click();
+  await expect(page.getByRole("heading",{name:"Skill saved"})).toBeVisible();
+  await button("Done").click();
+  await page.reload();
+  await page.locator("#message-options-toggle").click();
+  await button("Skills").click();
+  await page.getByRole("button",{name:/trip-brief/}).click();
+  await expect(page.locator("#message")).toHaveValue("/skill trip-brief ");
+  console.log("Owner-confirmed skill available after reload through the Hermes setup socket");
   assert.deepEqual(errors,[]);
   console.log("Tool visible in chat, disabled through Installed plugins, access revoked");
 }finally{await browser.close();}

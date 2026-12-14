@@ -34,7 +34,7 @@ FILE_TOOLS = ("file_share", "browser_upload")
 BROWSER_TOOLS = ("browser_navigate", "browser_snapshot", "browser_click", "browser_type",
                  "browser_scroll", "browser_back", "browser_press")
 LOGIN_TOOLS = ("browser_login_list", "browser_login_fill")
-SCOPED_TOOLS = DOCUMENT_TOOLS + FILE_TOOLS + BROWSER_TOOLS + LOGIN_TOOLS
+SCOPED_TOOLS = DOCUMENT_TOOLS + FILE_TOOLS + BROWSER_TOOLS + LOGIN_TOOLS + ("radhouse_source",)
 BROWSER_VIEW_STATUSES = frozenset(("queued", "running", "waiting_for_approval", "stopping",
                                    "completed", "failed", "cancelled", "interrupted"))
 MAX_RESPONSE = 1024 * 1024
@@ -322,9 +322,7 @@ def validate_admission(body, dispatch_key, durable):
         or not scoped_session
         or body.get("disable_tools")
         or not set(DOCUMENT_TOOLS).issubset(names)
-        or not names.issubset(
-            set(DOCUMENT_TOOLS + BROWSER_TOOLS + FILE_TOOLS + LOGIN_TOOLS)
-        )
+        or not names.issubset(SCOPED_TOOLS)
     ):
         return "document_scope_unavailable"
     if uses_browser and _browser_configuration is None:
@@ -334,9 +332,7 @@ def validate_admission(body, dispatch_key, durable):
         or not durable
         or not scoped_session
         or body.get("disable_tools")
-        or not names.issubset(
-            set(DOCUMENT_TOOLS + BROWSER_TOOLS + FILE_TOOLS + LOGIN_TOOLS)
-        )
+        or not names.issubset(SCOPED_TOOLS)
     ):
         return "browser_scope_unavailable"
     if names.intersection(LOGIN_TOOLS) and _vault is None:

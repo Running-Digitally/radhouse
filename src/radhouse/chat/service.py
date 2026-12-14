@@ -54,6 +54,7 @@ class ChatService:
         self._dispatching = {}
         self.dispatch_gate = dispatch_gate or DispatchGate()
         self.responsibility_context = None
+        self.workspace_context = None
         self.plugin_grants = lambda: []
 
     def authorize(self, session):
@@ -169,6 +170,8 @@ class ChatService:
                     self.store.reject_unadmitted(turn, "plugin_unavailable")
                 raise Rejected("plugin_unavailable", 409)
             chosen += (grant.rsplit(":", 1)[1],)
+        if chosen and capabilities.source_guide and self.workspace_context is not None:
+            chosen += ("radhouse_source",)
         turn = self.store.select_tools(turn, chosen)
         tools = self.store.tools(turn)
         return turn, tools, self._validate_tool_capabilities(tools, capabilities)
@@ -182,6 +185,7 @@ class ChatService:
             (tools, capabilities.allowed_tools),
             (documents, capabilities.document_scope),
             ("file_share" in names, capabilities.file_share),
+            ("radhouse_source" in names, capabilities.source_guide),
             ("browser_upload" in names, capabilities.browser_files),
             (names.intersection(LOGIN_TOOLS), capabilities.browser_credential_vault),
             (names.intersection(BROWSER_TOOLS), capabilities.browser_view),
@@ -358,6 +362,12 @@ class ChatService:
         user_parts = [text] if text.strip() else ["Please help me with the attached files."]
         instruction_parts: list[str] = []
 
+        if self.workspace_context is not None:
+            try:
+                instruction_parts.append(self.workspace_context(self.store.tools(turn), text))
+            except Rejected as exc:
+                self.store.reject_unadmitted(turn, exc.code)
+                raise
         if self.responsibility_context is not None:
             ctx = self.responsibility_context()
             if ctx:

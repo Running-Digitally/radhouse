@@ -12,6 +12,8 @@
   <script src="/workspace-assets/agent-portrait.js" defer></script><script src="/navigation.js" defer></script><script src="/format.js" defer></script><script src="/workspace-assets/browser-stream.js" defer></script><script src="/workspace-assets/browser-files.js" defer></script><script src="/browser-view.js" defer></script><script src="/library.js" defer></script><script src="/workspace-assets/about-you.js" defer></script><script src="/workspace-assets/inference-controls.js" defer></script><script src="/workspace-vendor/xterm/xterm.js" defer></script><script src="/workspace-vendor/xterm/addon-fit.js" defer></script><script src="/workspace-assets/owner-terminal.js" defer></script><script src="/workspace-assets/agent-profile.js" defer></script><script src="/workspace-assets/responsibilities.js" defer></script>
 <link rel="stylesheet" href="/workspace-assets/chat-experience.css">
 <script src="/workspace-assets/chat-experience.js" defer></script>
+<link rel="stylesheet" href="/workspace-assets/skills.css">
+<script src="/workspace-assets/skills.js" defer></script>
 <script src="/chat.js" defer></script>
 </head>
 <body>
@@ -60,6 +62,7 @@
             <summary id="message-options-toggle" class="rh-ghost" aria-label="Message options" title="Message options">Message options</summary>
             <div class="message-options-panel">
               <h2>Message options</h2>
+              <button id="chat-skills" type="button" hidden>Skills</button>
               <div id="browser-context-chip" class="browser-context-chip" hidden><label><input id="use-browser-context" type="checkbox" checked><span id="browser-context-label">Include browser context</span></label><button id="open-browser-context" type="button">Open browser</button></div>
               <div id="terminal-context-chip" class="browser-context-chip" hidden><label><input id="use-terminal-context" type="checkbox"><span>Include terminal context</span></label><button id="open-terminal-context" type="button">Open terminal</button></div>
               <div id="inference-controls" aria-label="Settings for your next message"></div>

@@ -19,7 +19,7 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from .types import Rejected
-from .connections import GRANT_PATTERN, grants
+from .connections import GRANT_PATTERN, grants, manage
 from .attachments import FILE_ID, classify
 from .agent_profile import AgentProfileBody, portrait_themes
 
@@ -157,6 +157,8 @@ def create_app(auth, service, *, admin=None, documents=None, browser=None, about
                 can_read = role in {"admin", "operator"}
                 if connection_socket and role == "admin":
                     payload["features"]["connections"] = True
+                    if manage():
+                        payload["features"]["skills"] = True
             except Rejected:
                 can_read = False  # Management availability must not block chat.
             payload["management"] = {"read": can_read, "write": False}
@@ -193,6 +195,10 @@ def create_app(auth, service, *, admin=None, documents=None, browser=None, about
 
     if admin is not None:
         from .admin import create_admin_router
+        from .workspace import context
+
+        service.workspace_context = lambda tools, text: context(
+            tools, text, socket=connection_socket, release=getattr(admin, "release_commit", None))
 
         def management_session(request):
             session = auth.session(request)
@@ -521,7 +527,7 @@ def _install_assets(app):
             return FileResponse(STATIC / "brand" / name, media_type="image/svg+xml")
         if name in {"apple-touch-icon.png", "icon-192.png", "icon-512.png"}:
             return FileResponse(STATIC / "brand" / name, media_type="image/png")
-        if name not in {"connections.js", "connections.css", "about-you.js", "about-you.css", "owner-terminal.js", "owner-terminal.css",
+        if name not in {"connections.js", "connections.css", "skills.js", "skills.css", "about-you.js", "about-you.css", "owner-terminal.js", "owner-terminal.css",
                         "inference-controls.js", "inference-controls.css", "agent-profile.js", "agent-profile.css", "agent-portrait.js", "browser-stream.js", "browser-files.js", "conversation-workspace.css", "chat-experience.js", "chat-experience.css", "responsibilities.js", "responsibilities.css"}:
             raise Rejected("asset_not_found", 404)
         return FileResponse(STATIC / name,

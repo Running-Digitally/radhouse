@@ -106,6 +106,7 @@ window.RadhouseFormat = (() => {
     while (next < lines.length && lines[next].trim() !== "```") code.push(lines[next++]);
     if (next < lines.length) next++;
     const block = document.createElement("div"); block.className = "code-block";
+    if(language==="skill") block.classList.add("skill-draft");
     const header = document.createElement("div"); header.className = "code-header";
     const label = document.createElement("span"); label.textContent = language || "Code";
     const copy = document.createElement("button"); copy.type = "button"; copy.textContent = "Copy";

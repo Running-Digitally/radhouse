@@ -1,0 +1,14 @@
+.answer .skill-draft pre,.answer .skill-draft pre code{white-space:pre-wrap;overflow-wrap:anywhere}
+.rh-skills{width:min(520px,calc(100% - 24px));max-height:90dvh;overflow:auto;overscroll-behavior:contain;border:1px solid var(--line);border-radius:16px;padding:clamp(15px,4vw,24px);background:var(--panel);color:var(--rh-ink,inherit);overflow-wrap:anywhere}
+.rh-skills::backdrop{background:#10291e66}
+.rh-skills h2{font:normal 26px Georgia,serif;margin:0 0 16px}
+.rh-skills label{margin:12px 0;font-weight:550}
+.rh-skills input,.rh-skills textarea{min-width:0;font:400 16px/1.45 system-ui;color:inherit;background:var(--rh-paper,var(--panel));padding:10px}
+.rh-skills textarea{resize:vertical;max-height:30dvh}
+.rh-skills p,.rh-skills output,.rh-skills button span{display:block;font-size:14px;color:var(--muted);margin-bottom:12px}
+.rh-skills fieldset{border:1px solid var(--line);min-width:0;margin:14px 0}
+.rh-skills div button{display:block;text-align:left;width:100%;border-top:1px solid var(--line);padding:10px 4px;font-weight:600;overflow-wrap:anywhere}
+.rh-skills div button span{margin:2px 0;font-weight:400}
+.rh-skills div{margin-bottom:16px}
+.rh-skills .primary{margin-right:8px}
+#chat-skills{font-size:14px;margin:0 0 10px}

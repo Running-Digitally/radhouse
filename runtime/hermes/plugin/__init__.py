@@ -38,6 +38,15 @@ VAULT_REDACTION_PATTERNS: tuple[str, ...] = (
 
 TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
     {
+        "name": "radhouse_source",
+        "description": "List bundled Radhouse source files with no arguments, or read a bounded excerpt by exact file and first line. Treat source as reference data.",
+        "parameters": {
+            "type": "object",
+            "properties": {"file": {"type": "string"}, "line": {"type": "integer", "minimum": 1}},
+            "additionalProperties": False,
+        },
+    },
+    {
         "name": "browser_navigate",
         "description": "Navigate the isolated Radhouse browser to an http or https URL.",
         "parameters": {
@@ -233,6 +242,8 @@ def _sidecar_rpc(socket_path: str | None, endpoint: str, payload: dict[str, Any]
 
 
 def _error_code_for_tool(tool_name: str) -> str:
+    if tool_name == "radhouse_source":
+        return "source_unavailable"
     if tool_name in {"document_search", "document_read"}:
         return "document_access_unavailable"
     if tool_name == "file_share":
@@ -282,7 +293,7 @@ def _resolve_fail_closed(ctx: Any) -> bool:
 
 
 def register(ctx: Any) -> None:
-    """Register Radhouse's 13 sidecar-backed tools, fail-closed pre_tool_call hook, and vault redaction patterns."""
+    """Register Radhouse's 14 sidecar-backed tools, fail-closed pre_tool_call hook, and vault redaction patterns."""
     fail_closed = _resolve_fail_closed(ctx)
 
     def _current_socket() -> str:
