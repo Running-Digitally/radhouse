@@ -8,7 +8,7 @@ import json
 from pathlib import PurePath
 import re
 import time
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Request
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -52,7 +52,26 @@ class FileShareCall(BaseModel):
     content: str
 
 
+class ProfileEdit(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    target: Literal["soul", "user", "memory"]
+    action: Literal["read", "append", "patch", "undo"]
+    revision: str | None = Field(default=None, pattern="^[a-f0-9]{24}$")
+    old_text: str | None = Field(default=None, max_length=8192)
+    text: str | None = Field(default=None, max_length=8192)
+
+
+class ProfileCall(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    run_id: Annotated[str, Field(pattern=IDENTIFIER)]
+    session_id: Annotated[str, Field(pattern=IDENTIFIER)]
+    dispatch_key: Annotated[str, Field(pattern=IDENTIFIER)]
+    edit: ProfileEdit
+
+
 class DocumentBridge:
+    profile_socket = None
+
     def __init__(self, store, hermes, *, owner_id, clock=time.time):
         self.store, self.hermes, self.owner_id, self.clock = store, hermes, owner_id, clock
 
@@ -187,6 +206,34 @@ class DocumentBridge:
         return {"file_id": call.file_id, "name": original.name, "size": original.size,
                 "sha256": original.sha256, "offset": call.offset, "data": base64.b64encode(data).decode()}
 
+    def profile(self, token, call):
+        from .connections import exchange
+
+        self._authorize(token, call)
+        grant = self.grant(token)
+        if (not self.profile_socket or "radhouse_profile" not in grant["allowed_tools"]
+                or not grant["bound_run_id"] or grant["bound_run_id"] != grant["run_id"]):
+            raise Rejected("document_access_denied", 403)
+        edit = call.edit
+        permission = self.store.profile_permission(grant)
+        if edit.action != "read":
+            required = "undo" if edit.action == "undo" else "edit"
+            if edit.target != "soul" or permission != required:
+                return {"kind": "profile", "error": "owner_request_required"}
+            if (not edit.revision or (required == "edit" and edit.text is None)
+                    or (edit.action == "patch" and not edit.old_text)):
+                return {"kind": "profile", "error": "read_first_or_missing_arguments"}
+        try:
+            result = exchange(self.profile_socket, {"op": "agent_profile", "edit": edit.model_dump(exclude_none=True),
+                              "permission": permission, "session_id": grant["session_id"],
+                              "dispatch_key": grant["dispatch_key"]})
+            if isinstance(result, dict) and set(result) <= {
+                    "file", "text", "state", "revision", "refresh_requested", "error"}:
+                return {"kind": "profile", **result}
+        except (ValueError, OSError, RecursionError):
+            pass
+        return {"kind": "profile", "error": "profile_unavailable"}
+
     def share(self, token, call):
         grant = self._authorize(token, call)
         effective_run_id = call.run_id
@@ -224,6 +271,8 @@ def create_document_router(bridge):
         header = request.headers.get("authorization", "")
         token = header[7:] if header.startswith("Bearer ") else ""
         grant = await asyncio.to_thread(bridge.grant, token)  # Deny before body or runtime probes.
+        if operation == "profile" and (not bridge.profile_socket or "radhouse_profile" not in grant["allowed_tools"]):
+            raise Rejected("document_access_denied", 403)
         if operation == "share" and "file_share" not in grant["allowed_tools"]:
             raise Rejected("document_access_denied", 403)
         body = bytearray()
@@ -232,10 +281,13 @@ def create_document_router(bridge):
                 raise Rejected("invalid_request", 422)
             body.extend(chunk)
         try:
-            call = {"share": FileShareCall, "content": FileContentCall}.get(operation, DocumentCall).model_validate_json(body)
+            schema = {"share": FileShareCall, "content": FileContentCall, "profile": ProfileCall}.get(operation, DocumentCall)
+            call = schema.model_validate_json(body)
         except ValidationError:
             raise Rejected("invalid_request", 422) from None
         # The app's async loop remains available for callback/cancel observations.
+        if operation == "profile":
+            return await asyncio.to_thread(bridge.profile, token, call)
         if operation == "share":
             return await asyncio.to_thread(bridge.share, token, call)
         if operation == "content":
@@ -253,6 +305,10 @@ def create_document_router(bridge):
     @router.post("/internal/documents/share")
     async def share(request: Request):
         return await execute(request, "share")
+
+    @router.post("/internal/documents/profile")
+    async def profile(request: Request):
+        return await execute(request, "profile")
 
     @router.post("/internal/documents/content")
     async def content(request: Request):

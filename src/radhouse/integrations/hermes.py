@@ -132,6 +132,7 @@ class HermesCapabilities:
     browser_reset: bool = False
     admissions_bind: bool = False
     source_guide: bool = False
+    agent_files: bool = False
     sidecar_connected: bool = False
     toolsets: tuple[str, ...] = ()
     tools: tuple[str, ...] = ()
@@ -308,7 +309,7 @@ class HermesRunsClient:
         toolsets, tools = self._fetch_toolsets(payload)
         merged_features: dict[str, Any] = dict(hermes_features)
         sidecar_connected = False
-        source = None
+        source = profile = None
         if self._sidecar is not None:
             sidecar_payload, _ = self._request_on(
                 self._sidecar, "GET", "v1/capabilities", expected_status=200
@@ -317,6 +318,7 @@ class HermesRunsClient:
             if not isinstance(sidecar_features, dict):
                 raise HermesGatewayError("runtime_malformed_response")
             source = sidecar_features.get("radhouse_source")
+            profile = sidecar_features.get("agent_files")
             merged_features.update(sidecar_features)
             sidecar_connected = True
 
@@ -413,6 +415,9 @@ class HermesRunsClient:
             source_guide=(isinstance(source, dict) and source.get("supported") is True
                           and type(source.get("version")) is int and source["version"] == 1
                           and "radhouse_source" in tools),
+            agent_files=(isinstance(profile, dict) and profile.get("supported") is True
+                         and type(profile.get("version")) is int and profile["version"] == 1
+                         and sidecar_connected and isinstance(admissions, dict) and admissions.get("supported") is True),
             sidecar_connected=sidecar_connected,
             toolsets=toolsets,
             tools=tools,

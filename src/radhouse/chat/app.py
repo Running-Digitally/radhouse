@@ -207,7 +207,9 @@ def create_app(auth, service, *, admin=None, documents=None, browser=None, about
                 raise Rejected("identity_binding_denied", 403)
             return payload
 
+    service.agent_files = bool(connection_socket and os.environ.get("RADHOUSE_AGENT_FILES") == "1")
     if documents is not None:
+        documents.profile_socket = connection_socket if service.agent_files else None
         from .document_bridge import create_document_router
         app.include_router(create_document_router(documents))
 

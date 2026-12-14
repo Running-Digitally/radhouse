@@ -161,7 +161,7 @@ async def discover(providers, url, key):
 
 class Setup:
     def __init__(self, providers, catalog, auth=run_auth, available_tools=None,
-                 login=None, installed=None, change=plugin_command, restart=None, skills=None):
+                 login=None, installed=None, change=plugin_command, restart=None, skills=None, profile=None):
         self.providers = providers
         self.catalog = catalog
         self.auth = auth
@@ -170,6 +170,7 @@ class Setup:
         self.change = change
         self.restart = restart
         self.skills = skills
+        self.profile = profile
         self.available_tools = available_tools
         self.task = None
         self.result = {}
@@ -288,6 +289,10 @@ class Setup:
             if running and self.binding == body.get("binding") and time.monotonic() <= self.expires:
                 data.update(pending_device=self.result["id"], operation=self.operation, target=self.device)
             return data
+        if op == "agent_profile" and self.profile:
+            if running:
+                return {"error": "profile_unavailable"}
+            return await asyncio.to_thread(self.profile, body)
         if op in {"skill_list", "skill_read"} and self.skills:
             return await asyncio.to_thread(self.skills, body)
         if op == "grants":
@@ -454,9 +459,10 @@ async def main():
     login = runpy.run_path(str(base / "subscription_login.py"))["login"]
     installed = runpy.run_path(str(base / "marketplace_ui.py"))["installed_state"]
     skills = runpy.run_path(str(base / "chat_skills.py"))["handle"]
+    profile = runpy.run_path(str(base / "agent_files.py"))["handle"]
     gateway = Gateway()
     setup = Setup(providers, catalog, available_tools=tools, login=login,
-                  installed=installed, restart=gateway.restart, skills=skills)
+                  installed=installed, restart=gateway.restart, skills=skills, profile=profile)
     server = asyncio.create_task(serve(setup, Path(os.environ["RADHOUSE_CONNECTION_SOCKET"])))
     worker = asyncio.create_task(gateway.run())
     done, _ = await asyncio.wait({server, worker}, return_when=asyncio.FIRST_COMPLETED)

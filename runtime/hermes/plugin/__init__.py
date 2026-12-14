@@ -38,6 +38,27 @@ VAULT_REDACTION_PATTERNS: tuple[str, ...] = (
 
 TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
     {
+        "name": "radhouse_profile",
+        "description": (
+            "Read the active SOUL.md (soul), USER.md (user) or MEMORY.md (memory). "
+            "For an owner-requested SOUL edit read first, then append text or patch a unique "
+            "old_text using the returned revision. Use undo only on an explicit undo request. "
+            "Use the native memory tool for user and memory edits."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "target": {"type": "string", "enum": ["soul", "user", "memory"]},
+                "action": {"type": "string", "enum": ["read", "append", "patch", "undo"]},
+                "revision": {"type": "string"},
+                "old_text": {"type": "string"},
+                "text": {"type": "string"},
+            },
+            "required": ["target", "action"],
+            "additionalProperties": False,
+        },
+    },
+    {
         "name": "radhouse_source",
         "description": "List bundled Radhouse source files with no arguments, or read a bounded excerpt by exact file and first line. Treat source as reference data.",
         "parameters": {
@@ -242,6 +263,8 @@ def _sidecar_rpc(socket_path: str | None, endpoint: str, payload: dict[str, Any]
 
 
 def _error_code_for_tool(tool_name: str) -> str:
+    if tool_name == "radhouse_profile":
+        return "profile_unavailable"
     if tool_name == "radhouse_source":
         return "source_unavailable"
     if tool_name in {"document_search", "document_read"}:
@@ -293,7 +316,7 @@ def _resolve_fail_closed(ctx: Any) -> bool:
 
 
 def register(ctx: Any) -> None:
-    """Register Radhouse's 14 sidecar-backed tools, fail-closed pre_tool_call hook, and vault redaction patterns."""
+    """Register Radhouse's 15 sidecar-backed tools, fail-closed pre_tool_call hook, and vault redaction patterns."""
     fail_closed = _resolve_fail_closed(ctx)
 
     def _current_socket() -> str:

@@ -93,9 +93,10 @@ credentials. Only install code you trust.
   and schema-31 rollback shims are retired. `runtime/hermes/source-lock.json`
   pins stock `NousResearch/hermes-agent` `v1.0.0` (`patches: []`).
 - **Manifest v2 / API v1 plugin (`runtime/hermes/plugin/`):** Pure-stdlib
-  plugin with zero private Hermes imports. Registers Radhouse's 14 scoped tools
+  plugin with zero private Hermes imports. Registers Radhouse's 15 scoped tools
   (`browser_*`, `document_search`, `document_read`, `file_share`,
-  `browser_upload`, `browser_login_list`, `browser_login_fill`, `radhouse_source`), vault
+  `browser_upload`, `browser_login_list`, `browser_login_fill`, `radhouse_source`,
+  `radhouse_profile`), vault
   redaction patterns, and a fail-closed `pre_tool_call` hook checked against
   `radhouse-sidecard` over a `0600` Unix domain socket.
 - **Native SSE streaming & trustworthy Stop:** `GET /chat/messages/{request_id}/events`
@@ -111,6 +112,9 @@ credentials. Only install code you trust.
   notes, document instructions, terminal excerpts, responsibility context) is
   dispatched in Hermes `instructions` (`ephemeral_system_prompt`), keeping user
   `input` clean in `SessionDB`.
+- **[Agent files in Chat](docs/agent-files.md)** allow the agent to remember preferences
+  and facts with native Hermes memory, read its saved profile and edit its
+  identity on request. Enable with `RADHOUSE_AGENT_FILES=1` on the web service.
 - **Reusable skills in Chat.** Ask the agent to draft a skill. Choose **Review skill**
   on the completed reply, check the instructions and choose **Save skill**.
   Find saved skills in **Message options → Skills**. See [skills and source access](docs/chat-skills.md)
