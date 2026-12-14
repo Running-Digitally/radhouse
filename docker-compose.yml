@@ -60,7 +60,7 @@ services:
       radhouse-sidecar:
         condition: service_started
       hermes-v1:
-        condition: service_started
+        condition: service_healthy
     healthcheck:
       test:
         [
@@ -86,6 +86,13 @@ services:
     init: true
     expose:
       - "8642"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 8642), timeout=2).close()"]
+      interval: 10s
+      timeout: 4s
+      retries: 6
+      start_period: 60s
+      start_interval: 2s
     environment:
       HERMES_HOME: /home/radhouse/.hermes
       API_SERVER_ENABLED: "true"

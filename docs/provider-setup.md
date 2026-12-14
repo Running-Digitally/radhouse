@@ -9,13 +9,13 @@ and one shared default model.
 
 | Connection | What pays for requests | How to connect |
 | --- | --- | --- |
-| ChatGPT | An eligible plan's Codex allowance | Select **ChatGPT subscription** in Settings and approve the device code on OpenAI's site. |
-| OpenAI API | Your API account | Select **OpenAI API key** and enter a provider key. |
+| ChatGPT | An eligible plan's Codex allowance | Select **Subscription → ChatGPT** in Settings and approve the device code on OpenAI's site. |
+| OpenAI API | Your API account | Select **API key → OpenAI** and enter a provider key. |
 | Google AI Ultra | A temporary allowance shared across eligible coding agents | Read the [pilot terms](#google-ai-ultra-pilot). Select **Google AI Ultra** and approve on Google's site. |
-| Gemini API | Your Google API project | Select **Gemini API key** and enter an AI Studio key. |
+| Gemini API | Your Google API project | Select **API key → Gemini** and enter an AI Studio key. |
 | Anthropic or OpenRouter | The selected API account | Select its API key option. |
 | Nous Portal | Your [Nous subscription](https://hermesagent.com/docs/integrations/nous-portal) | Select **Nous Portal** and approve the device on the portal. |
-| Grok | [SuperGrok or linked X Premium+](https://hermesagent.com/docs/guides/xai-grok-oauth) with xAI OAuth access | Select **Grok subscription** and approve on xAI's site. Some accounts can sign in but lack model access. |
+| Grok | [SuperGrok or linked X Premium+](https://hermesagent.com/docs/guides/xai-grok-oauth) with xAI OAuth access | Select **Subscription → Grok** and approve on xAI's site. Some accounts can sign in but lack model access. |
 | GitHub Copilot | Your eligible GitHub account | Choose **Review GitHub Copilot plugin** and approve installation of the optional [Hermes Labs provider](https://github.com/NousResearch/hermes-labs-plugins/tree/f9fd3a3f3990369e7a8b01eccc7fd2eba9f10bc7/github-copilot) first. Select **GitHub Copilot** and approve on GitHub. This is an unsupported community plugin. |
 
 For ChatGPT, follow [OpenAI's device login instructions](https://learn.chatgpt.com/docs/auth#preferred-device-code-authentication-beta)
@@ -49,6 +49,45 @@ During subscription sign-in it only forwards a provider link and, when
 applicable, the device code. The Hermes process handles the token exchange
 and storage. Radhouse does not read your browser profile or import an existing
 desktop sign-in.
+
+## Use a local model server
+
+1. Load a chat model on a server you trust. Ollama normally uses port 11434.
+   In LM Studio, start the local server, typically on port 1234. Compatible
+   servers must support OpenAI-style model listing and chat completions.
+2. In **Settings → Model connections → Local server**, enter the address
+   as seen from Hermes. For example, use `192.168.1.20:11434` or
+   `http://192.168.1.20:1234/v1`. Docker Desktop can use
+   `host.docker.internal:11434` for a server on its host. When connecting
+   from a phone, use the model server's address on the Radhouse network.
+3. If required, open **Server authentication**. Prefer HTTPS for API keys.
+   HTTP exposes prompts and credentials to observers on the network.
+4. Select **Find models**. This reads `/v1/models` without sending chat
+   history or changing the default. Pick a chat model and choose **Set as
+   default**. Hermes checks the list again and saves the route on the server.
+5. Send a short message to check inference. A successful list request alone
+   cannot confirm chat or tool support. Message options can override the
+   default for an individual request. Other integrations and tools can
+   still use external services.
+
+Select a saved server to refresh its list or pick another model. A saved key
+is reused only for that server. The model menu uses a short local identifier
+shown next to each saved server in Settings. Changing the default preserves
+the other saved local servers. No automatic fallback to cloud is configured.
+
+Some local routers list chat models alongside image generators or decision
+services. Radhouse skips routes marked as incompatible with chat completions.
+For mixed catalogs, Hermes uses the saved chat list so refreshing the message
+picker keeps those services out. To update that list, use **Find models** on
+the saved server and confirm the default again.
+
+If discovery fails, check the server's listening address, firewall and port
+from the network running Hermes. Allow access only from intended clients.
+Use an RFC 1918 IPv4 address or Docker's host alias, port 1024–65535 or
+HTTPS on 443, and a trusted certificate for HTTPS. Loopback addresses point
+inside the container. Redirects, public endpoints and arbitrary paths are
+rejected during discovery. The list shows up to 512 supported model IDs per
+endpoint. The UI connects an existing server. It does not download weights.
 
 ## Connect from the Docker host
 

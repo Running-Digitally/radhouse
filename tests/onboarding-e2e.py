@@ -74,6 +74,10 @@ for service in services.values():
     service["restart"] = "no"
 for name, image in {"radhouse-sidecar":"side","radhouse-web":"web","radhouse-init":"web","hermes-v1":"fixture"}.items():
     services[name]["image"]="radhouse-onboard-"+image+":local"
+services["model-fixture"] = {
+    "image": "radhouse-onboard-web:local", "networks": ["radhouse-internal"],
+    "entrypoint": ["python", "-c", Path("tests/fixtures/local-model.py").read_text()],
+}
 assert all(row["name"].startswith(project+"_") for row in cfg["volumes"].values())
 assert services["radhouse-web"]["environment"]["RADHOUSE_ORIGIN"] == origin
 assert services["radhouse-web"]["ports"][0]["host_ip"] == "127.0.0.1"
@@ -97,7 +101,10 @@ with tempfile.TemporaryDirectory() as tmp:
     try:
         stack("up","--no-build","--pull","never","-d",check=True)
         ready()
-        subprocess.run(["node","tests/onboarding-e2e.mjs",origin],check=True,timeout=290)
+        fixture = stack("ps", "-q", "model-fixture", check=True, text=True, capture_output=True).stdout.strip()
+        address = subprocess.check_output(["docker", "inspect", "--format",
+            "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", fixture], text=True).strip()
+        subprocess.run(["node","tests/onboarding-e2e.mjs",origin,address],check=True,timeout=330)
         stack("restart","radhouse-web",check=True)
         ready()
         with urlopen(origin,timeout=3) as response:

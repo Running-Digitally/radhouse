@@ -56,7 +56,31 @@ class DefaultModel(BaseModel):
     model: str | None
 
 
+class LocalQuery(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    address: str = Field(min_length=1, max_length=128)
+    key: SecretStr | None = Field(default=None, max_length=2048)
+    saved: str = Field(default="", pattern=r"^(?:custom:rh-local-[a-f0-9]{16})?$")
+
+
+class LocalChoice(LocalQuery):
+    model: str = Field(min_length=1, max_length=128, pattern=r"^[a-zA-Z0-9_./:-]+$")
+
+
+class LocalServer(BaseModel):
+    provider: str = Field(pattern="^custom:rh-local-[a-f0-9]{16}$")
+    address: str = Field(max_length=128)
+    model: str = Field(max_length=128)
+    requires_key: bool
+
+
+class LocalModels(BaseModel):
+    address: str = Field(max_length=128)
+    models: list[str] = Field(min_length=1, max_length=512)
+
+
 class Status(BaseModel):
+    local_servers: list[LocalServer] = Field(default_factory=list, max_length=32)
     default: DefaultModel
     models: dict[str, str]
     total: int
@@ -191,7 +215,8 @@ def create_router(path, authorize, file, security=None):
         return before
 
     def call(request, op, response_type, **fields):
-        before = recent(request) if op in {"connect", "plugin", "callback"} else authorize(request)
+        protected = {"connect", "plugin", "callback", "local", "local_models"}
+        before = recent(request) if op in protected else authorize(request)
         if op == "skill_create" and security:
             security.preference(before, enforce=True)
         binding = hashlib.sha256(before.token.encode()).hexdigest()
@@ -203,6 +228,9 @@ def create_router(path, authorize, file, security=None):
             if error in ("invalid_skill", "skill_location_managed", "skill_blocked", "skill_pending",
                          "skill_conflict", "skill_unverified"):
                 raise Rejected(error, 409)
+            if error in ("local_address", "local_response", "local_unreachable", "local_auth",
+                         "local_empty", "local_changed", "local_limit"):
+                raise Rejected(error, 422)
             if error in ("invalid_request", "setup_in_progress", "setup_not_found", "plugin_conflict",
                          "check_provider_config", "plugin_is_default_provider"):
                 raise Rejected(error, 422 if error == "invalid_request" else 409)
@@ -282,6 +310,18 @@ def create_router(path, authorize, file, security=None):
         if managed_tools():
             result["approved"] = _approved(file)
         return result
+
+    def local_fields(body):
+        key = body.key.get_secret_value() if body.key is not None else ""
+        return {"address": body.address, "saved": body.saved, "key": key}
+
+    @router.post("/local/models")
+    def local_models(request: Request, body: LocalQuery):
+        return call(request, "local_models", LocalModels, **local_fields(body))
+
+    @router.post("/local")
+    def local(request: Request, body: LocalChoice):
+        return call(request, "local", DefaultModel, model=body.model, **local_fields(body))
 
     @router.post("/connect")
     def connect(request: Request, body: Connect):

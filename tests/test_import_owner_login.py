@@ -149,7 +149,7 @@ def test_import_owner_login_cli_file_stdin_replace_and_fail_closed_checks(tmp_pa
         "import-owner-login",
         "--json-file", str(json_file),
         "--state-dir", str(state_dir),
-        "--encryption-key", wrong_key,
+        f"--encryption-key={wrong_key}",  # Fernet keys can start with a dash.
     ]) == 2
     assert "totp_ciphertext_key_mismatch" in capsys.readouterr().err
 

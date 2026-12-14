@@ -2,9 +2,9 @@
 "use strict";
 window.mountConnections = function mountConnections(root, request, signal, expired) {
   const labels = {
-    chatgpt:"ChatGPT subscription", openai:"OpenAI API key", gemini:"Gemini API key",
-    "google-ultra":"Google AI Ultra", anthropic:"Anthropic API key", openrouter:"OpenRouter API key",
-    copilot:"GitHub Copilot", nous:"Nous Portal", grok:"Grok subscription"
+    chatgpt:"ChatGPT", openai:"OpenAI", gemini:"Gemini",
+    "google-ultra":"Google AI Ultra", anthropic:"Anthropic", openrouter:"OpenRouter",
+    copilot:"GitHub Copilot", nous:"Nous Portal", grok:"Grok"
   };
   const account = {
     "openai-codex":"ChatGPT", "openai-api":"OpenAI API", "google-ai-ultra":"Google AI Ultra",
@@ -69,24 +69,65 @@ window.mountConnections = function mountConnections(root, request, signal, expir
   browse.append(summary);
   const next=make("a",welcome?"Skip for now →":"Back to chat →","return-chat");next.href="/";
   if(welcome)section.append(make("p","3 of 3   ·   Your workspace","setup-step"));
-  section.append(make("h2",welcome?"Connect your first model":"Model connections"),status,form,browse,next);
+  const title=make("h2",welcome?"Connect your first model":"Model connections");
+  const currentRow=make("div",undefined,"connection-current");
+  const confirmation=make("output");
+  confirmation.setAttribute("aria-live","polite");
+  currentRow.append(status);
+  section.append(title,currentRow,confirmation,form,browse,next);
   root.prepend(section);
   let models={}, timer, ticket, searching=0, management=false, manageTools=false, currentOffset=0;
   let busy=false,copilot,chatSettings=false;
   function lock(value){
-    busy=value;select.disabled=value;
+    busy=value;choice.inert=value;
     results.inert=value;action.inert=value;
   }
   const action = make("div"), feedback=make("output");
   feedback.setAttribute("aria-live","polite");
-  const select=make("select"), choice=make("label","Use a service");
-  for (const [value,name] of Object.entries(labels)) {
-    const option=make("option",name); option.value=value; select.append(option);
+  const choice=make("div"), methods=make("div",undefined,"connection-methods");
+  const services=make("div",undefined,"connection-services");
+  choice.append(methods,services);
+  let provider="chatgpt", saved=[], current={}, localServer;
+  const groups = {subscription:"Subscription", key:"API key", local:"Local server"};
+  const groupFor=name=>name==="local"?"local":subscriptions[name]?"subscription":"key";
+  for(const [group,label] of Object.entries(groups)){
+    const control=button(label,()=>{
+      if(groupFor(provider)===group)return;
+      provider=group==="subscription"?"chatgpt":group==="key"?"openai":"local";
+      localServer=saved.find(row=>row.provider===current.provider);
+      choose();
+    },true);
+    control.dataset.method=group;
+    methods.append(control);
   }
-  choice.append(select);
-  select.addEventListener("change",choose);
+  methods.setAttribute("role","group");
+  methods.setAttribute("aria-label","Connection method");
+  services.setAttribute("role","group");
+  services.setAttribute("aria-label","Provider");
+  function showChoices(){
+    const group=groupFor(provider);
+    for(const item of methods.children)item.setAttribute("aria-pressed",item.dataset.method===group);
+    services.replaceChildren();
+    for(const [name,label] of Object.entries(labels)){
+      if(groupFor(name)!==group)continue;
+      const control=button(label,()=>{
+        if(provider===name)return;
+        provider=name;choose();
+        services.querySelector('[aria-pressed="true"]').focus();
+      },true);
+      control.setAttribute("aria-pressed",provider===name);
+      services.append(control);
+    }
+  }
   const message = {
     cancelled:"Change cancelled.",
+    local_address:"Use a private IPv4 address with a port, such as 192.168.1.20:11434, or host.docker.internal. Only /v1 is supported.",
+    local_auth:"This server needs a valid API key. Check the key and try again.",
+    local_response:"Check the port and enable the server’s OpenAI-compatible /v1/models endpoint.",
+    local_unreachable:"Radhouse couldn’t reach that server. Check the address, port and network access from the machine running Hermes.",
+    local_empty:"No compatible models found. Load a chat model on the server and try again.",
+    local_changed:"That model is no longer available. Your default is unchanged. Find models again to choose another.",
+    local_limit:"This workspace has reached its limit of 32 local servers.",
     plugin_unavailable:"Tool unavailable. Check the active plugin, its revision and the eight-tool limit.",
     plugin_conflict:"The plugin state has changed or this plugin is restricted. Refresh the listing.",
     plugin_is_default_provider:"Connect a different default model in Model connections before disabling GitHub Copilot.",
@@ -100,18 +141,25 @@ window.mountConnections = function mountConnections(root, request, signal, expir
     if (signal.aborted) return;
     if (error.status===401 || error.message==="management_access_required") {expired(error.message);return;}
     feedback.textContent=message[error.message] || "Could not confirm this change. Refresh Settings before trying again.";
-    select.disabled=false;
+    choice.inert=false;
   }
   async function refresh() {
     const value=await request("/connections/status",signal);
     if(signal.aborted)return;
     management=value.management===true;manageTools=value.manage_tools===true;
     models=value.models;copilot=value.copilot_status;
-    const current=value.default;
+    current=value.default;
+    saved=value.local_servers||[];
+    localServer=saved.find(row=>row.provider===current.provider);
+    currentRow.classList.toggle("configured",!!current.model);
+    if(current.model){
+      title.textContent="Model connections";
+      currentRow.append(next);
+    }
     status.textContent=current.model && current.provider
-      ? "Default · "+(account[current.provider] || current.provider)+" · "+current.model
-      : "Choose how your assistant uses a model. Your Radhouse sign-in stays the same.";
-    if(current.provider && current.model)next.textContent="Start chatting →";
+      ? "Default · "+(localServer?"Local · "+new URL(localServer.address).host:account[current.provider] || current.provider)+" · "+current.model
+      : "Choose how to connect. You can change your default later.";
+    if(current.provider && current.model)next.textContent=welcome?"Start chatting →":"Back to chat →";
     summary.textContent="Hermes plugin marketplace · "+value.total.toLocaleString();
     chatSettings=value.chat_settings===true;
     reload.replaceChildren();
@@ -121,17 +169,18 @@ window.mountConnections = function mountConnections(root, request, signal, expir
       if(value.operation && value.operation!=="connect"){
         browse.open=true; followPlugin(value.pending_device,value.operation,value.target);
       }else{
-        select.value=value.target||"chatgpt";
+        provider=value.target||"chatgpt";showChoices();
         action.replaceChildren();
         feedback.textContent="Resuming setup…";
-        follow(value.pending_device,!!subscriptions[select.value]);
+        follow(value.pending_device,!!subscriptions[provider]);
         return;
       }
     }
     const selected=({"openai-codex":"chatgpt","openai-api":"openai","xai-oauth":"grok",
       "google-ai-ultra":"google-ultra"})[current.provider] || current.provider;
-    if(Object.hasOwn(labels,selected)){
-      select.value=selected;
+    if(localServer)provider="local";
+    else if(Object.hasOwn(labels,selected)){
+      provider=selected;
       if(current.model)models[selected]=current.model;
     }
     choose();
@@ -145,7 +194,7 @@ window.mountConnections = function mountConnections(root, request, signal, expir
     void watch(id);
   }
   function prompt(result,id){
-    const name=select.value;
+    const name=provider;
     const link=make("a","Open "+(name==="chatgpt"?"OpenAI":subscriptions[name])+" sign-in ↗");
     link.href=name==="chatgpt"?"https://auth.openai.com/codex/device":result.url;
     link.target="_blank";link.rel="noopener noreferrer";
@@ -188,18 +237,20 @@ window.mountConnections = function mountConnections(root, request, signal, expir
       ticket=null;lock(false);choose();
       if(result.state==="saved"){
         await refresh();
-        feedback.textContent="Connection saved. Send a short message to check model access.";
+        next.focus();
+        confirmation.textContent="Connection saved. Send a short message to check model access.";
       }else{
         feedback.textContent=result.state==="cancelled" ? "Setup cancelled. An already approved account may still be connected." :
           result.state==="expired" ? "Your code expired. Start a new sign-in." :
           "Sign-in didn’t complete. Check plan access and try again.";
       }
-    } catch(error){if(run===ticket){ticket=null;lock(false);choose();fail(error);}}
+    } catch(error){if(run===ticket || !ticket){ticket=null;lock(false);choose();fail(error);}}
   }
   async function start(key,model){
     if(busy)return;
+    confirmation.textContent="";
     lock(true);
-    const body={name:select.value,model:model.value.trim()};
+    const body={name:provider,model:model.value.trim()};
     if (key) {body.key=key.value.trim();key.value="";}
     action.replaceChildren();
     feedback.textContent=key ? "Saving to Hermes…" : "Preparing secure sign-in…";
@@ -209,10 +260,96 @@ window.mountConnections = function mountConnections(root, request, signal, expir
     }catch(error){lock(false);choose();fail(error);}
     finally{delete body.key;}
   }
+  function localForm(){
+    if(saved.length){
+      const row=make("label","Saved servers"), list=make("select");
+      list.append(new Option("Add a server",""));
+      for(const server of saved)list.append(new Option("Local "+server.provider.slice(-4).toUpperCase()+" · "+new URL(server.address).host,server.provider));
+      list.value=localServer?.provider||"";
+      list.onchange=()=>{
+        localServer=saved.find(server=>server.provider===list.value);
+        choose();action.querySelector("select").focus();
+      };
+      row.append(list);action.append(row);
+      if(localServer)action.append(button("Add another server",()=>{
+        localServer=undefined;
+        choose();
+        action.querySelector('input[type="text"]').focus();
+      },true));
+    }
+    const [addressRow,address]=field("Server address");
+    address.inputMode="url";address.autocapitalize="none";address.maxLength=128;
+    address.placeholder="192.168.1.20:11434";
+    address.value=localServer?.address||"";
+    const [keyRow,key]=field("Server API key (optional)","password");
+    key.autocapitalize="none";key.maxLength=2048;
+    if(localServer?.requires_key)key.placeholder="Leave blank to use saved key";
+    const options=make("details",undefined,"connection-model");
+    options.append(make("summary","Server authentication"),keyRow,note("Use HTTPS for keys. HTTP sends them unencrypted on your network."));
+    const found=make("div"), scan=button("Find models",()=>probe());
+    const hint=note("Use an address Hermes can reach. Ollama usually uses port 11434 and LM Studio uses 1234. Other OpenAI-compatible servers work too.");
+    const help=make("details",undefined,"connection-model");
+    help.append(make("summary","Where do I find the address?"),
+      note("Start your model server and allow connections from Radhouse. Use its private network IP and port. On Docker Desktop, use host.docker.internal for the same computer. Localhost points inside the Hermes container."));
+    if(!localServer)action.append(hint);
+    else address.readOnly=true;
+    action.append(addressRow);
+    if(!localServer)action.append(help);
+    action.append(options,scan,found);
+    function reset(){
+      feedback.textContent="";found.replaceChildren();scan.disabled=!address.value.trim();
+      scan.textContent="Find models";scan.className="primary";
+    }
+    address.oninput=()=>{key.value="";key.placeholder="";reset();};
+    key.oninput=reset;
+    reset();
+    function payload(){
+      const raw=address.value.trim();
+      const body={address:raw.includes("://")?raw:"http://"+raw};
+      if(localServer && localServer.address===body.address)body.saved=localServer.provider;
+      if(key.value.trim())body.key=key.value.trim();
+      return body;
+    }
+    async function probe(model){
+      if(busy)return;
+      confirmation.textContent="";
+      const body=payload();
+      if(model)body.model=model;
+      lock(true);
+      feedback.textContent=model?"Checking the model and saving…":"Looking for models…";
+      try{
+        const data=await change(model?"/connections/local":"/connections/local/models",body);
+        if(signal.aborted)return;
+        if(model){
+          key.value="";
+          await refresh();
+          confirmation.textContent="Default saved. Send a short message to check the reply.";
+          next.focus();
+          return;
+        }
+        found.replaceChildren();
+        const label=make("label","Available models"), picker=make("select");
+        for(const id of data.models)picker.append(new Option(id,id));
+        if(body.saved && data.models.includes(localServer.model))picker.value=localServer.model;
+        label.append(picker);
+        const use=button("Set as default",()=>probe(picker.value));
+        found.append(label,note("Messages using Default will go to "+new URL(data.address).host+"."),use);
+        scan.textContent="Refresh models";scan.className="rh-ghost";
+        feedback.textContent=data.models.length===1?"1 model found.":data.models.length+" models found.";
+        lock(false);picker.focus();
+      }catch(error){
+        reset();fail(error);
+        if(error.message==="local_auth"){options.open=true;lock(false);key.focus();}
+      }finally{delete body.key;lock(false);}
+    }
+  }
   function choose(){
-    const name=select.value;
+    confirmation.textContent="";
+    showChoices();
+    const name=provider;
     feedback.textContent="";
     action.replaceChildren();
+    if(name==="local"){localForm();return;}
     if(name==="google-ultra"){
       action.append(note("Google’s pilot runs through January 9, 2027 for eligible personal Ultra accounts. Pro and Plus are excluded. Renew access every seven days."),
         note("Google may log and review prompts and tool calls. Avoid sensitive data. A Gemini API key uses separate billing."));
@@ -233,9 +370,9 @@ window.mountConnections = function mountConnections(root, request, signal, expir
     if(name==="nous")action.append(note("Approve the device on Nous Portal using your subscription account."));
     let key=null;
     if (name==="chatgpt"){
-      action.append(note("Use Codex access included with an eligible ChatGPT plan. Enable device code login in your ChatGPT security settings or workspace permissions, then approve on OpenAI’s site."));
+      action.append(note("Use the Codex access in your ChatGPT plan. Approve a one-time code on OpenAI’s site."));
     } else if(!subscriptions[name]) {
-      action.append(note("API usage is billed by your provider. The key goes to Hermes on your server and is never added to chat."));
+      action.append(note("Your provider bills API usage separately. Hermes stores this key on your server."));
       const label=make("label","API key"); key=make("input"); key.type="password";key.maxLength=2048;
       key.autocomplete="off";key.spellcheck=false;key.setAttribute("autocapitalize","none");label.append(key);action.append(label);
     }
@@ -247,7 +384,12 @@ window.mountConnections = function mountConnections(root, request, signal, expir
       connect.disabled=true;
       key.addEventListener("input",()=>{connect.disabled=key.value.trim().length<8;});
     }
-    action.append(label,connect);
+    const advanced=make("details",undefined,"connection-model");
+    const summary=make("summary","Model · "+model.value);
+    advanced.append(summary,label);
+    if(name==="chatgpt")advanced.append(note("If OpenAI refuses the code, check device code login in ChatGPT security settings or ask your workspace admin."));
+    model.oninput=()=>{summary.textContent="Model · "+(model.value.trim()||models[name]);};
+    action.append(advanced,note("Messages using Default will go to "+labels[name]+"."),connect);
   }
   const search=make("input"), heading=make("label","Search plugins"), count=make("output");
   search.type="search";search.maxLength=100;search.placeholder="Name, category or tool";heading.append(search);
@@ -288,7 +430,7 @@ window.mountConnections = function mountConnections(root, request, signal, expir
         lock(false);
         if(result.state!=="saved" || operation==="apply" || name==="github-copilot")await refresh();
         if(name==="github-copilot" && result.state==="saved"){
-          select.value="copilot";choose();
+          provider="copilot";choose();
           if(operation!=="disable")feedback.textContent="Provider installed. Continue with GitHub sign-in.";
         }
         await find(currentOffset,name);

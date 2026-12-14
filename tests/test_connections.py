@@ -134,6 +134,7 @@ def test_real_device_prompt_parser_and_cancellation(tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", str(tmp_path)+":"+os.environ["PATH"])
     monkeypatch.setattr(providers,"preflight",lambda *_:None)
     monkeypatch.setattr(providers,"status",lambda: {})
+    monkeypatch.setattr(providers,"local_servers",lambda: [])
     async def run():
         setup = host.Setup(providers,host.Catalog([]))
         body = {"op":"connect","binding":BINDING,"name":"chatgpt"}
@@ -283,3 +284,147 @@ def test_copilot_can_only_be_disabled_after_switching_the_default(client, monkey
     monkeypatch.setattr(connections, "exchange", lambda *_: error)
     response = web.post("/connections/plugins", headers=HEADERS, json=body)
     assert response.status_code == 409 and response.json() == error
+
+
+@pytest.mark.parametrize("path", ["/connections/local/models", "/connections/local"])
+def test_local_setup_is_owner_only_and_redacted(client, monkeypatch, path):
+    web, auth, _, _ = client
+    address = "http://192.168.1.50:11434/v1"
+    body = {"address": address, "key": "synthetic-key"}
+    if path.endswith("/local"):
+        body["model"] = "qwen:7b"
+    sent = []
+    def call(_, payload):
+        sent.append(payload)
+        return {"address": address, "models": ["qwen:7b"], "provider": "custom:rh-local-" + "a"*16,
+                "model": "qwen:7b", "key": body["key"]}
+    monkeypatch.setattr(connections, "exchange", call)
+    assert web.post(path, json=body).status_code == 403
+    auth.role = "operator"
+    assert web.post(path, headers=HEADERS, json=body).status_code == 403
+    auth.role, auth.recent = "admin", False
+    assert web.post(path, headers=HEADERS, json=body).json()["error"] == "reauthentication_required"
+    auth.recent = True
+    invalid = web.post(path, headers=HEADERS, json={**body, "override": True})
+    assert invalid.status_code == 422 and body["key"] not in invalid.text
+    assert not sent
+    response = web.post(path, headers=HEADERS, json=body)
+    assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
+    assert sent[0]["key"] == body["key"] and body["key"] not in response.text
+
+
+@pytest.mark.parametrize("address", [
+    "http://127.0.0.1:11434", "http://localhost:11434", "http://192.168.0.1:22",
+    "http://169.254.169.254:9999", "https://public.example", "http://1.1.1.1:11434",
+    "http://192.168.1.1:65536", "http://10.1.1.2:8000/other", "https://10.1.1.2?q=1",
+    "http://user@10.0.0.1:8000", "http://[::1]:8000", "file:///etc/hosts",
+    "http://192.168.1.12:11434#frag", "http://10.0.0.1:8000/v1/../admin",
+])
+def test_only_model_bases_on_private_networks(address):
+    with pytest.raises(ValueError, match="local_address"):
+        providers.local_url(address)
+
+
+def test_local_routes_persist_recheck_and_never_retarget_keys(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    path = tmp_path / "config.yaml"
+    path.write_text("model: {provider: auto, default: old}\nfallback_providers: [other]\n")
+    setup = host.Setup(providers, host.Catalog([]))
+    calls = []
+    models = ["owner/model:7b", "other"]
+    async def probe(api, url, key):
+        calls.append((url, key))
+        return list(models), False
+    monkeypatch.setattr(host, "discover", probe)
+    url = "http://192.168.1.20:11434/v1"
+    body = dict(binding=BINDING, address=url + "/models", key="synthetic-key")
+    def send(op, **kwargs):
+        return asyncio.run(setup.dispatch({**body, "op": op, **kwargs}))
+    assert send("local_models") == {"address": url, "models": models}
+    assert providers.status()["provider"] is None
+    assert send("local", model="missing") == {"error": "local_changed"}
+    first = send("local", model=models[0])
+    assert providers.status() == first and path.stat().st_mode & 0o777 == 0o600
+    assert providers._read()["fallback_providers"] == []
+    saved = first["provider"]
+    assert "synthetic" not in json.dumps(send("status"))
+    assert send("status")["local_servers"][0]["requires_key"]
+    assert send("local_models", saved=saved, key="")["models"] == models
+    assert calls[-1] == (url, "synthetic-key")
+    second = "http://host.docker.internal:1234"
+    previous = len(calls)
+    assert send("local_models", saved=saved, key="", address=second) == {"error": "local_address"}
+    assert len(calls) == previous
+    models.remove("owner/model:7b")
+    assert send("local", model=first["model"]) == {"error": "local_changed"}
+    assert providers.status() == first
+    assert send("local", address=second, key="", model="other")["provider"] != saved
+    assert len(providers.local_servers()) == 2
+    assert providers.activate("gemini", "gemini-4-hydrogen") == providers.status()
+    assert send("local", saved=saved, key="", model="other")["provider"] == saved
+    assert calls[-1] == (url, "synthetic-key")
+
+
+def test_local_probe_rejects_redirects_bad_ids_and_large_responses(monkeypatch):
+    import httpx
+
+    client = httpx.AsyncClient
+    url = "http://10.1.1.2:8000/v1"
+    calls = []
+    def respond(request):
+        assert str(request.url) == url + "/models"
+        assert "authorization" not in request.headers
+        calls.append(request)
+        return response
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: client(transport=httpx.MockTransport(respond), **kw))
+    for response, failure in [
+        (httpx.Response(302, headers={"Location": "https://example.org"}), "local_response"),
+        (httpx.Response(403), "local_auth"),
+        (httpx.Response(200, content=b" " * 524289), "local_response"),
+        (httpx.Response(200, json={"data": [{"id": "sk-secret"}, {"id": "../bad"}]}), "local_empty"),
+    ]:
+        with pytest.raises(ValueError, match=failure):
+            asyncio.run(host.discover(providers, url, providers._NO_KEY))
+    response = httpx.Response(200, json={"data": [{"id": name} for name in ("one", "one", "two:3", "org/a/b", "<bad>")]})
+    assert asyncio.run(host.discover(providers, url, providers._NO_KEY)) == (["one", "org/a/b", "two:3"], False)
+    assert len(calls) == 5
+
+
+def test_mixed_local_catalog_pins_chat_routes_and_rechecks_on_save(tmp_path, monkeypatch):
+    import httpx
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    (tmp_path / "config.yaml").write_text("{}")
+    rows = [
+        {"id": "chat", "capabilities": {"supported_inbound_formats": ["openai-chat-completions"]}},
+        {"id": "multimodal", "capabilities": {"chat_completions": True, "image_generation": True}},
+        {"id": "simple"},
+        {"id": "decide", "capabilities": {"decisions": True, "vision": True}},
+        {"id": "pictures", "capabilities": {"image_editing": True, "image_generation": True}},
+        {"id": "other", "capabilities": {"supported_inbound_formats": ["openai-responses"]}},
+        {"id": "not-chat", "capabilities": {"chat_completions": False}},
+    ]
+    client = httpx.AsyncClient
+    transport = httpx.MockTransport(lambda _: httpx.Response(200, json={"data": rows}))
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: client(transport=transport, **kw))
+    setup = host.Setup(providers, host.Catalog([]))
+    address = "http://10.1.1.2:9000/v1"
+
+    def send(op, **kw):
+        return asyncio.run(setup.dispatch(dict(op=op, binding=BINDING, address=address, **kw)))
+
+    expected = ["chat", "multimodal", "simple"]
+    assert send("local_models")["models"] == expected
+    assert send("local", model="pictures") == {"error": "local_changed"}
+    saved = send("local", model="chat")
+    name = providers.local_id(address)
+    route = providers._read()["providers"][name]
+    assert route["discover_models"] is False and sorted(route["models"]) == expected
+    assert providers.status() == saved
+    assert not providers._managed(name, {**route, "discover_models": True})
+    assert not providers._managed(name, {**route, "key_env": "EXTERNAL"})
+    rows[:] = [{"id": "new"}]
+    assert send("local", model="chat", saved=saved["provider"]) == {"error": "local_changed"}
+    assert providers.status() == saved
+    assert send("local", model="new", saved=saved["provider"])["model"] == "new"
+    assert "discover_models" not in providers._read()["providers"][name]
