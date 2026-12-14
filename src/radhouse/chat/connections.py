@@ -180,7 +180,7 @@ class SkillReceipt(BaseModel):
     state: Literal["installed"]
 
 
-def create_router(path, authorize, file):
+def create_router(path, authorize, file, security=None):
     changing = threading.Lock()
     router = APIRouter(prefix="/connections")
 
@@ -191,7 +191,9 @@ def create_router(path, authorize, file):
         return before
 
     def call(request, op, response_type, **fields):
-        before = recent(request) if op in {"connect", "plugin", "callback", "skill_create"} else authorize(request)
+        before = recent(request) if op in {"connect", "plugin", "callback"} else authorize(request)
+        if op == "skill_create" and security:
+            security.preference(before, enforce=True)
         binding = hashlib.sha256(before.token.encode()).hexdigest()
         try:
             payload = exchange(path, {"op": op, "binding": binding, **fields})
@@ -224,7 +226,7 @@ def create_router(path, authorize, file):
     @router.post("/skills")
     def install(request: Request, body: Skill):
         with changing:
-            recent(request)
+            authorize(request)
             if not manage():
                 raise Rejected("managed_by_host", 403)
             item = body.model_dump()

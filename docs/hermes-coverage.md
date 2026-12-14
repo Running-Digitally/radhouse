@@ -8,6 +8,28 @@ The client comparison uses Radhouse web and [mobile build 18](https://github.com
 This is source and policy coverage. Provider availability, real account
 access and optional hardware still require separate qualification.
 
+## How to review a change
+
+Apply the [parity principle](../PRINCIPLES.md) when changing a client, a
+permission, an integration or the pinned Hermes version.
+
+1. **Name the task.** Try it in stock Hermes with the same profile, model,
+   provider and plugins. Identify any prerequisite the owner still needs.
+2. **Try both clients.** Check what the agent offers, what the owner can
+   authorize and what actually runs. Verify progress, the result and any
+   saved state after reconnecting from the other client. Check recovery
+   after failure and confirm that revoking access stops further use.
+3. **Account for differences.** For each Radhouse restriction, describe the
+   specific risk or constraint and demonstrate the equivalent workflow.
+   If either client falls short, record the affected step, user impact,
+   priority, next action and a test for closing the gap in
+   [#156](https://github.com/Running-Digitally/radhouse/issues/156).
+   Revisit it when the constraint or upstream support changes.
+
+For example, a skill download proves export. To verify installation, review
+and save the skill on one client, reconnect on the other and run it in the
+same workspace. If the save fails, show what remains a draft and how to retry.
+
 ## Finding
 
 Hermes declares 41 core tool names. Its API bundle includes 24 of them.

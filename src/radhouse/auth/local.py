@@ -988,45 +988,50 @@ class LocalAuthService:
                 )
                 if expected_principal is not None and credential["principal_id"] != expected_principal:
                     raise Rejected("identity_binding_denied", 403)
-                token = secrets.token_urlsafe(32)
-                csrf = self._csrf(token)
-                assurance_until = now + self._assurance_ttl
-                session_ttl = self._remembered_ttl if remember_browser else self._absolute_ttl
-                idle_ttl = self._remembered_ttl if remember_browser else self._idle_ttl
-                idle_expires = now + idle_ttl
-                absolute_expires = now + session_ttl
-                connection.execute(
-                    "INSERT INTO sessions("
-                    "token_hash,principal_id,csrf_hash,created_at,last_seen_at,"
-                    "idle_expires_at,absolute_expires_at,assurance_until,remembered,revoked_at"
-                    ") VALUES (?,?,?,?,?,?,?,?,?,NULL)",
-                    (
-                        _digest(token),
-                        credential["principal_id"],
-                        _digest(csrf),
-                        now_ts,
-                        now_ts,
-                        _utc_ts(idle_expires),
-                        _utc_ts(absolute_expires),
-                        _utc_ts(assurance_until),
-                        1 if remember_browser else 0,
-                    ),
-                )
-                return LocalSession(
-                    token=token,
-                    csrf_token=csrf,
-                    principal_id=credential["principal_id"],
-                    username=credential["username"],
-                    assurance_until=assurance_until,
-                    conversation_id=credential["conversation_id"],
-                    binding_revision=credential["binding_revision"],
-                    project_id=credential["project_id"],
-                    expires_at=min(idle_expires, absolute_expires),
-                )
+                return self.issue_session(connection, credential, now, remember_browser)
         except Rejected:
             raise
         except (sqlite3.Error, LocalAuthError):
             raise Rejected("authentication_unavailable", 503) from None
+
+    def issue_session(self, connection, credential, now, remember_browser) -> LocalSession:
+        """Issue a cookie only inside the transaction verifying the login proof."""
+        now_ts = _utc_ts(now)
+        token = secrets.token_urlsafe(32)
+        csrf = self._csrf(token)
+        assurance_until = now + self._assurance_ttl
+        session_ttl = self._remembered_ttl if remember_browser else self._absolute_ttl
+        idle_ttl = self._remembered_ttl if remember_browser else self._idle_ttl
+        idle_expires = now + idle_ttl
+        absolute_expires = now + session_ttl
+        connection.execute(
+            "INSERT INTO sessions("
+            "token_hash,principal_id,csrf_hash,created_at,last_seen_at,"
+            "idle_expires_at,absolute_expires_at,assurance_until,remembered,revoked_at"
+            ") VALUES (?,?,?,?,?,?,?,?,?,NULL)",
+            (
+                _digest(token),
+                credential["principal_id"],
+                _digest(csrf),
+                now_ts,
+                now_ts,
+                _utc_ts(idle_expires),
+                _utc_ts(absolute_expires),
+                _utc_ts(assurance_until),
+                1 if remember_browser else 0,
+            ),
+        )
+        return LocalSession(
+            token=token,
+            csrf_token=csrf,
+            principal_id=credential["principal_id"],
+            username=credential["username"],
+            assurance_until=assurance_until,
+            conversation_id=credential["conversation_id"],
+            binding_revision=credential["binding_revision"],
+            project_id=credential["project_id"],
+            expires_at=min(idle_expires, absolute_expires),
+        )
 
     def reauthenticate(self, request: Request, password: str, totp_code: str) -> LocalSession:
         session = self.session(request)  # Enforces current cookie, origin and CSRF.
