@@ -8,17 +8,11 @@ const draft=['\x60\x60\x60skill','name: trip-brief','description: Compare cabin 
 
 async function setup(t,enabled=true){
   const writes=[], skills=[];
-  let fresh=false;
   const fixture=await startChatFixture({features:{skills:enabled},async handleRequest({path,req,res,json}){
-    if(path==='/auth/reauthenticate'){
-      fresh=true;json({});return true;
-    }
+    assert.notEqual(path,'/auth/reauthenticate');
     if(path!=='/connections/skills')return;
     if(req.method==='GET')json({skills});
-    else if(!fresh){
-      res.writeHead(403,{'Content-Type':'application/json'});
-      res.end('{"error":"reauthentication_required"}');
-    }else{
+    else{
       let raw='';for await(const chunk of req)raw+=chunk;
       assert.equal(req.headers['x-radhouse-csrf'],'synthetic');
       const item=JSON.parse(raw);writes.push(item);
@@ -59,8 +53,7 @@ test('review, confirm, use and recover a saved Markdown skill on a small screen'
   assert.equal(writes.length,0);
   await click(page,'Review skill');
   await click(page,'Save skill');
-  await page.getByLabel('Owner password').fill('synthetic-only');
-  await click(page,'Save skill');
+  await expect(page.getByLabel('Owner password')).toHaveCount(0);
   await expect(page.getByRole('heading',{name:'Skill saved'})).toBeVisible();
   assert.equal(writes.length,1);
   assert.deepEqual(Object.keys(writes[0]).sort(),['description','instructions','name']);

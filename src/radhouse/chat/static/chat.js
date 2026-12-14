@@ -1320,7 +1320,28 @@ $("older").addEventListener("click",async () => {
   try { const data=await api("/chat/history?before="+requestedBefore); if (session===readingSession) { accept(data,true,false,requestedBefore); } }
   catch (error) { if (session===readingSession) { tell(error.message,refreshHistory); } }
 });
+const passkeyLogin=$("passkey-login");
+if(passkeyLogin && window.RadhousePasskeys?.supported){
+  passkeyLogin.hidden=false;
+  passkeyLogin.onclick=async()=>{
+    const submit=$("login-form").querySelector('button[type="submit"]');
+    if(session || submit.disabled || passkeyLogin.disabled)return;
+    clearNotice();
+    passkeyLogin.disabled=submit.disabled=true;
+    try{
+      const next=await window.RadhousePasskeys.prove(api,"login",$("remember").checked);
+      if(session)return;
+      session=next; $("password").value=""; $("totp").value=""; await openConversation();
+    }catch{
+      if(!session){
+        $("login-notice").textContent="Passkey sign-in didn’t finish. Try again or use your password.";
+        $("login-notice").hidden=false;
+      }
+    }finally{passkeyLogin.disabled=submit.disabled=false;}
+  };
+}
 $("login-form").addEventListener("submit",async event => {
+  if(passkeyLogin?.disabled){event.preventDefault();return;}
   event.preventDefault(); clearNotice(); const button=event.submitter, signingInSession=session; button.disabled=true;
   try {
     const credentials=await api("/auth/login",{username:$("username").value,password:$("password").value,totp_code:$("totp").value,remember_browser:$("remember").checked});

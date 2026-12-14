@@ -8,7 +8,7 @@ example, “Draft a skill for comparing two quotes, including fees and sources.�
 1. Choose **Review skill** on the finished reply. Check the name, purpose and
    instructions. Remove confidential information and any actions you did
    not request.
-2. Choose **Save skill** and confirm your identity if prompted. Wait for
+2. Choose **Save skill**. Wait for
    **Skill saved**. A download or a message from the agent is only a draft.
 3. Choose **Use in chat**. Add the details of your task and send it. For
    later tasks, open **Message options → Skills**, or start a message with
@@ -43,7 +43,13 @@ Rebuild the web, Hermes and sidecar images together and update the matching
 Radhouse plugin. The web service still has no mount of Hermes home.
 
 - Skill creation uses the private setup socket, an authenticated owner with
-  admin access, same-origin CSRF protection and recent authentication.
+  admin access and same-origin CSRF protection. By default, an active owner
+  session is enough for this reviewed Markdown save. In **Settings → Sign-in →
+  Saving skills**, choose **Require verification after 10 minutes** to ask for
+  another check when the previous confirmation is older than ten minutes.
+  Choose **Save after review** to return to the default. The preference applies
+  across sessions on both web and mobile. Changing it requires recent account
+  verification. Connection and tool permission checks remain in force.
   `RADHOUSE_PLUGIN_MANAGEMENT=0` disables creation and chat skill selection.
   An absent setup service leaves ordinary Chat available.
 - The setup host scans the document, calls the pinned Hermes manager with

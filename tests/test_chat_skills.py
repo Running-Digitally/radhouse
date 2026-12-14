@@ -18,7 +18,7 @@ SKILL = {"name": "trip-brief", "description": "Compare cabin prices",
 URL = "/connections/skills"
 
 
-def test_save_requires_recent_owner_confirmation_and_verified_receipt(client, monkeypatch):
+def test_save_requires_active_owner_and_verified_receipt_without_second_login(client, monkeypatch):
     web, auth, engine, _ = client
     sent = []
     def request(path, payload, **kwargs):
@@ -33,8 +33,7 @@ def test_save_requires_recent_owner_confirmation_and_verified_receipt(client, mo
     assert web.get(URL).status_code == 403
     auth.role = "admin"
     auth.recent = False
-    assert save(SKILL).json()["error"] == "reauthentication_required"
-    auth.recent = True
+    # A valid owner session is sufficient even after the confirmation window.
     for invalid in ({"name": "../other"}, {"instructions": ""}, {"action": "delete"},
                     {"path": "other"}, {"description": "x" * 61}):
         assert save({**SKILL, **invalid}).status_code == 422
