@@ -553,11 +553,26 @@ class ChatService:
 
         accumulated: list[str] = []
         saw_terminal = False
-        reconnected = last_event_id is not None and last_event_id > 0
+        # A replay can start after the retained prefix even on a fresh
+        # connection. Never treat a suffix as the complete saved answer.
+        incomplete = last_event_id is not None and last_event_id > 0
+        seen = last_event_id if last_event_id is not None else -1
+        preview_size = 0
         try:
             for ev in self.hermes.stream_events(turn["run_id"], last_event_id=last_event_id):
+                if ev.seq is not None:
+                    if ev.seq <= seen:
+                        continue
+                    seen = ev.seq
+                if ev.event == "replay.truncated":
+                    incomplete = True
                 if ev.event == "message.delta" and ev.delta is not None:
-                    accumulated.append(ev.delta)
+                    preview_size += len(ev.delta)
+                    if preview_size > 1_048_576:
+                        yield self._reconcile_stream_status(owner, turn)
+                        return
+                    if not incomplete:
+                        accumulated.append(ev.delta)
                     yield {
                         "event": "message.delta",
                         "request_id": turn["request_id"],
@@ -572,21 +587,15 @@ class ChatService:
                         "run_id": turn["run_id"],
                         "seq": ev.seq,
                         "text": ev.text,
+                        "already_streamed": ev.data.get("already_streamed") is True,
                     }
                 elif ev.status in TERMINAL:
                     saw_terminal = True
                     if ev.output is not None:
                         final_output = ev.output
-                    elif reconnected:
-                        # Reconnected mid-stream (Last-Event-ID > 0): never persist a truncated suffix.
-                        try:
-                            reconciled = self.hermes.status(turn["run_id"])
-                            final_output = reconciled.output
-                        except HermesGatewayError:
-                            final_output = None
-                        if final_output is None:
-                            existing = self.store.find(owner, turn["request_id"])
-                            final_output = existing["output"] if existing else None
+                    elif incomplete:
+                        yield self._reconcile_stream_status(owner, turn)
+                        return
                     else:
                         final_output = "".join(accumulated) or None
                     self._apply_run_state(owner, turn, ev.status, output=final_output)

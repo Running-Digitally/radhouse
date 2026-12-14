@@ -468,3 +468,47 @@ def test_chat_service_stream_reply_streams_deltas_persists_output_and_advances_q
             "output": "Streamed reply.",
             "error": None,
         }]
+
+
+def test_live_preview_filters_duplicate_sequences_and_keeps_tool_data_private(chat, monkeypatch):
+    from radhouse.integrations.hermes import HermesRunEvent
+
+    service, hermes = chat
+    request_id = str(uuid4())
+    service.send("alice", request_id, "Which cabin?")
+    run_id = service.store.find("alice", request_id)["run_id"]
+    events = [
+        HermesRunEvent("message.interim", run_id, 1, text="Comparing prices", data={"already_streamed": True}),
+        HermesRunEvent("tool.started", run_id, 2, data={"preview": "PRIVATE TOOL"}),
+        HermesRunEvent("reasoning.available", run_id, 3, text="PRIVATE REASONING"),
+        HermesRunEvent("message.delta", run_id, 4, delta="Birch"),
+        HermesRunEvent("message.delta", run_id, 4, delta="duplicate"),
+        HermesRunEvent("message.delta", run_id, 5, delta=" 🌲"),
+        HermesRunEvent("run.completed", run_id, 6, status="completed"),
+    ]
+    monkeypatch.setattr(hermes.client, "stream_events", lambda *a, **kw: iter(events))
+    observed = list(service.stream_reply("alice", request_id))
+    assert observed[0]["already_streamed"] is True
+    assert "PRIVATE" not in json.dumps(observed)
+    assert [e["seq"] for e in observed] == [1, 2, 3, 4, 5, 6]
+    assert service.store.find("alice", request_id)["output"] == "Birch 🌲"
+    assert len(hermes.requests) == 1
+
+
+def test_truncated_replay_cannot_persist_only_the_visible_suffix(chat, monkeypatch):
+    from radhouse.integrations.hermes import HermesRunEvent
+
+    service, hermes = chat
+    request_id = str(uuid4())
+    service.send("alice", request_id, "First")
+    run_id = service.store.find("alice", request_id)["run_id"]
+    hermes.status = "completed"
+    hermes.output = "The complete answer."
+    events = [
+        HermesRunEvent("replay.truncated", run_id),
+        HermesRunEvent("message.delta", run_id, 8, delta="answer."),
+        HermesRunEvent("run.completed", run_id, 9, status="completed"),
+    ]
+    monkeypatch.setattr(hermes.client, "stream_events", lambda *a, **kw: iter(events))
+    assert list(service.stream_reply("alice", request_id))[-1]["output"] == hermes.output
+    assert service.store.find("alice", request_id)["output"] == hermes.output

@@ -567,24 +567,69 @@ function clearReplyStream() {
   liveReply?.source?.close();
   liveReply=null;
 }
+// Display only public assistant messages and fixed activity labels. Tool
+// previews, arguments, outputs and reasoning are never transcript content.
+const replySteps=new Map([
+  ["tool.started","Using a tool…"],["tool.completed","Reviewing the result…"],
+  ["subagent.start","Working with another agent…"],["subagent.complete","Reviewing the result…"],
+  ["run.steered","Applying your guidance…"],["run.stopping","Stopping…"],
+  ["approval.request","Waiting for your approval"],["approval.responded","Continuing…"],
+]);
 function paintPartial(reply) {
-  if(reply!==liveReply || !reply.text)return;
+  if(reply!==liveReply || !reply.step)return;
   const node=turnNodes.get(reply.id)?.node;
   if(!node)return;
-  let preview=node.querySelector(".live-answer");
+  let preview=node.querySelector(".live-preview");
   if(!preview){
     preview=document.createElement("div");
-    preview.className="assistant live-answer";
-    preview.setAttribute("aria-label",assistantDisplayName+" is replying");
+    preview.className="assistant live-preview";
+    const label=document.createElement("div");
+    label.className="message-label rh-agent-label";
+    const icon=agentMark("thinking");
+    if(icon)label.append(icon);
+    const identity=document.createElement("span");
+    identity.className="assistant-name";
+    identity.textContent=assistantDisplayName;
+    const step=document.createElement("span");
+    step.className="live-step";
+    step.setAttribute("role","status");
+    label.append(identity,step);
+    const note=document.createElement("div"),answer=document.createElement("div");
+    note.className="live-note";answer.className="live-answer";
+    answer.setAttribute("aria-label",assistantDisplayName+" is replying");
+    preview.append(label,note,answer);
     const pending=node.querySelector(".pending");
     if(pending)pending.hidden=true;
     node.append(preview);
   }
+  const label=preview.querySelector(".live-step");
+  if(label.textContent!==reply.step)label.textContent=reply.step;
   // Never interpret partial Markdown or add unfinished text to history/search.
-  preview.textContent=reply.text;
+  const note=preview.querySelector(".live-note"),answer=preview.querySelector(".live-answer");
+  note.textContent=reply.note;note.hidden=!reply.note;
+  answer.textContent=reply.text;answer.hidden=!reply.text;
   const pane=$("history-pane");
   if(followingLatest)pane.scrollTop=pane.scrollHeight;
   updateLatest();
+}
+function updatePartial(reply,event,data) {
+  if(event==="message.delta"){
+    if(typeof data.delta!=="string" || reply.text.length+data.delta.length>1048576)return false;
+    if(!data.delta)return true;
+    reply.text+=data.delta;reply.note="";reply.step="Writing…";
+  }else if(event==="message.interim"){
+    if(typeof data.text!=="string" || data.text.length>1048576)return false;
+    if(data.already_streamed===true || reply.text.trimEnd().endsWith(data.text.trim()))return true;
+    reply.note=data.text;reply.step="Working…";
+  }else{
+    reply.step=replySteps.get(event);
+  }
+  reply.activity=Date.now();
+  if(!reply.paintPending){
+    reply.paintPending=true;
+    requestAnimationFrame(()=>{reply.paintPending=false;paintPartial(reply);});
+  }
+  return true;
 }
 function watchReply(turn) {
   if(!turn || !session?.features?.reply_streaming || !window.EventSource){
@@ -593,44 +638,53 @@ function watchReply(turn) {
   }
   if(liveReply?.id===turn.request_id){
     // A fresh receipt can replace a pending row (e.g. after Stop).
-    if(liveReply.text && !turnNodes.get(liveReply.id)?.node.querySelector(".live-answer"))paintPartial(liveReply);
+    if(liveReply.step && !turnNodes.get(liveReply.id)?.node.querySelector(".live-preview"))paintPartial(liveReply);
     return;
   }
   clearReplyStream();
-  const reply={id:turn.request_id,text:"",activity:Date.now(),lastSeq:-1};
+  const reply={id:turn.request_id,text:"",note:"",step:"",activity:Date.now(),lastSeq:-1,run:null};
   liveReply=reply;
   // Only the durable receipt owns completion, partial cancellation and queued
   // follow-ups. Closing an EventSource is never a cancellation request.
-  function reconcile(){
+  function reconcile(event){
     if(reply!==liveReply || !reply.source)return;
     reply.source.close();
     reply.source=null;
+    if(event?.type==="run.error"){
+      let error;
+      try{error=JSON.parse(event.data).error;}catch{ /* reconcile via authenticated history */ }
+      if(error==="authentication_required"){showLogin(true);return;}
+    }
+    if(reply.step || event?.type==="replay.truncated"){
+      reply.step=event?.type==="replay.truncated" ? "Earlier text unavailable. Waiting for the saved reply…" : "Checking for the saved reply…";
+      paintPartial(reply);
+    }
     void pollReply();
   }
   let source;
   try{source=reply.source=new EventSource("/chat/messages/"+encodeURIComponent(reply.id)+"/events");}
-  catch{return;} // Existing polling remains available for this run.
+  catch{return;}
   source.onerror=reconcile;
   source.addEventListener("run.error",reconcile);
+  source.addEventListener("replay.truncated",reconcile);
   for(const state of terminal)source.addEventListener("run."+state,reconcile);
-  source.addEventListener("message.delta",event=>{
+  function receive(event){
     if(reply!==liveReply || !reply.source)return;
     let data;
     try{data=JSON.parse(event.data);}catch{return reconcile();}
-    if(data?.request_id!==reply.id || typeof data.delta!=="string")return reconcile();
+    if(data?.request_id!==reply.id || data.event!==event.type)return reconcile();
+    if(data.run_id!=null){
+      if(typeof data.run_id!=="string" || !data.run_id || (reply.run && data.run_id!==reply.run))return reconcile();
+      reply.run=data.run_id;
+    }
     if(data.seq!=null){
-      if(!Number.isSafeInteger(data.seq))return reconcile();
+      if(!Number.isSafeInteger(data.seq)||data.seq<0)return reconcile();
       if(data.seq<=reply.lastSeq)return;
       reply.lastSeq=data.seq;
     }
-    if(reply.text.length+data.delta.length>1048576)return reconcile();
-    reply.text+=data.delta;
-    reply.activity=Date.now();
-    if(!reply.paintPending){
-      reply.paintPending=true;
-      requestAnimationFrame(()=>{reply.paintPending=false;paintPartial(reply);});
-    }
-  });
+    if(!updatePartial(reply,event.type,data))reconcile();
+  }
+  for(const name of ["message.delta","message.interim",...replySteps.keys()])source.addEventListener(name,receive);
 }
 async function stopCurrentReply() {
   const turn=runningTurn();

@@ -138,3 +138,39 @@ test('sign out clears the partial answer and closes the event stream',async t=>{
   await expect(page.locator('#messages')).toBeEmpty();
   await expect.poll(()=>streams.get(active.request_id).destroyed).toBe(true);
 });
+
+test('public updates become live text, never private tool details, then a saved answer',async t=>{
+  const {page,active,streams,event}=await setup(t);
+  const id=active.request_id;
+  function emit(seq,name,fields){
+    streams.get(id).write(`event: ${name}\ndata: ${JSON.stringify({request_id:id,run_id:'sample',seq,event:name,...fields})}\n\n`);
+  }
+  await page.setViewportSize({width:390,height:740});
+  emit(1,'message.interim',{text:'Comparing the two cabins…'});
+  await expect(page.locator('.live-note')).toHaveText('Comparing the two cabins…');
+  emit(2,'tool.started',{preview:'PRIVATE TOOL INPUT'});
+  emit(3,'reasoning.available',{text:'PRIVATE REASONING'});
+  await expect(page.locator('.live-step')).toHaveText('Using a tool…');
+  await expect(page.locator('#messages')).not.toContainText('PRIVATE');
+  emit(4,'message.delta',{delta:'Birch 🌲'});
+  emit(5,'message.interim',{already_streamed:true,text:'duplicate'});
+  emit(6,'message.delta',{delta:' costs $340.'});
+  await expect(page.locator('.live-answer')).toHaveText('Birch 🌲 costs $340.');
+  await expect(page.locator('.live-step')).toHaveText('Writing…');
+  await expect(page.locator('.live-note')).toBeHidden();
+  await expect(page.locator('.live-preview button')).toHaveCount(0);
+  assert.ok(await page.locator('.live-preview').evaluate(n=>n.scrollWidth<=n.clientWidth+1));
+  Object.assign(active,{status:'completed',output:'**Saved answer**'});
+  event(id,7,'run.completed');
+  await expect(page.locator('.answer strong').last()).toHaveText('Saved answer');
+  await expect(page.locator('.live-preview')).toHaveCount(0);
+});
+
+test('stream revocation clears visible text immediately',async t=>{
+  const {page,active,streams,event}=await setup(t);
+  event(active.request_id,1,'message.delta','Private partial');
+  await expect(page.locator('.live-answer')).toHaveText('Private partial');
+  streams.get(active.request_id).write('event: run.error\ndata: {"event":"run.error","error":"authentication_required"}\n\n');
+  await expect(page.locator('#login-view')).toBeVisible();
+  await expect(page.locator('#messages')).toBeEmpty();
+});

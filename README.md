@@ -98,7 +98,10 @@ credentials. Only install code you trust.
   `GET /v1/runs/{run_id}/events` (with `Last-Event-ID` resume), and
   `POST /chat/messages/{request_id}/stop` cancels active runs via
   `POST /v1/runs/{run_id}/stop` while preserving partial output and advancing
-  queued follow-ups cleanly.
+  queued follow-ups cleanly. Chat shows the agent's public updates and
+  reply as it arrives. Tool activity uses short labels that omit arguments
+  and results. If the stream breaks or replay is incomplete, Chat checks
+  for the saved answer before adding it to history.
 - **Clean session transcripts:** Per-turn prompt scaffolding (browser handoff
   notes, document instructions, terminal excerpts, responsibility context) is
   dispatched in Hermes `instructions` (`ephemeral_system_prompt`), keeping user
