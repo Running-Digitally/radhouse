@@ -92,10 +92,11 @@ core patches) with a self-hosted Docker Compose workflow.
 
 ### Hermes feature parity
 
-Track the [capability audit and acceptance tests](docs/hermes-coverage.md)
-in [#156](https://github.com/Running-Digitally/radhouse/issues/156).
-Prioritize a working owner journey on web and mobile for every capability
-already available in the connected Hermes runtime.
+Apply the [parity principle](PRINCIPLES.md) to new work and Hermes upgrades.
+Use the [capability audit](docs/hermes-coverage.md) to identify missing steps.
+Prioritize regressions and tasks the agent offers but cannot finish. Record
+each exception, its impact and the test that would close it in
+[#156](https://github.com/Running-Digitally/radhouse/issues/156).
 
 1. Use native memory, support explicit identity edits and undo, and accurately
    advertise usable tools. Give blocked requests an actionable next step.
