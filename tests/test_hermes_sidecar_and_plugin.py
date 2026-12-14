@@ -73,7 +73,7 @@ def test_plugin_manifest_v2_and_zero_private_hermes_imports():
     assert manifest["capabilities"] == ["tools.override"]
     assert manifest["provides_hooks"] == ["pre_tool_call"]
     assert set(manifest["provides_tools"]) == set(sidecar.PLUGIN_TOOLS)
-    assert len(manifest["provides_tools"]) == 13
+    assert len(manifest["provides_tools"]) == 14
 
     # Every field must be in Hermes v1.0.0 _KNOWN_MANIFEST_FIELDS (zero unknown-field warnings).
     known_fields = {
@@ -320,6 +320,9 @@ def test_sidecar_and_v1_plugin_uds_admission_enforcement_and_tool_forwarding(tmp
         assert pre_hook(tool_name="browser_navigate", args={"url": "chrome://history"}, session_id="chat-session-3")["action"] == "block"
         assert pre_hook(tool_name="browser_navigate", args={"url": "file:///etc/passwd"}, session_id="chat-session-3")["action"] == "block"
 
+        for tool in ("skill_manage", "execute_code", "write_file", "radhouse_source"):
+            assert pre_hook(tool_name=tool, args={}, session_id="chat-session-3")["action"] == "block"
+
         # 11. Full HermesRunsClient + ChatService integration against live SidecarServer + stock Hermes v1.0.0 fake!
         hermes_requests = []
 
@@ -355,13 +358,25 @@ def test_sidecar_and_v1_plugin_uds_admission_enforcement_and_tool_forwarding(tmp
             sidecar_endpoint=base_url,
             sidecar_bearer_token=token,
         ) as client:
+            from radhouse.chat.workspace import context
+            monkeypatch.setenv("RADHOUSE_SOURCE_GUIDE", "1")
             chat = ChatService(ChatStore(tmp_path / "chat.sqlite3"), client, owner_id="alice", clock=lambda: 1000, document_access=True)
+            chat.workspace_context = context
             req_id = str(uuid4())
             chat.send("alice", req_id, "Inspect my plan")
             assert len(hermes_requests) == 1
             assert hermes_requests[0]["input"] == "Inspect my plan"
             assert "document_read" in hermes_requests[0]["instructions"]
             assert "allowed_tools" not in hermes_requests[0]
+            assert "radhouse_source" in hermes_requests[0]["instructions"]
+            session = chat.store.session_id("alice")
+            source = ctx.tools["radhouse_source"]["handler"]
+            assert json.loads(source({}, session_id=session))["repository"] == "Running-Digitally/radhouse"
+            section = json.loads(source({"file": "src/radhouse/chat/service.py", "line": 1}, session_id=session))
+            assert section["lines"] and section["first_line"] == 1 and section["next_line"] > 1
+            assert pre_hook(tool_name="skill_manage", args={"action": "create"}, session_id=session)["action"] == "block"
+            monkeypatch.setenv("RADHOUSE_SOURCE_GUIDE", "0")
+            assert "error" in json.loads(source({}, session_id=session))
             # Stream native SSE reply & verify ChatStore persisted completed output!
             streamed = list(chat.stream_reply("alice", req_id))
             assert [ev["event"] for ev in streamed] == ["message.delta", "message.delta", "run.completed"]

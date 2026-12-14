@@ -93,9 +93,9 @@ credentials. Only install code you trust.
   and schema-31 rollback shims are retired. `runtime/hermes/source-lock.json`
   pins stock `NousResearch/hermes-agent` `v1.0.0` (`patches: []`).
 - **Manifest v2 / API v1 plugin (`runtime/hermes/plugin/`):** Pure-stdlib
-  plugin with zero private Hermes imports. Registers Radhouse's 13 scoped tools
+  plugin with zero private Hermes imports. Registers Radhouse's 14 scoped tools
   (`browser_*`, `document_search`, `document_read`, `file_share`,
-  `browser_upload`, `browser_login_list`, `browser_login_fill`), vault
+  `browser_upload`, `browser_login_list`, `browser_login_fill`, `radhouse_source`), vault
   redaction patterns, and a fail-closed `pre_tool_call` hook checked against
   `radhouse-sidecard` over a `0600` Unix domain socket.
 - **Native SSE streaming & trustworthy Stop:** `GET /chat/messages/{request_id}/events`
@@ -103,11 +103,18 @@ credentials. Only install code you trust.
   `GET /v1/runs/{run_id}/events` (with `Last-Event-ID` resume), and
   `POST /chat/messages/{request_id}/stop` cancels active runs via
   `POST /v1/runs/{run_id}/stop` while preserving partial output and advancing
-  queued follow-ups cleanly.
+  queued follow-ups cleanly. Chat shows the agent's public updates and
+  reply as it arrives. Tool activity uses short labels that omit arguments
+  and results. If the stream breaks or replay is incomplete, Chat checks
+  for the saved answer before adding it to history.
 - **Clean session transcripts:** Per-turn prompt scaffolding (browser handoff
   notes, document instructions, terminal excerpts, responsibility context) is
   dispatched in Hermes `instructions` (`ephemeral_system_prompt`), keeping user
   `input` clean in `SessionDB`.
+- **Reusable skills in Chat.** Ask the agent to draft a skill. Choose **Review skill**
+  on the completed reply, check the instructions and choose **Save skill**.
+  Find saved skills in **Message options → Skills**. See [skills and source access](docs/chat-skills.md)
+  for manual entry, regular messages and operator controls.
 - **Decoupled proactive worker & public research:** `runtime/hermes/commitment_worker.py`
   runs bounded, tool-free JSON review over standard HTTP
   (`POST /v1/chat/completions` or `POST /v1/responses` with `tools: []` and no

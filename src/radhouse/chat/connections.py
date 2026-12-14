@@ -111,14 +111,14 @@ class Catalog(BaseModel):
     items: list[Plugin] = Field(max_length=8)
 
 
-def exchange(path, payload):
+def exchange(path, payload, *, timeout=5):
     info = Path(path).lstat()
     if not stat.S_ISSOCK(info.st_mode) or info.st_mode & 0o077 or info.st_uid != os.getuid():
         raise ValueError("private_socket_required")
     with socket.socket(socket.AF_UNIX) as sock:
-        sock.settimeout(5)
+        sock.settimeout(timeout)
         sock.connect(str(path))
-        sock.sendall(json.dumps(payload).encode() + b"\n")
+        sock.sendall(json.dumps(payload, ensure_ascii=False).encode() + b"\n")
         with sock.makefile("rb") as reader:
             raw = reader.readline(256 * 1024)
             if not raw.endswith(b"\n"):
@@ -185,6 +185,25 @@ def grants(path, file=None, *, requested=None):
     return wanted if isinstance(advertised, list) and set(wanted) <= set(advertised) else []
 
 
+class SkillInfo(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    name: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,63}$")
+    description: str = Field(min_length=1, max_length=60)
+
+
+class Skill(SkillInfo):
+    instructions: str = Field(min_length=1, max_length=24_576)
+
+
+class SkillList(BaseModel):
+    skills: list[SkillInfo]
+
+
+class SkillReceipt(BaseModel):
+    name: str
+    state: Literal["installed"]
+
+
 def create_router(path, authorize, file):
     changing = threading.Lock()
     router = APIRouter(prefix="/connections")
@@ -196,13 +215,17 @@ def create_router(path, authorize, file):
         return before
 
     def call(request, op, response_type, **fields):
-        before = recent(request) if op in {"connect", "plugin", "callback", "local", "local_models"} else authorize(request)
+        protected = {"connect", "plugin", "callback", "skill_create", "local", "local_models"}
+        before = recent(request) if op in protected else authorize(request)
         binding = hashlib.sha256(before.token.encode()).hexdigest()
         try:
             payload = exchange(path, {"op": op, "binding": binding, **fields})
             if not isinstance(payload, dict):
                 raise ValueError
             error = payload.get("error")
+            if error in ("invalid_skill", "skill_location_managed", "skill_blocked", "skill_pending",
+                         "skill_conflict", "skill_unverified"):
+                raise Rejected(error, 409)
             if error in ("local_address", "local_response", "local_unreachable", "local_auth",
                          "local_empty", "local_changed", "local_limit"):
                 raise Rejected(error, 422)
@@ -220,6 +243,24 @@ def create_router(path, authorize, file):
     @router.get("/status")
     def status(request: Request):
         return {**call(request, "status", Status), "management": manage(), "manage_tools": managed_tools()}
+
+    @router.get("/skills")
+    def skills(request: Request):
+        return call(request, "skill_list", SkillList)
+
+    @router.post("/skills")
+    def install(request: Request, body: Skill):
+        with changing:
+            recent(request)
+            if not manage():
+                raise Rejected("managed_by_host", 403)
+            item = body.model_dump()
+            if len(json.dumps(item, ensure_ascii=False).encode()) > 60_000:
+                raise Rejected("invalid_skill", 422)
+            result = call(request, "skill_create", SkillReceipt, skill=item)
+            if result["name"] != body.name:
+                raise Rejected("skill_unverified", 503)
+            return result
 
     @router.get("/grants")
     def tool_grants(request: Request):

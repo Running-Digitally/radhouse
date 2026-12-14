@@ -132,6 +132,7 @@ services:
     expose:
       - "8643"
     environment:
+      RADHOUSE_SOURCE_GUIDE: ${RADHOUSE_SOURCE_GUIDE:-1}
       RADHOUSE_SIDECAR_HOST: 0.0.0.0
       RADHOUSE_SIDECAR_PORT: "8643"
       RADHOUSE_SIDECAR_TOKEN_FILE: /run/radhouse-control/token

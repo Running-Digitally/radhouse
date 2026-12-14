@@ -54,6 +54,7 @@ class ChatService:
         self._dispatching = {}
         self.dispatch_gate = dispatch_gate or DispatchGate()
         self.responsibility_context = None
+        self.workspace_context = None
         self.plugin_grants = lambda: []
 
     def authorize(self, session):
@@ -169,6 +170,8 @@ class ChatService:
                     self.store.reject_unadmitted(turn, "plugin_unavailable")
                 raise Rejected("plugin_unavailable", 409)
             chosen += (grant.rsplit(":", 1)[1],)
+        if chosen and capabilities.source_guide and self.workspace_context is not None:
+            chosen += ("radhouse_source",)
         turn = self.store.select_tools(turn, chosen)
         tools = self.store.tools(turn)
         return turn, tools, self._validate_tool_capabilities(tools, capabilities)
@@ -182,6 +185,7 @@ class ChatService:
             (tools, capabilities.allowed_tools),
             (documents, capabilities.document_scope),
             ("file_share" in names, capabilities.file_share),
+            ("radhouse_source" in names, capabilities.source_guide),
             ("browser_upload" in names, capabilities.browser_files),
             (names.intersection(LOGIN_TOOLS), capabilities.browser_credential_vault),
             (names.intersection(BROWSER_TOOLS), capabilities.browser_view),
@@ -358,6 +362,12 @@ class ChatService:
         user_parts = [text] if text.strip() else ["Please help me with the attached files."]
         instruction_parts: list[str] = []
 
+        if self.workspace_context is not None:
+            try:
+                instruction_parts.append(self.workspace_context(self.store.tools(turn), text))
+            except Rejected as exc:
+                self.store.reject_unadmitted(turn, exc.code)
+                raise
         if self.responsibility_context is not None:
             ctx = self.responsibility_context()
             if ctx:
@@ -553,11 +563,27 @@ class ChatService:
 
         accumulated: list[str] = []
         saw_terminal = False
-        reconnected = last_event_id is not None and last_event_id > 0
+        # A replay can start after the retained prefix even on a fresh
+        # connection. Never treat a suffix as the complete saved answer.
+        # Hermes numbers events from zero. Resuming after 0 skips an event too.
+        incomplete = last_event_id is not None
+        seen = last_event_id if last_event_id is not None else -1
+        preview_size = 0
         try:
             for ev in self.hermes.stream_events(turn["run_id"], last_event_id=last_event_id):
+                if ev.seq is not None:
+                    if ev.seq <= seen:
+                        continue
+                    seen = ev.seq
+                if ev.event == "replay.truncated":
+                    incomplete = True
                 if ev.event == "message.delta" and ev.delta is not None:
-                    accumulated.append(ev.delta)
+                    preview_size += len(ev.delta)
+                    if preview_size > 1_048_576:
+                        yield self._reconcile_stream_status(owner, turn)
+                        return
+                    if not incomplete:
+                        accumulated.append(ev.delta)
                     yield {
                         "event": "message.delta",
                         "request_id": turn["request_id"],
@@ -572,21 +598,15 @@ class ChatService:
                         "run_id": turn["run_id"],
                         "seq": ev.seq,
                         "text": ev.text,
+                        "already_streamed": ev.data.get("already_streamed") is True,
                     }
                 elif ev.status in TERMINAL:
                     saw_terminal = True
                     if ev.output is not None:
                         final_output = ev.output
-                    elif reconnected:
-                        # Reconnected mid-stream (Last-Event-ID > 0): never persist a truncated suffix.
-                        try:
-                            reconciled = self.hermes.status(turn["run_id"])
-                            final_output = reconciled.output
-                        except HermesGatewayError:
-                            final_output = None
-                        if final_output is None:
-                            existing = self.store.find(owner, turn["request_id"])
-                            final_output = existing["output"] if existing else None
+                    elif incomplete:
+                        yield self._reconcile_stream_status(owner, turn)
+                        return
                     else:
                         final_output = "".join(accumulated) or None
                     self._apply_run_state(owner, turn, ev.status, output=final_output)

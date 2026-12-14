@@ -78,6 +78,7 @@ jobs:
           node site/test/echo-walkthrough.mjs
           node tests/connections-browser.mjs
           node tests/live-reply-browser.mjs
+          node tests/chat-skills-browser.mjs
       - name: Build disposable Compose images
         run: |
           docker build --target radhouse-app -t radhouse-onboard-web:local .
