@@ -55,6 +55,7 @@ class ChatService:
         self.dispatch_gate = dispatch_gate or DispatchGate()
         self.responsibility_context = None
         self.workspace_context = None
+        self.agent_files = False
         self.plugin_grants = lambda: []
 
     def authorize(self, session):
@@ -172,15 +173,22 @@ class ChatService:
             chosen += (grant.rsplit(":", 1)[1],)
         if chosen and capabilities.source_guide and self.workspace_context is not None:
             chosen += ("radhouse_source",)
+        if self.agent_files and capabilities.agent_files and capabilities.allowed_tools:
+            if "memory" in capabilities.tools:
+                chosen += ("memory",)
+            if self.document_access and "radhouse_profile" in capabilities.tools:
+                chosen += ("radhouse_profile",)
         turn = self.store.select_tools(turn, chosen)
         tools = self.store.tools(turn)
         return turn, tools, self._validate_tool_capabilities(tools, capabilities)
 
-    @staticmethod
-    def _validate_tool_capabilities(tools, capabilities):
+    def _validate_tool_capabilities(self, tools, capabilities):
         from .browser import BROWSER_TOOLS, LOGIN_TOOLS
         documents = "document_read" in tools
         names = set(tools)
+        for name in names.intersection({"memory", "radhouse_profile"}):
+            if not (self.agent_files and capabilities.agent_files and name in capabilities.tools):
+                raise Rejected("chat_capability_unavailable", 503)
         requirements = (
             (tools, capabilities.allowed_tools),
             (documents, capabilities.document_scope),

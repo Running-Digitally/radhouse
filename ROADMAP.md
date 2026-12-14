@@ -22,7 +22,7 @@ core patches) with a self-hosted Docker Compose workflow.
      inference catalog bridging, and maintenance fencing behind Bearer HTTP +
      a `0600` Unix domain socket.
    - Upgraded `runtime/hermes/plugin/` to Hermes `v1.0.0` Manifest v2 / API v1
-     with zero private Hermes imports, 13 forwarded tools, vault redaction
+     with zero private Hermes imports, 15 forwarded tools, vault redaction
      patterns, and a fail-closed `pre_tool_call` admission gate.
    - Decoupled `runtime/hermes/commitment_worker.py` (tool-free HTTP
      `/v1/chat/completions` & `/v1/responses`) and
@@ -89,6 +89,20 @@ core patches) with a self-hosted Docker Compose workflow.
   local open, private takeover, reset and reopen test.
 
 ## Active & upcoming engineering backlog
+
+### Hermes feature parity
+
+Track the [capability audit and acceptance tests](docs/hermes-coverage.md)
+in [#156](https://github.com/Running-Digitally/radhouse/issues/156).
+Prioritize a working owner journey on web and mobile for every capability
+already available in the connected Hermes runtime.
+
+1. Use native memory, support explicit identity edits and undo, and accurately
+   advertise usable tools. Give blocked requests an actionable next step.
+2. Restore to-do tracking, recall, clarification, skill lifecycle and project
+   files with reversible edits.
+3. Qualify search, execution, media, scheduling, delegation and external
+   connections against the same workspace and recovery expectations.
 
 ### Near-term hardening & self-hosted ergonomics
 

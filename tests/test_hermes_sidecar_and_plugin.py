@@ -73,7 +73,7 @@ def test_plugin_manifest_v2_and_zero_private_hermes_imports():
     assert manifest["capabilities"] == ["tools.override"]
     assert manifest["provides_hooks"] == ["pre_tool_call"]
     assert set(manifest["provides_tools"]) == set(sidecar.PLUGIN_TOOLS)
-    assert len(manifest["provides_tools"]) == 14
+    assert len(manifest["provides_tools"]) == 15
 
     # Every field must be in Hermes v1.0.0 _KNOWN_MANIFEST_FIELDS (zero unknown-field warnings).
     known_fields = {
@@ -169,6 +169,11 @@ def test_sidecar_and_v1_plugin_uds_admission_enforcement_and_tool_forwarding(tmp
         def post(self, operation, context, arguments):
             if operation == "read":
                 return {"kind": "catalog", "files": [{"file_id": "00000000-0000-0000-0000-000000000001", "name": "plan.md"}], "complete": True}
+            if operation == "profile":
+                from radhouse.chat.document_bridge import ProfileCall
+                return profile_bridge.profile(context.scope_token, ProfileCall(
+                    session_id=context.session_id, dispatch_key=context.dispatch_key,
+                    run_id=context.run_id, **arguments))
             if operation == "share":
                 return {"kind": "file", "download_url": "/chat/files/123/content", "name": arguments["name"]}
             return {"kind": "passages", "matches": []}
@@ -320,7 +325,7 @@ def test_sidecar_and_v1_plugin_uds_admission_enforcement_and_tool_forwarding(tmp
         assert pre_hook(tool_name="browser_navigate", args={"url": "chrome://history"}, session_id="chat-session-3")["action"] == "block"
         assert pre_hook(tool_name="browser_navigate", args={"url": "file:///etc/passwd"}, session_id="chat-session-3")["action"] == "block"
 
-        for tool in ("skill_manage", "execute_code", "write_file", "radhouse_source"):
+        for tool in ("skill_manage", "execute_code", "write_file", "radhouse_source", "memory", "radhouse_profile"):
             assert pre_hook(tool_name=tool, args={}, session_id="chat-session-3")["action"] == "block"
 
         # 11. Full HermesRunsClient + ChatService integration against live SidecarServer + stock Hermes v1.0.0 fake!
@@ -337,11 +342,13 @@ def test_sidecar_and_v1_plugin_uds_admission_enforcement_and_tool_forwarding(tmp
                     "endpoints": {"toolsets": {"method": "GET", "path": "/v1/toolsets"}},
                 })
             if request.url.path == "/v1/toolsets":
-                return httpx.Response(200, json={"data": [{"name": "radhouse", "enabled": True, "tools": list(sidecar.PLUGIN_TOOLS)}]})
+                return httpx.Response(200, json={"data": [{"name": "radhouse", "enabled": True, "tools": [*sidecar.PLUGIN_TOOLS, "memory"]}]})
             if request.method == "POST" and request.url.path == "/v1/runs":
                 body = json.loads(request.content)
                 hermes_requests.append(body)
                 return httpx.Response(202, headers={"Idempotency-Replayed": "false"}, json={"run_id": "run_live_1", "status": "started", "replayed": False})
+            if request.url.path == "/v1/runs/run_live_1":
+                return httpx.Response(200, json={"run_id": "run_live_1", "status": "running"})
             if request.url.path == "/v1/runs/run_live_1/events":
                 sse = (
                     'id: 1\ndata: {"event":"message.delta","run_id":"run_live_1","seq":1,"delta":"Hi "}\n\n'
@@ -362,6 +369,9 @@ def test_sidecar_and_v1_plugin_uds_admission_enforcement_and_tool_forwarding(tmp
             monkeypatch.setenv("RADHOUSE_SOURCE_GUIDE", "1")
             chat = ChatService(ChatStore(tmp_path / "chat.sqlite3"), client, owner_id="alice", clock=lambda: 1000, document_access=True)
             chat.workspace_context = context
+            chat.agent_files = True
+            profile_bridge = DocumentBridge(chat.store, client, owner_id="alice", clock=lambda: 1000)
+            profile_bridge.profile_socket = "synthetic"
             req_id = str(uuid4())
             chat.send("alice", req_id, "Inspect my plan")
             assert len(hermes_requests) == 1
@@ -370,6 +380,22 @@ def test_sidecar_and_v1_plugin_uds_admission_enforcement_and_tool_forwarding(tmp
             assert "allowed_tools" not in hermes_requests[0]
             assert "radhouse_source" in hermes_requests[0]["instructions"]
             session = chat.store.session_id("alice")
+            assert pre_hook(tool_name="memory", args={}, session_id=session) is None
+            assert "Use native memory" in hermes_requests[0]["instructions"]
+            from radhouse.chat import connections
+            requested = []
+            def fake_read(sock, body):
+                requested.append((sock, body))
+                return {"file": "SOUL.md", "text": "Use concise examples."}
+            monkeypatch.setattr(connections, "exchange", fake_read)
+            profile = ctx.tools["radhouse_profile"]["handler"]
+            read = {"target": "soul", "action": "read"}
+            assert json.loads(profile(read, session_id=session))["text"] == "Use concise examples."
+            assert requested[0][1]["permission"] == "read"
+            denied = {"target": "soul", "action": "append", "revision": "1"*24, "text": "New"}
+            assert json.loads(profile(denied, session_id=session))["error"] == "owner_request_required"
+            assert "error" in json.loads(profile(read, session_id="different-session"))
+            assert len(requested) == 1
             source = ctx.tools["radhouse_source"]["handler"]
             assert json.loads(source({}, session_id=session))["repository"] == "Running-Digitally/radhouse"
             section = json.loads(source({"file": "src/radhouse/chat/service.py", "line": 1}, session_id=session))
@@ -382,6 +408,8 @@ def test_sidecar_and_v1_plugin_uds_admission_enforcement_and_tool_forwarding(tmp
             assert [ev["event"] for ev in streamed] == ["message.delta", "message.delta", "run.completed"]
             assert chat.store.find("alice", req_id)["output"] == "Hi there!"
             assert chat.store.find("alice", req_id)["status"] == "completed"
+            assert "error" in json.loads(profile(read, session_id=session))
+            assert len(requested) == 1
     finally:
         _stop_sidecar_thread(thread, holder)
         sock_path.unlink(missing_ok=True)
