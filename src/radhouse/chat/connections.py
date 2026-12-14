@@ -214,7 +214,8 @@ def create_router(path, authorize, file):
 
     @router.get("/status")
     def status(request: Request):
-        return {**call(request, "status", Status), "management": manage(), "manage_tools": managed_tools()}
+        return {**call(request, "status", Status), "management": manage(), "manage_tools": managed_tools(),
+                **({"chat_settings": True} if manage() and os.getenv("RADHOUSE_AGENT_PLUGIN_SETTINGS") == "1" else {})}
 
     @router.get("/skills")
     def skills(request: Request):

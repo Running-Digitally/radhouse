@@ -104,7 +104,7 @@ async def plugin_command(action, name, sha):
 
 class Setup:
     def __init__(self, providers, catalog, auth=run_auth, available_tools=None,
-                 login=None, installed=None, change=plugin_command, restart=None, skills=None, profile=None):
+                 login=None, installed=None, change=plugin_command, restart=None, skills=None, profile=None, settings=None):
         self.providers = providers
         self.catalog = catalog
         self.auth = auth
@@ -114,6 +114,8 @@ class Setup:
         self.restart = restart
         self.skills = skills
         self.profile = profile
+        self.settings = settings
+        self.configuring = False
         self.available_tools = available_tools
         self.task = None
         self.result = {}
@@ -212,6 +214,19 @@ class Setup:
             if running and self.binding == body.get("binding") and time.monotonic() <= self.expires:
                 data.update(pending_device=self.result["id"], operation=self.operation, target=self.device)
             return data
+        if self.configuring and op in {"plugin_settings", "plugin", "connect", "local"}:
+            return {"error": "setup_in_progress"}
+        if op == "plugin_settings" and self.settings:
+            if running or getattr(self, "checking_local", False):
+                return {"error": "setup_in_progress"}
+            self.configuring = True
+            try:
+                result = await asyncio.to_thread(self.settings, body, self.catalog.items)
+                if result.get("state") == "saved":
+                    self.needs_reload = True
+                return result
+            finally:
+                self.configuring = False
         if op == "agent_profile" and self.profile:
             if running:
                 return {"error": "profile_unavailable"}
@@ -381,9 +396,10 @@ async def main():
     installed = runpy.run_path(str(base / "marketplace_ui.py"))["installed_state"]
     skills = runpy.run_path(str(base / "chat_skills.py"))["handle"]
     profile = runpy.run_path(str(base / "agent_files.py"))["handle"]
+    settings = runpy.run_path(str(base / "plugin_settings.py"))["handle"]
     gateway = Gateway()
     setup = Setup(providers, catalog, available_tools=tools, login=login,
-                  installed=installed, restart=gateway.restart, skills=skills, profile=profile)
+                  installed=installed, restart=gateway.restart, skills=skills, profile=profile, settings=settings)
     server = asyncio.create_task(serve(setup, Path(os.environ["RADHOUSE_CONNECTION_SOCKET"])))
     worker = asyncio.create_task(gateway.run())
     done, _ = await asyncio.wait({server, worker}, return_when=asyncio.FIRST_COMPLETED)

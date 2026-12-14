@@ -72,7 +72,7 @@ window.mountConnections = function mountConnections(root, request, signal, expir
   section.append(make("h2",welcome?"Connect your first model":"Model connections"),status,form,browse,next);
   root.prepend(section);
   let models={}, timer, ticket, searching=0, management=false, manageTools=false, currentOffset=0;
-  let busy=false,copilot;
+  let busy=false,copilot,chatSettings=false;
   function lock(value){
     busy=value;select.disabled=value;
     results.inert=value;action.inert=value;
@@ -113,6 +113,7 @@ window.mountConnections = function mountConnections(root, request, signal, expir
       : "Choose how your assistant uses a model. Your Radhouse sign-in stays the same.";
     if(current.provider && current.model)next.textContent="Start chatting →";
     summary.textContent="Hermes plugin marketplace · "+value.total.toLocaleString();
+    chatSettings=value.chat_settings===true;
     reload.replaceChildren();
     if(value.needs_reload && !value.pending_device)reload.append(note("Hermes still needs to reload the change."),button("Apply changes",()=>plugin("apply",{})));
     form.replaceChildren(choice,action,feedback);
@@ -318,6 +319,10 @@ window.mountConnections = function mountConnections(root, request, signal, expir
     link.href=item.repo.replace(/\.git$/,"")+(item.repo.startsWith("https://gitlab.com/")?"/-/tree/":"/tree/")+item.sha;
     link.target="_blank";link.rel="noopener noreferrer";
     details.append(note(item.repo),make("code",item.sha),link);
+    if(chatSettings && ["installed","enabled"].includes(state) && item.category!=="models"){
+      details.append(note("Inspect available settings in Chat"),make("code","/plugin "+item.name),
+        note("To save a preference, start your message with “Configure plugin "+item.name+"” and describe the change. Keep credentials out of Chat."));
+    }
     if(item.name==="google" && item.tier==="official"){
       details.append(note("The Google provider is bundled. Choose Google AI Ultra or Gemini API key above."));
     }else if(!management){

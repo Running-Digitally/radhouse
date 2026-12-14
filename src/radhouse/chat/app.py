@@ -190,7 +190,11 @@ def create_app(auth, service, *, admin=None, documents=None, browser=None, about
             return payload
 
     service.agent_files = bool(connection_socket and os.environ.get("RADHOUSE_AGENT_FILES") == "1")
+    service.plugin_settings = bool(admin is not None and connection_socket and documents and manage()
+                                   and os.environ.get("RADHOUSE_AGENT_PLUGIN_SETTINGS") == "1")
     if documents is not None:
+        documents.settings_socket = connection_socket if service.plugin_settings else None
+        documents.inference = inference
         documents.profile_socket = connection_socket if service.agent_files else None
         from .document_bridge import create_document_router
         app.include_router(create_document_router(documents))
@@ -272,6 +276,12 @@ def create_app(auth, service, *, admin=None, documents=None, browser=None, about
             if selection is not None and inference is None:
                 raise Rejected("inference_catalog_unavailable", 503)
             request_options = {}
+            if service.plugin_settings:
+                from .workspace import plugin_request
+                if selection_scope := plugin_request(body.text):
+                    if auth.management_role(session) != "admin":
+                        raise Rejected("management_access_required", 403)
+                    request_options["plugin_settings"] = selection_scope
             if body.plugin_grant:
                 if body.plugin_grant not in service.plugin_grants():
                     raise Rejected("plugin_unavailable", 409)

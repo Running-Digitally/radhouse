@@ -555,6 +555,16 @@ class ChatStore:
             result["allowed_tools"] = self.tools(result)
             return result
 
+    def plugin_request(self, grant):
+        from .workspace import plugin_request
+        with self.connection() as db:
+            row = db.execute("SELECT text,request_options FROM turns WHERE seq=? AND owner=? AND dispatch_key=?",
+                             (grant["turn_seq"], grant["owner"], grant["dispatch_key"])).fetchone()
+            scope = plugin_request(row["text"]) if row else None
+            if not scope or scope != json.loads(row["request_options"] or "{}").get("plugin_settings"):
+                raise Rejected("document_access_denied", 403)
+            return scope
+
     def profile_permission(self, grant):
         from .workspace import soul_permission
         with self.connection() as db:

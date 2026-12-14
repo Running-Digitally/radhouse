@@ -22,7 +22,7 @@ core patches) with a self-hosted Docker Compose workflow.
      inference catalog bridging, and maintenance fencing behind Bearer HTTP +
      a `0600` Unix domain socket.
    - Upgraded `runtime/hermes/plugin/` to Hermes `v1.0.0` Manifest v2 / API v1
-     with zero private Hermes imports, 15 forwarded tools, vault redaction
+     with zero private Hermes imports, 16 forwarded tools, vault redaction
      patterns, and a fail-closed `pre_tool_call` admission gate.
    - Decoupled `runtime/hermes/commitment_worker.py` (tool-free HTTP
      `/v1/chat/completions` & `/v1/responses`) and
