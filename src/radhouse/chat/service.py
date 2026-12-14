@@ -555,7 +555,8 @@ class ChatService:
         saw_terminal = False
         # A replay can start after the retained prefix even on a fresh
         # connection. Never treat a suffix as the complete saved answer.
-        incomplete = last_event_id is not None and last_event_id > 0
+        # Hermes numbers events from zero. Resuming after 0 skips an event too.
+        incomplete = last_event_id is not None
         seen = last_event_id if last_event_id is not None else -1
         preview_size = 0
         try:

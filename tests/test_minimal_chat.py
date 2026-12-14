@@ -495,7 +495,8 @@ def test_live_preview_filters_duplicate_sequences_and_keeps_tool_data_private(ch
     assert len(hermes.requests) == 1
 
 
-def test_truncated_replay_cannot_persist_only_the_visible_suffix(chat, monkeypatch):
+@pytest.mark.parametrize("last_event_id", [None, 0])
+def test_incomplete_replay_cannot_persist_only_the_visible_suffix(chat, monkeypatch, last_event_id):
     from radhouse.integrations.hermes import HermesRunEvent
 
     service, hermes = chat
@@ -504,11 +505,14 @@ def test_truncated_replay_cannot_persist_only_the_visible_suffix(chat, monkeypat
     run_id = service.store.find("alice", request_id)["run_id"]
     hermes.status = "completed"
     hermes.output = "The complete answer."
+    first = 8 if last_event_id is None else last_event_id + 1
     events = [
-        HermesRunEvent("replay.truncated", run_id),
-        HermesRunEvent("message.delta", run_id, 8, delta="answer."),
-        HermesRunEvent("run.completed", run_id, 9, status="completed"),
+        HermesRunEvent("message.delta", run_id, first, delta="answer."),
+        HermesRunEvent("run.completed", run_id, first + 1, status="completed"),
     ]
+    if last_event_id is None:
+        events.insert(0, HermesRunEvent("replay.truncated", run_id))
     monkeypatch.setattr(hermes.client, "stream_events", lambda *a, **kw: iter(events))
-    assert list(service.stream_reply("alice", request_id))[-1]["output"] == hermes.output
+    stream = service.stream_reply("alice", request_id, last_event_id=last_event_id)
+    assert list(stream)[-1]["output"] == hermes.output
     assert service.store.find("alice", request_id)["output"] == hermes.output
