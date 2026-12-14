@@ -555,6 +555,15 @@ class ChatStore:
             result["allowed_tools"] = self.tools(result)
             return result
 
+    def profile_permission(self, grant):
+        from .workspace import soul_permission
+        with self.connection() as db:
+            row = db.execute("SELECT text FROM turns WHERE seq=? AND owner=? AND dispatch_key=?",
+                             (grant["turn_seq"], grant["owner"], grant["dispatch_key"])).fetchone()
+            if not row:
+                raise Rejected("document_access_denied", 403)
+            return soul_permission(row["text"])
+
     def bind_document_grant(self, token, run_id, session_id, dispatch_key, now):
         with self.connection() as db:
             db.execute(BEGIN_WRITE)

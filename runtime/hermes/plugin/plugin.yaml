@@ -13,6 +13,7 @@ optional_env:
   - RADHOUSE_SIDECAR_PLUGIN_TIMEOUT
 provides_tools:
   - radhouse_source
+  - radhouse_profile
   - browser_navigate
   - browser_snapshot
   - browser_click
