@@ -7,12 +7,23 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
 
-from scripts.sonarqube import ScanError, analyze, native_fixture, prerequisites, qualify, retain_failed_verification, verified_coverage
+from scripts.sonarqube import (
+    ROOT,
+    ScanError,
+    analyze,
+    native_fixture,
+    prerequisites,
+    qualify,
+    retain_failed_verification,
+    run_verify_coverage,
+    verified_coverage,
+)
 
 
 class LocalSonarTests(unittest.TestCase):
@@ -151,6 +162,162 @@ class LocalSonarTests(unittest.TestCase):
         path.write_text(json.dumps(manifest))
         with self.assertRaisesRegex(ScanError, "no failures"):
             verified_coverage(self.root, self.revision, path)
+
+    def test_empty_or_missing_javascript_lcov_is_rejected(self):
+        path, manifest = self.coverage_fixture()
+        lcov = self.root / manifest["coverage"]["javascript"]["path"]
+        lcov.write_text("", encoding="utf-8")
+        manifest["coverage"]["javascript"]["sha256"] = hashlib.sha256(b"").hexdigest()
+        path.write_text(json.dumps(manifest))
+        with self.assertRaisesRegex(ScanError, "missing or differs"):
+            verified_coverage(self.root, self.revision, path)
+
+        lcov.unlink()
+        with self.assertRaisesRegex(ScanError, "missing or differs"):
+            verified_coverage(self.root, self.revision, path)
+
+        without_js = {**manifest, "coverage": {"python": manifest["coverage"]["python"]}}
+        path.write_text(json.dumps(without_js))
+        with self.assertRaisesRegex(ScanError, "belong"):
+            verified_coverage(self.root, self.revision, path)
+
+    def _coverage_contract_repo(self, *, fail_js: bool = False):
+        repo = Path(self.temporary.name) / ("contract-fail" if fail_js else "contract-pass")
+        repo.mkdir()
+        self.command(repo, "init", "-b", "main")
+        self.command(repo, "config", "user.email", "fixture@example.invalid")
+        self.command(repo, "config", "user.name", "Synthetic fixture")
+        (repo / "pyproject.toml").write_text(
+            '[project]\nname = "contract-fixture"\nversion = "0.0.1"\n'
+            '[tool.coverage.run]\nsource = ["sample_pkg"]\nrelative_files = true\n',
+            encoding="utf-8",
+        )
+        (repo / "sample_pkg").mkdir()
+        (repo / "sample_pkg" / "__init__.py").write_text(
+            "def add(a, b):\n    return a + b\n",
+            encoding="utf-8",
+        )
+        (repo / "tests").mkdir()
+        (repo / "tests" / "test_sample.py").write_text(
+            "import os\nfrom sample_pkg import add\n\n"
+            "def test_add_and_env():\n"
+            "    assert add(2, 3) == 5\n"
+            "    assert os.environ.get('RADHOUSE_TEST_HERMES_SOURCE') == '/synthetic/hermes'\n"
+            "    assert os.environ.get('HERMES_HOME') == '/synthetic/home'\n"
+            "    assert 'SONAR_TOKEN' not in os.environ\n",
+            encoding="utf-8",
+        )
+        static_dir = repo / "src" / "radhouse" / "chat" / "static"
+        vendor_dir = static_dir / "vendor"
+        vendor_dir.mkdir(parents=True)
+        (static_dir / "sample-widget.js").write_text(
+            "export function greet(name) { return `hi ${name}`; }\n"
+            "export function unused() { return 'never'; }\n",
+            encoding="utf-8",
+        )
+        (vendor_dir / "third-party.js").write_text(
+            "export function vendorFn() { return 42; }\n",
+            encoding="utf-8",
+        )
+        site_public = repo / "site" / "public"
+        site_public.mkdir(parents=True)
+        (site_public / "sample-site.js").write_text(
+            "export function siteFlag() { return true; }\n",
+            encoding="utf-8",
+        )
+        (repo / "tests" / "sample.test.mjs").write_text(
+            'import assert from "node:assert/strict";\n'
+            'import test from "node:test";\n'
+            'import { greet } from "../src/radhouse/chat/static/sample-widget.js";\n'
+            'import { vendorFn } from "../src/radhouse/chat/static/vendor/third-party.js";\n'
+            'import { siteFlag } from "../site/public/sample-site.js";\n'
+            'test("sample JS unit test", () => {\n'
+            f'  assert.equal(greet("radhouse"), "{"wrong" if fail_js else "hi radhouse"}");\n'
+            '  assert.equal(vendorFn(), 42);\n'
+            '  assert.equal(siteFlag(), true);\n'
+            '});\n',
+            encoding="utf-8",
+        )
+        (repo / "tests" / "sample-browser.mjs").write_text(
+            'import { mkdir, readFile, writeFile } from "node:fs/promises";\n'
+            'import { join } from "node:path";\n'
+            'const dir = process.env.RADHOUSE_COVERAGE_DIR;\n'
+            'if (!dir) throw new Error("Missing RADHOUSE_COVERAGE_DIR");\n'
+            'const source = await readFile(new URL("../src/radhouse/chat/static/sample-widget.js", import.meta.url), "utf8");\n'
+            'await mkdir(dir, { recursive: true });\n'
+            'const entry = {\n'
+            '  url: "/workspace-assets/sample-widget.js",\n'
+            '  source,\n'
+            '  functions: [{\n'
+            '    functionName: "",\n'
+            '    isBlockCoverage: true,\n'
+            '    ranges: [{ startOffset: 0, endOffset: source.length, count: 1 }],\n'
+            '  }],\n'
+            '};\n'
+            'await writeFile(join(dir, "browser.json"), JSON.stringify({ result: [entry] }));\n',
+            encoding="utf-8",
+        )
+        (repo / "scripts").mkdir()
+        shutil.copyfile(ROOT / "package.json", repo / "package.json")
+        shutil.copyfile(ROOT / "scripts" / "coverage-report.mjs", repo / "scripts" / "coverage-report.mjs")
+        (repo / "node_modules").symlink_to(ROOT / "node_modules")
+        self.command(repo, "add", "pyproject.toml", "package.json", "sample_pkg", "src", "site", "scripts", "tests")
+        self.command(repo, "commit", "-m", "synthetic coverage contract fixture")
+        return repo, self.command(repo, "rev-parse", "HEAD")
+
+    def test_run_verify_coverage_and_verified_coverage_end_to_end_unmocked(self):
+        repo, revision = self._coverage_contract_repo(fail_js=False)
+        stdout = io.StringIO()
+        with patch.dict(os.environ, {
+            "SONAR_TOKEN": "synthetic-secret",
+            "RADHOUSE_TEST_HERMES_SOURCE": "/synthetic/hermes",
+            "HERMES_HOME": "/synthetic/home",
+        }):
+            with contextlib.redirect_stdout(stdout):
+                exit_code = run_verify_coverage(repo, browser_scripts=("tests/sample-browser.mjs",))
+        self.assertEqual(exit_code, 0)
+        locators = [
+            line.removeprefix("Sanitized run manifest: ")
+            for line in stdout.getvalue().splitlines()
+            if line.startswith("Sanitized run manifest: ")
+        ]
+        self.assertEqual(len(locators), 1)
+        manifest_path = repo / locators[0]
+        manifest, reports = verified_coverage(repo, revision, manifest_path)
+        self.assertEqual(manifest["result"], "passed")
+        self.assertEqual(manifest["tests"], {"tests": 1, "failures": 0, "errors": 0, "skipped": 0})
+        self.assertEqual(set(reports), {"python", "javascript"})
+        self.assertGreater(reports["python"].stat().st_size, 0)
+        self.assertGreater(reports["javascript"].stat().st_size, 0)
+        lcov_text = reports["javascript"].read_text(encoding="utf-8")
+        self.assertIn("SF:src/radhouse/chat/static/sample-widget.js", lcov_text)
+        self.assertIn("SF:site/public/sample-site.js", lcov_text)
+        self.assertNotIn("vendor", lcov_text)
+
+    def test_run_verify_coverage_fails_cleanly_when_js_tests_fail_unmocked(self):
+        repo, revision = self._coverage_contract_repo(fail_js=True)
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with patch.dict(os.environ, {
+            "RADHOUSE_TEST_HERMES_SOURCE": "/synthetic/hermes",
+            "HERMES_HOME": "/synthetic/home",
+        }):
+            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                exit_code = run_verify_coverage(repo, browser_scripts=("tests/sample-browser.mjs",))
+        self.assertNotEqual(exit_code, 0)
+        locators = [
+            line.removeprefix("Sanitized run manifest: ")
+            for line in stdout.getvalue().splitlines()
+            if line.startswith("Sanitized run manifest: ")
+        ]
+        self.assertEqual(len(locators), 1)
+        manifest_path = repo / locators[0]
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        self.assertEqual(manifest["result"], "failed")
+        self.assertFalse((manifest_path.parent / "coverage" / "lcov.info").exists())
+        self.assertNotIn("javascript", manifest["coverage"])
+        with self.assertRaisesRegex(ScanError, "passing verification"):
+            verified_coverage(repo, revision, manifest_path)
 
     def test_failed_qualification_prevents_scanner_execution(self):
         with patch("scripts.sonarqube.qualify", side_effect=ScanError("fixture failed")):

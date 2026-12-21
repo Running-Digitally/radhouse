@@ -281,30 +281,98 @@ def analyze(root: Path, scanner: str, host: str, credential: str, *, dry_run: bo
             (output / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
 
 
-def run_verify_coverage(root: Path) -> int:
-    """Run local pytest coverage inside .verify/<run-id>/ without PostgreSQL."""
-    run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
-    run_dir = root / ".verify" / run_id
-    cov_dir = run_dir / "coverage"
-    cov_dir.mkdir(parents=True, exist_ok=True)
-    junit_path = run_dir / "pytest.xml"
-    py_xml = cov_dir / "python.xml"
-    lcov_path = cov_dir / "lcov.info"
-    revision = git(root, "rev-parse", "HEAD")
-    result = subprocess.run(
-        [sys.executable, "-m", "pytest", f"--junitxml={junit_path}", "--cov", f"--cov-report=xml:{py_xml}"],
-        cwd=root,
-        capture_output=True,
-        text=True,
-    )
-    if not lcov_path.is_file():
-        lcov_path.write_text("", encoding="utf-8")
-    tests_summary = {"tests": 0, "failures": 0, "errors": 0, "skipped": 0}
-    if junit_path.is_file():
+JS_BROWSER_COVERAGE_SCRIPTS = (
+    "tests/admin-browser.mjs",
+    "tests/agent-profile-browser.mjs",
+    "tests/browser-library-browser.mjs",
+    "tests/browser-view-browser.mjs",
+    "tests/chat-browser-view-browser.mjs",
+    "tests/library-browser.mjs",
+    "tests/native-browser-canvas.mjs",
+    "tests/navigation-browser.mjs",
+)
+
+
+def _js_unit_test_paths(root: Path) -> list[str]:
+    paths = sorted(root.glob("tests/*.test.mjs")) + sorted(root.glob("site/test/*.test.mjs"))
+    return [str(path.relative_to(root)) for path in paths]
+
+
+def _base_verify_env() -> dict[str, str]:
+    env = os.environ.copy()
+    for name in list(env):
+        if name == "SONAR_TOKEN" or name.startswith("COV_CORE_") or name.startswith("COVERAGE_PROCESS_"):
+            env.pop(name, None)
+    env.pop("COVERAGE_FILE", None)
+    env.pop("NODE_V8_COVERAGE", None)
+    env.pop("RADHOUSE_COVERAGE_DIR", None)
+    return env
+
+
+def _run_javascript_coverage(
+    root: Path,
+    base_env: dict[str, str],
+    cov_dir: Path,
+    browser_scripts: tuple[str, ...],
+) -> int:
+    node = shutil.which("node", path=base_env.get("PATH"))
+    if not node:
+        print("Coverage verification failed: node executable not found", file=sys.stderr)
+        return 1
+    js_unit_tests = _js_unit_test_paths(root)
+    if not js_unit_tests:
+        print("Coverage verification failed: no JavaScript unit tests found", file=sys.stderr)
+        return 1
+    steps = [
+        (
+            "JavaScript unit tests",
+            [node, "--test", *js_unit_tests],
+            {**base_env, "NODE_V8_COVERAGE": str(cov_dir / "node")},
+        ),
+        *[
+            (
+                f"Playwright browser coverage ({script})",
+                [node, script],
+                {**base_env, "RADHOUSE_COVERAGE_DIR": str(cov_dir / "browser")},
+            )
+            for script in browser_scripts
+        ],
+        (
+            "JavaScript LCOV report",
+            [node, "scripts/coverage-report.mjs", str(cov_dir)],
+            base_env,
+        ),
+    ]
+    for label, args, step_env in steps:
+        step = subprocess.run(
+            args,
+            cwd=root,
+            env=step_env,
+            capture_output=True,
+            text=True,
+            timeout=180,
+        )
+        if step.returncode != 0:
+            print(f"Coverage verification failed during {label} (exit {step.returncode})", file=sys.stderr)
+            return step.returncode
+    return 0
+
+
+def _parse_junit_summary(junit_path: Path) -> tuple[dict[str, int], bool]:
+    summary = {"tests": 0, "failures": 0, "errors": 0, "skipped": 0}
+    if not junit_path.is_file() or not junit_path.stat().st_size:
+        return summary, True
+    try:
         suites = ET.fromstring(junit_path.read_bytes())
-        for suite in suites.iter("testsuite"):
-            for key in tests_summary:
-                tests_summary[key] += int(suite.get(key, "0"))
+    except ET.ParseError:
+        return summary, False
+    for suite in suites.iter("testsuite"):
+        for key in summary:
+            summary[key] += int(suite.get(key, "0"))
+    return summary, True
+
+
+def _collect_coverage_reports(root: Path, py_xml: Path, lcov_path: Path) -> dict[str, dict[str, str]]:
     reports = {}
     for name, path in (("python", py_xml), ("javascript", lcov_path)):
         if path.is_file() and path.stat().st_size:
@@ -312,17 +380,65 @@ def run_verify_coverage(root: Path) -> int:
                 "path": str(path.relative_to(root)),
                 "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
             }
+    return reports
+
+
+def run_verify_coverage(
+    root: Path,
+    *,
+    browser_scripts: tuple[str, ...] = JS_BROWSER_COVERAGE_SCRIPTS,
+) -> int:
+    """Run local Python and JavaScript coverage verification inside .verify/<run-id>/."""
+    run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    run_dir = root / ".verify" / run_id
+    cov_dir = run_dir / "coverage"
+    (cov_dir / "browser").mkdir(parents=True, exist_ok=True)
+    (cov_dir / "node").mkdir(parents=True, exist_ok=True)
+    junit_path = run_dir / "pytest.xml"
+    py_xml = cov_dir / "python.xml"
+    lcov_path = cov_dir / "lcov.info"
+    revision = git(root, "rev-parse", "HEAD")
+
+    base_env = _base_verify_env()
+    pytest_env = {
+        **base_env,
+        "COVERAGE_FILE": str(cov_dir / ".coverage"),
+        "RADHOUSE_COVERAGE_DIR": str(cov_dir / "browser"),
+    }
+    pytest_result = subprocess.run(
+        [sys.executable, "-m", "pytest", f"--junitxml={junit_path}", "--cov", f"--cov-report=xml:{py_xml}"],
+        cwd=root,
+        env=pytest_env,
+        capture_output=True,
+        text=True,
+        timeout=900,
+    )
+
+    returncode = pytest_result.returncode
+    if returncode == 0:
+        returncode = _run_javascript_coverage(root, base_env, cov_dir, browser_scripts)
+
+    tests_summary, junit_valid = _parse_junit_summary(junit_path)
+    if returncode == 0 and not junit_valid:
+        returncode = 1
+
+    reports = _collect_coverage_reports(root, py_xml, lcov_path)
+    if returncode == 0 and set(reports) != {"python", "javascript"}:
+        print("Coverage verification failed: missing non-empty Python or JavaScript coverage report", file=sys.stderr)
+        returncode = 1
+
     manifest = {
         "source_commit": revision,
-        "result": "passed" if result.returncode == 0 else "failed",
+        "result": "passed" if returncode == 0 else "failed",
         "cleanup": "complete",
         "tests": tests_summary,
+        "javascript_browser_checks": len(browser_scripts),
         "coverage": reports,
     }
     manifest_path = run_dir / "manifest.json"
     manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     print(f"Sanitized run manifest: {manifest_path.relative_to(root)}", flush=True)
-    return result.returncode
+    return returncode
 
 
 def main() -> int:
