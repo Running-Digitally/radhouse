@@ -151,6 +151,32 @@ def test_real_device_prompt_parser_and_cancellation(tmp_path, monkeypatch):
         assert (await setup.dispatch({**poll, "binding":"b"*64}))["error"] == "setup_not_found"
         assert await setup.dispatch(poll) == {**job,"state":"waiting","code":"ABCD-1234"}
         assert await setup.dispatch({**poll,"op":"cancel"}) == {**job,"state":"cancelled"}
+        assert setup.task.cancelled()
+        assert setup.result == {**job, "state": "cancelled"}
+    asyncio.run(run())
+
+
+def test_setup_task_cancellation_propagates_cancelled_error_and_cleans_up():
+    async def run():
+        started = asyncio.Event()
+        async def login(name, args, emit, receive):
+            emit({"url": "https://example.invalid/auth", "callback": True, "code": "ABCD-1234"})
+            started.set()
+            await asyncio.Future()
+        fake = SimpleNamespace(CONNECTIONS=providers.CONNECTIONS, preflight=lambda *_: None,
+                               auth_command=providers.auth_command, activate=lambda *_: None)
+        setup = host.Setup(fake, host.Catalog([]), login=login)
+        job = await setup.dispatch({"op": "connect", "name": "google-ultra", "binding": BINDING})
+        await asyncio.wait_for(started.wait(), 2)
+        assert setup.callback is not None
+        assert setup.result["code"] == "ABCD-1234"
+        task = setup.task
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert task.cancelled()
+        assert setup.result == {**job, "state": "cancelled"}
+        assert setup.callback is None
     asyncio.run(run())
 
 

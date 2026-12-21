@@ -279,3 +279,72 @@ def test_worker_private_dir_and_fstat_checks_reject_symlinks_and_loose_modes(tmp
         body = {'op': 'start', 'launch_id': IDENTITY, 'display': ':123', 'xauthority': base64.b64encode(b'fixture').decode()}
         assert await worker.dispatch(body) == {'state': 'rejected'}
     asyncio.run(scenario())
+
+
+def test_xauthority_and_profile_lock_helpers_preserve_fd_and_cleanup_invariants(tmp_path, monkeypatch):
+    import os
+    import stat
+
+    # _write_xauthority creates a private 0o600 file and refuses pre-existing files or symlinks.
+    auth = tmp_path / 'Xauthority'
+    w._write_xauthority(auth, b'secret-cookie')
+    assert auth.read_bytes() == b'secret-cookie'
+    assert stat.S_IMODE(auth.lstat().st_mode) == 0o600
+    with pytest.raises(FileExistsError):
+        w._write_xauthority(auth, b'second')
+    link = tmp_path / 'Xauthority-link'
+    link.symlink_to(tmp_path / 'missing')
+    with pytest.raises(OSError):
+        w._write_xauthority(link, b'secret-cookie')
+
+    # _acquire_profile_lock enforces exclusive non-blocking lock, private file mode, and no symlink.
+    root = tmp_path / 'persistent'
+    root.mkdir(mode=0o700)
+    fd = w._acquire_profile_lock(root)
+    try:
+        assert stat.S_IMODE((root / 'profile.lock').lstat().st_mode) == 0o600
+        with pytest.raises(ValueError, match='browser_profile_locked'):
+            w._acquire_profile_lock(root)
+    finally:
+        os.close(fd)
+
+    # Loose lock file mode is rejected and its fd is closed.
+    (root / 'profile.lock').chmod(0o644)
+    with pytest.raises(ValueError, match='private_state_required'):
+        w._acquire_profile_lock(root)
+    (root / 'profile.lock').chmod(0o600)
+
+    # Failed Worker.start() with RADHOUSE_BROWSER_STATE releases and closes self._profile_lock_fd via stop().
+    async def scenario():
+        run_dir = tmp_path / 'run'
+        run_dir.mkdir(mode=0o700)
+        state_dir = tmp_path / 'state'
+        state_dir.mkdir(mode=0o700)
+        worker = w.Worker('/native', 1002)
+        child = SimpleNamespace(pid=123, poll=lambda: 0, terminate=lambda: None, wait=lambda *a: 0)
+        saw_lock_fd = []
+
+        def ready(actual, profile):
+            assert actual is child
+            assert worker._profile_lock_fd is not None
+            saw_lock_fd.append(worker._profile_lock_fd)
+            raise RuntimeError('ready failed')
+
+        async def no_children():
+            return None
+
+        monkeypatch.setattr(w, 'RUN', run_dir)
+        monkeypatch.setattr(w, 'selected_chrome', lambda: 'synthetic-chrome')
+        monkeypatch.setattr(w.subprocess, 'Popen', lambda *a, **k: child)
+        monkeypatch.setattr(w.sandbox, 'wait_ready', ready)
+        monkeypatch.setattr(worker, 'reap_remaining_children', no_children)
+        monkeypatch.setenv('RADHOUSE_BROWSER_STATE', str(state_dir))
+        body = {'op': 'start', 'launch_id': IDENTITY, 'display': ':123', 'xauthority': base64.b64encode(b'fixture').decode()}
+        assert await worker.dispatch(body) == {'state': 'rejected'}
+        assert len(saw_lock_fd) == 1
+        assert worker._profile_lock_fd is None
+        # Lock must be unlocked and re-acquirable immediately.
+        reacquired = w._acquire_profile_lock(state_dir / 'profiles' / 'default')
+        os.close(reacquired)
+
+    asyncio.run(scenario())

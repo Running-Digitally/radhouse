@@ -587,3 +587,73 @@ def test_direct_guest_client_mode_enforces_lease_freeze_privacy_thread_safety_an
     with pytest.raises(Rejected) as unc_err:
         direct.human(alice, "tab", valid_binding, {"action": "list"})
     assert unc_err.value.status == 503
+
+
+def test_complete_dir_fsync_faults_observer_on_oserror_and_discards_on_cancel(tmp_path, monkeypatch):
+    import json
+    import threading
+
+    async def scenario():
+        # 1. Dir-fsync OSError still escapes complete() and faults listen() instead of silently discarding.
+        files = guest.Files(tmp_path / "fsync-err", "a" * 32)
+        guid = str(uuid4())
+        data = b"dir-fsync-error"
+        files.begin_download({"guid": guid, "suggestedFilename": "err.bin"})
+        (files.downloads / guid).write_bytes(data)
+
+        def fail_fsync(path):
+            raise OSError("synthetic dir fsync failure")
+
+        monkeypatch.setattr(guest, "_fsync_dir", fail_fsync)
+        with pytest.raises(OSError, match="synthetic dir fsync failure"):
+            await files.complete(guid, len(data))
+        assert files.db.execute("SELECT state FROM downloads WHERE guid=?", (guid,)).fetchone()["state"] == "pending"
+
+        class OneMessageSocket:
+            async def __aiter__(self):
+                yield SimpleNamespace(
+                    type=SimpleNamespace(name="TEXT"),
+                    data=json.dumps({
+                        "method": "Browser.downloadProgress",
+                        "params": {"guid": guid, "state": "completed", "receivedBytes": len(data), "totalBytes": len(data)},
+                    }),
+                )
+
+        files.socket = OneMessageSocket()
+        await files.listen()
+        assert files.faulted is True
+        files.socket = None
+        await files.close()
+
+        # 2. Cancellation during async dir-fsync discards the download and propagates CancelledError.
+        files2 = guest.Files(tmp_path / "fsync-cancel", "b" * 32)
+        guid2 = str(uuid4())
+        data2 = b"dir-fsync-cancel"
+        files2.begin_download({"guid": guid2, "suggestedFilename": "cancel.bin"})
+        target2 = files2.downloads / guid2
+        target2.write_bytes(data2)
+        entered = threading.Event()
+        release = threading.Event()
+
+        def slow_fsync(path):
+            entered.set()
+            release.wait(5)
+
+        monkeypatch.setattr(guest, "_fsync_dir", slow_fsync)
+        task = asyncio.create_task(files2.complete(guid2, len(data2)))
+        try:
+            for _ in range(100):
+                if entered.is_set():
+                    break
+                await asyncio.sleep(0.01)
+            assert entered.is_set()
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            assert files2.db.execute("SELECT state FROM downloads WHERE guid=?", (guid2,)).fetchone()["state"] == "cancelled"
+            assert not target2.exists()
+        finally:
+            release.set()
+            await files2.close()
+
+    asyncio.run(scenario())

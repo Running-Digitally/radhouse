@@ -1,5 +1,6 @@
 """Standalone Python 3.12 native bridge; no import of Radhouse's web package."""
 import asyncio
+import atexit
 import base64
 import hashlib
 import http.client
@@ -7,8 +8,10 @@ import ipaddress
 import json
 import os
 import re
+import shutil
 import ssl
 import stat
+import tempfile
 import time
 from collections import deque
 from contextlib import contextmanager
@@ -962,11 +965,19 @@ def checked_browser_call(name, arguments, trusted, fallback):
 
 _standalone_cleanup_lock = threading.RLock()
 _standalone_active_sessions = {}
+_standalone_socket_dir = None
 
 
 def _standalone_socket_tmpdir():
-    base = Path(os.environ.get("RADHOUSE_BROWSER_SOCKET_TMPDIR") or os.environ.get("TMPDIR") or "/tmp")
-    return str(base)
+    global _standalone_socket_dir
+    configured = os.environ.get("RADHOUSE_BROWSER_SOCKET_TMPDIR")
+    if configured:
+        return str(Path(configured))
+    with _standalone_cleanup_lock:
+        if _standalone_socket_dir is None or not os.path.isdir(_standalone_socket_dir):
+            _standalone_socket_dir = tempfile.mkdtemp(prefix="rh-sock-")
+            atexit.register(shutil.rmtree, _standalone_socket_dir, ignore_errors=True)
+        return _standalone_socket_dir
 
 
 class _StandaloneBrowserShim:

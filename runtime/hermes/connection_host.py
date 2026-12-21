@@ -195,6 +195,7 @@ class Setup:
             self.result["state"] = "saved"
         except asyncio.CancelledError:
             self.result["state"] = "cancelled"
+            raise
         except TimeoutError:
             self.result["state"] = "expired"
         except (SystemExit, Exception):

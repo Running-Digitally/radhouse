@@ -64,6 +64,34 @@ def _require_socket_path(path, *, error='browser_worker_socket_unverified'):
         raise ValueError(error)
 
 
+def _write_xauthority(auth, authority):
+    auth_fd = os.open(auth, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    try:
+        _require_private_file_fd(auth_fd)
+    except BaseException:
+        os.close(auth_fd)
+        raise
+    with os.fdopen(auth_fd, 'wb') as auth_stream:
+        os.fchmod(auth_stream.fileno(), 0o600)
+        auth_stream.write(authority)
+        auth_stream.flush()
+
+
+def _acquire_profile_lock(persistent_root):
+    lock_path = persistent_root / 'profile.lock'
+    fd = os.open(lock_path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        _require_private_file_fd(fd)
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(fd)
+        raise ValueError('browser_profile_locked') from None
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
 def root_bytes(path, maximum):
     descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
     with os.fdopen(descriptor, 'rb') as source:
@@ -214,16 +242,7 @@ class Worker:
             self.profile.mkdir(mode=0o700)
             _require_private_dir(self.profile)
             auth = self.profile / 'Xauthority'
-            auth_fd = os.open(auth, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-            try:
-                _require_private_file_fd(auth_fd)
-            except BaseException:
-                os.close(auth_fd)
-                raise
-            with os.fdopen(auth_fd, 'wb') as auth_stream:
-                os.fchmod(auth_stream.fileno(), 0o600)
-                auth_stream.write(authority)
-                auth_stream.flush()
+            _write_xauthority(auth, authority)
             home = self.profile / 'home'
             home.mkdir(mode=0o700)
             _require_private_dir(home)
@@ -241,18 +260,7 @@ class Worker:
                 persistent_root = profiles_dir / 'default'
                 persistent_root.mkdir(mode=0o700, exist_ok=True)
                 _require_private_dir(persistent_root)
-                lock_path = persistent_root / 'profile.lock'
-                fd = os.open(lock_path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-                try:
-                    _require_private_file_fd(fd)
-                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                except BlockingIOError:
-                    os.close(fd)
-                    raise ValueError('browser_profile_locked') from None
-                except BaseException:
-                    os.close(fd)
-                    raise
-                self._profile_lock_fd = fd
+                self._profile_lock_fd = _acquire_profile_lock(persistent_root)
                 browser_profile = persistent_root / 'chrome-profile'
                 browser_profile.mkdir(mode=0o700, exist_ok=True)
                 _require_private_dir(browser_profile)
