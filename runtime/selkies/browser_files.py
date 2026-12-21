@@ -67,6 +67,14 @@ def regular(path, mode=os.O_RDONLY):
     return descriptor
 
 
+def _fsync_dir(path):
+    directory = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
 def integral_number(value):
     if type(value) is int or type(value) is float and value.is_integer():
         return int(value)
@@ -352,11 +360,11 @@ class Files:
         except (OSError, ValueError):
             self.discard(guid)
             return
-        directory = os.open(self.downloads, os.O_RDONLY)
         try:
-            os.fsync(directory)
-        finally:
-            os.close(directory)
+            await asyncio.to_thread(_fsync_dir, self.downloads)
+        except asyncio.CancelledError:
+            self.discard(guid)
+            raise
         with self.db:
             self.db.execute("UPDATE downloads SET state='completed',size=?,sha256=? WHERE guid=? AND state='pending'",
                 (size, sha, guid))

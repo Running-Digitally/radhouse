@@ -775,3 +775,36 @@ def test_browser_promotion_is_readable_under_private_operator_umask(tmp_path, mo
         assert selections == [tmp_path, tmp_path]
     finally:
         os.umask(old)
+
+
+def test_standalone_socket_tmpdir_uses_private_dir_and_honors_override(tmp_path, monkeypatch):
+    import os
+    import shutil
+    import stat
+
+    created = []
+    monkeypatch.setattr(bridge, "_standalone_socket_dir", None)
+    monkeypatch.delenv("RADHOUSE_BROWSER_SOCKET_TMPDIR", raising=False)
+    try:
+        first = bridge._standalone_socket_tmpdir()
+        created.append(first)
+        second = bridge._standalone_socket_tmpdir()
+        assert first == second
+        info = Path(first).lstat()
+        assert stat.S_ISDIR(info.st_mode)
+        assert stat.S_IMODE(info.st_mode) == 0o700
+        assert info.st_uid == os.getuid()
+        assert first != "/tmp"
+
+        shutil.rmtree(first)
+        recreated = bridge._standalone_socket_tmpdir()
+        created.append(recreated)
+        assert recreated != first
+        assert stat.S_IMODE(Path(recreated).lstat().st_mode) == 0o700
+
+        override = tmp_path / "custom-sockets"
+        monkeypatch.setenv("RADHOUSE_BROWSER_SOCKET_TMPDIR", str(override))
+        assert bridge._standalone_socket_tmpdir() == str(override)
+    finally:
+        for path in created:
+            shutil.rmtree(path, ignore_errors=True)
