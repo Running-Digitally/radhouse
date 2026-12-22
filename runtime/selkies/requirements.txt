@@ -13,7 +13,7 @@ msgpack==1.2.3
 multidict==7.1.0
 nvidia-ml-py==13.615.71; platform_machine == "x86_64"
 pcmflux==2.1.0
-pillow==12.3.0
+pillow==13.0.0
 pixelflux==2.1.0
 prometheus_client==0.26.0
 propcache==0.5.4
