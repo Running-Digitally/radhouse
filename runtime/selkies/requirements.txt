@@ -5,7 +5,7 @@ aiosignal==1.4.0
 attrs==26.1.0
 cffi==2.1.1
 cryptography==50.0.2
-dnspython==2.9.0
+dnspython==2.9.2
 frozenlist==1.8.0
 google-crc32c==1.9.0
 idna==3.20
